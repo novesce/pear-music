@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef PEAR_FIREFOX_H
+#define PEAR_FIREFOX_H
+#include <stdbool.h>
+#include <sys/types.h>
+#include <stdint.h>
+#include <jansson.h>
+struct ring;
+struct firefox;
+struct ff_state {
+    bool playing, pending, authorized, ended;
+    double position, duration;
+    char message[160], favorite_id[24];
+    bool favorite_on, favorite_neutral;
+    char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
+    unsigned favorite_seq, favorite_result;
+};
+
+// Construction never starts a child. Only sign-in and explicit videos need a visible player.
+struct firefox *firefox_new(struct ring *, const char *data_root, const char *market);
+// Preparation requires an existing private profile, never queues a track
+// and gives way to explicit requests. Disabling it leaves playback alone.
+bool firefox_prepare(struct firefox *);
+void firefox_idle_policy(struct firefox *, bool quick);
+const char *firefox_region(const struct firefox *);
+bool firefox_play(struct firefox *, const char *id, double volume); // Song or ra.<digits>
+bool firefox_video(struct firefox *, const char *id, double volume);
+bool firefox_collection(struct firefox *, const char *route, unsigned offset,
+                        void (*done)(void *, json_t *), void *opaque);
+bool firefox_save(struct firefox *, const char *id, bool video);
+bool firefox_playlist(struct firefox *, const char *name, json_t *songs);
+bool firefox_playlist_add(struct firefox *, const char *playlist_id, json_t *songs);
+bool firefox_variants(struct firefox *, const char *id, void (*done)(void *, json_t *), void *opaque);
+bool firefox_login(struct firefox *);
+void firefox_control(struct firefox *, const char *command, double value);
+// Session.js projects a 50-song page with data and optional next fields.
+// The result is borrowed for the callback only. NULL indicates failure.
+bool firefox_library(struct firefox *, unsigned offset, void (*done)(void *, json_t *page), void *opaque);
+bool firefox_favorite(struct firefox *, const char *id, bool on);
+bool firefox_check_favorite(struct firefox *, const char *id);
+void firefox_event(struct firefox *, uint64_t tag, int res, bool more);
+const struct ff_state *firefox_state(struct firefox *);
+pid_t firefox_pid(struct firefox *);
+void firefox_free(struct firefox *);
+#endif

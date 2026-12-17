@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef PEAR_QUEUE_H
+#define PEAR_QUEUE_H
+#include "app.h"
+
+// QUEUE owns the playback snapshot. Local paths live in the app arena.
+bool queue_can_start(const struct app *, enum page);
+bool queue_active(const struct app *);
+void queue_start(struct app *, enum page, int index);
+int queue_step(const struct app *, int direction, bool automatic);
+bool queue_request(struct app *, const struct song *);
+bool queue_control(struct app *, enum action, double index);
+#endif

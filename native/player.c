@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "app.h"
+#include "controls.h"
+#include "firefox.h"
+#include "queue.h"
+#include "studio.h"
+#include "download.h"
+#include <math.h>
+#include <string.h>
+
+static bool playlist(const struct app *a, enum page p) {
+    return p == QUEUE ? a->local.mix_playlist
+                      : p == PLAYLISTS || (p == LIBRARY && !strncmp(a->library_route, "playlists/", 10));
+}
+static bool overlap(const struct app *a, const struct song *next, bool automatic) {
+    return a->repeat != REPEAT_ONE && next->path && a->current.path &&
+           strcmp(next->path, a->current.path) &&
+           mix_allows(a->local.automix, automatic, a->local.mix_playlist, a->current.album, next->album);
+}
+static void play(struct app *a, enum page p, int i, bool automatic) {
+    struct list *l = a->tabs + p;
+    if (i < 0 || i >= l->n) return;
+    struct song *s = l->songs + i;
+    a->dirty = true;
+    a->auto_advance = false;
+    if (s->collection[0]) {
+        COPY(a->status, "Open this collection to choose a track.");
+        return;
+    }
+    if (!queue_can_start(a, p)) {
+        COPY(a->status, "Queue full. Remove a song first.");
+        return;
+    }
+    if (!s->path && (a->offline || !a->ff)) {
+        COPY(a->status, "Apple Music requires an online session");
+        return;
+    }
+    download_cancel_pending_play(a);
+    bool list = playlist(a, p);
+    if (s->path) {
+        if (!automatic && !a->remote && p == QUEUE && queue_active(a) && overlap(a, s, false) &&
+            local_skip(a, i))
+            return;
+        if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+        if (a->remote) firefox_control(a->ff, "stop", 0);
+        a->remote = false;
+        if (!local_play(a, s->path)) {
+            a->have_song = false;
+            return;
+        }
+    } else {
+        struct mix_options o = a->local.automix;
+        bool allowed = a->remote && a->have_song && a->started && (a->playing || automatic) &&
+                       !a->pending && !s->video && !a->current.video && a->repeat != REPEAT_ONE &&
+                       firefox_state(a->ff)->authorized &&
+                       mix_allows(o, automatic, list, a->current.album, s->album);
+        int ms = mix_stream_ms(o, allowed, a->current.id, s->id);
+        if (!a->remote) local_stop(a);
+        pear_transition(a, ms, o.adaptive, o.tempo, o.loudness, o.energy);
+        a->remote = true;
+        bool ok =
+            s->video ? firefox_video(a->ff, s->id, a->volume) : firefox_play(a->ff, s->id, a->volume);
+        if (!ok) {
+            a->playing = a->pending = a->have_song = false;
+            COPY(a->status, firefox_state(a->ff)->message);
+            return;
+        }
+    }
+    a->local.mix_playlist = list;
+    queue_start(a, p, i);
+    a->started = false;
+    a->current = *s;
+    l->selected = i;
+    if (i < l->first || i >= l->first + a->visible) l->first = i;
+    a->position = 0;
+    a->duration = s->duration;
+    a->playing = false;
+    a->have_song = a->pending = true;
+    COPY(a->status, s->path ? "Opening local audio…" : firefox_state(a->ff)->message);
+}
+void player_select(struct app *a, int i) { play(a, a->page, i, false); }
+bool player_flac(struct app *a, const struct song *song, int fd) {
+    struct song snapshot = *song;
+    if (a->remote) firefox_control(a->ff, "stop", 0);
+    if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+    a->remote = false;
+    if (!local_play_flac(a, fd)) {
+        a->have_song = false;
+        return false;
+    }
+    a->current = snapshot;
+    a->duration = snapshot.duration;
+    a->started = false;
+    a->pending = a->have_song = true;
+    a->queue_index = -1;
+    return true;
+}
+void player_stop(struct app *a) {
+    download_cancel_pending_play(a);
+    if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+    local_stop(a);
+    firefox_control(a->ff, "stop", 0);
+    a->remote = a->playing = a->pending = a->have_song = a->auto_advance = false;
+    a->started = false;
+    a->queue_index = -1;
+    a->current = (struct song){0};
+    a->position = a->duration = 0;
+    a->dirty = true;
+    a->status[0] = 0;
+}
+void player_finish(struct app *a) {
+    local_free(a);
+    firefox_free(a->ff);
+    a->ff = NULL;
+}
+void player_action(struct app *a, enum action action, double value) {
+    a->dirty = true;
+    if (queue_control(a, action, value)) return;
+    if (action == STOP) {
+        player_stop(a);
+        return;
+    }
+    if (action == LOGIN) {
+        if (a->offline) return;
+        if (a->have_song && a->remote) player_stop(a);
+        bool ok = firefox_login(a->ff);
+        COPY(a->status, ok ? "Opening Apple sign-in…" : "Close the other Pear session and try again");
+        return;
+    }
+    if (action == NEXT || action == PREV) {
+        play(a, QUEUE, queue_step(a, action == NEXT ? 1 : -1, false), false);
+        return;
+    }
+    if (action != VOLUME && action != PLAY && action != SEEK) return;
+    if (action == VOLUME) a->volume = value = fmax(0, fmin(value, 1));
+    if (!a->have_song) {
+        if (action == PLAY) {
+            if (a->tabs[QUEUE].n)
+                play(a, QUEUE, a->tabs[QUEUE].selected, false);
+            else
+                player_select(a, a->tabs[a->page].selected);
+        }
+        return;
+    }
+    if (action == PLAY &&
+        ((!a->remote && a->local.pid <= 0 && !a->local.opening) ||
+         (a->remote && (firefox_state(a->ff)->ended ||
+                        (!a->playing && !a->pending && !firefox_state(a->ff)->duration &&
+                         strncmp(a->current.id, "ra.", 3)))))) {
+        if (queue_active(a)) play(a, QUEUE, a->queue_index, false);
+        return;
+    }
+    if (action == SEEK && (a->local.second[0] || !strncmp(a->current.id, "ra.", 3))) return;
+    if (action == SEEK && a->local.lossless_pipe) return;
+    if (action == SEEK && a->studio) pear_transition(a, 0, false, 0, 0, false);
+    const char *cmd = action == PLAY ? "toggle" : action == VOLUME ? "volume" : "seek";
+    if (action == SEEK) value = a->duration * fmax(0, fmin(1, value));
+    if (a->remote) {
+        firefox_control(a->ff, cmd, value);
+        // Publish a cancelled load now. An immediate second press of Play
+        // must reselect the track even before Firefox acknowledges Pause.
+        const struct ff_state *s = firefox_state(a->ff);
+        if (action == PLAY && a->pending && !s->pending) {
+            a->pending = false;
+            a->playing = s->playing;
+            COPY(a->status, s->message);
+        }
+    } else
+        local_control(a, cmd, value);
+}
+static void radio_metadata(struct app *a, const struct ff_state *s) {
+    if (!queue_active(a) || strncmp(a->current.id, "ra.", 3)) return;
+    // Leave the station id and queue entry untouched. A catalog match
+    // identifies the playing song only for the lifetime of its broadcast.
+    const struct song *station = &a->tabs[QUEUE].songs[a->queue_index];
+    bool live = s->playing && s->radio_title[0];
+    const char *title = live ? s->radio_title : station->name;
+    const char *artist = live ? (*s->radio_artist ? s->radio_artist : station->name) : station->artist;
+    const char *art = live && *s->radio_art ? s->radio_art : station->art;
+    bool favorite = live && *s->radio_id && apple_favorite(a, s->radio_id);
+    if (!strcmp(a->current.name, title) && !strcmp(a->current.artist, artist) &&
+        !strcmp(a->current.art, art) && a->current.favorite == favorite)
+        return;
+    COPY(a->current.name, title);
+    COPY(a->current.artist, artist);
+    COPY(a->current.art, art);
+    a->current.favorite = favorite;
+    a->dirty = true;
+}
+
+static bool same_song(const struct song *s, const char *id) {
+    return !s->video && !s->path && !s->collection[0] && !strcmp(s->id, id);
+}
+static void update_favorite_list(struct list *l, const struct song *song, bool on, bool combined) {
+    int i = 0;
+    while (i < l->n && !same_song(&l->songs[i], song->id)) ++i;
+    if (on) {
+        if (i == l->n && i < CAP && *song->name) {
+            l->songs[l->n++] = *song;
+            l->songs[i].local_favorite = false;
+        }
+        return;
+    }
+    // The combined tab can also contain a user's independent desktop copy.
+    if (i == l->n || (combined && l->songs[i].local_favorite)) return;
+    memmove(l->songs + i, l->songs + i + 1, (size_t)(--l->n - i) * sizeof *song);
+    if (l->selected > i || (l->selected && l->selected >= l->n)) --l->selected;
+    if (l->first > i || (l->first && l->first >= l->n)) --l->first;
+}
+
+void player_favorite(struct app *a, const char *id, bool on) {
+    if (!id || !*id) return;
+    // Snapshot before editing either list. Search results and the radio title
+    // can both change between clicking the heart and Apple's reply.
+    struct song *matched = NULL;
+    if (same_song(&a->favorite_target, id)) matched = &a->favorite_target;
+    if (a->controls && same_song(&a->controls->target, id)) {
+        a->controls->target.favorite = on;
+        if (!matched) matched = &a->controls->target;
+    }
+    if (a->have_song && same_song(&a->current, id)) {
+        a->current.favorite = on;
+        if (!matched) matched = &a->current;
+    }
+    for (int page = 0; page < PAGES; ++page) {
+        struct list *l = &a->tabs[page];
+        for (int i = 0; i < l->n; ++i) {
+            struct song *s = &l->songs[i];
+            if (!same_song(s, id)) continue;
+            s->favorite = on;
+            if (!matched || !*matched->name) matched = s;
+        }
+    }
+    if (!matched) return;
+    struct song copy = *matched;
+    copy.favorite = on;
+    update_favorite_list(&a->tabs[FAVORITES], &copy, on, true);
+    if (a->library_kind == FAVORITE_TRACKS ||
+        (a->library_kind == FAVORITE_ROWS && !strcmp(a->library_route, "songs")))
+        update_favorite_list(&a->tabs[LIBRARY], &copy, on, false);
+    a->dirty = true;
+}
+
+// A pipe can contain decoded audio ahead of the playback clock. Promote a
+// queued song on its first audible frame, not when the decoder opens it.
+static void continuous(struct app *a) {
+    struct local *p = &a->local;
+    struct list *q = &a->tabs[QUEUE];
+    if (p->cue && (p->stream_time + .025 >= p->next.start || (p->want && !p->loaded))) {
+        int i = p->next_index;
+        if (i < 0 || i >= q->n || q->songs[i].path != p->next_path) {
+            for (i = 0; i < q->n && q->songs[i].path != p->next_path; i++) {
+            }
+            if (i == q->n) {
+                // An explicit queue edit removed the pending file.
+                int next = queue_step(a, 1, true);
+                if (next >= 0)
+                    play(a, QUEUE, next, true);
+                else
+                    player_stop(a);
+                return;
+            }
+        }
+        queue_start(a, QUEUE, i);
+        a->current = q->songs[i];
+        p->base = p->next.start;
+        p->seek = 0;
+        a->position = fmax(0, p->stream_time - p->base);
+        a->duration = p->next.duration > 0 ? p->next.duration : a->current.duration;
+        p->next_path = NULL;
+        p->cue = false;
+        a->started = false;
+        a->dirty = true;
+    }
+    if (!p->want || p->cue) return;
+    bool automatic = p->skip_index < 0;
+    int next = automatic ? queue_step(a, 1, true) : p->skip_index;
+    if (!p->automix.enabled || next < 0 || next >= q->n || !q->songs[next].path ||
+        (automatic && a->repeat == REPEAT_ONE))
+        local_target(a, -1, false);
+    else
+        local_target(a, next, overlap(a, q->songs + next, automatic));
+}
+void player_event(struct app *a, uint64_t tag, int res, bool more) {
+    if (tag >= FF_START && tag < FF_END) {
+        if (!a->ff) return;
+        struct ff_state old = *firefox_state(a->ff);
+        firefox_event(a->ff, tag, res, more);
+        const struct ff_state *s = firefox_state(a->ff);
+        if (s->favorite_seq != old.favorite_seq)
+            player_favorite(a, s->favorite_id, s->favorite_on);
+        if (s->favorite_result != old.favorite_result) a->favorite_target = (struct song){0};
+        if (s->favorite_result != old.favorite_result || strcmp(old.message, s->message)) {
+            COPY(a->status, s->message);
+            a->dirty = true;
+        }
+        if (old.authorized != s->authorized) a->dirty = true;
+        if (a->remote && a->have_song) {
+            radio_metadata(a, s);
+            bool station = !strncmp(a->current.id, "ra.", 3);
+            if (a->playing != s->playing || a->pending != s->pending ||
+                (!station && s->duration > 0 && a->duration != s->duration))
+                a->dirty = true;
+            if ((int)a->position != (int)s->position) a->progress_dirty = true;
+            a->playing = s->playing;
+            a->pending = s->pending;
+            a->position = s->position;
+            if (station)
+                a->duration = 0;
+            else if (s->duration > 0)
+                a->duration = s->duration;
+            if (!old.ended && s->ended) a->auto_advance = true;
+        }
+    } else
+        local_event(a, tag, res, more);
+    if (a->local.continuous && !a->remote) continuous(a);
+    if (a->have_song && a->playing && !a->pending && !a->started) {
+        a->started = true;
+        ++a->play_count;
+    }
+    if (a->auto_advance) {
+        a->auto_advance = false;
+        play(a, QUEUE, queue_step(a, 1, true), true);
+    }
+}

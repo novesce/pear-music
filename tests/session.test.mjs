@@ -100,6 +100,7 @@ test('return favorite flags and explicitly add or remove one song without retrie
         const call = calls.at(-1);
         assert.equal(call.route,'/v1/me/favorites');
         assert.deepEqual(call.params,{'ids[songs]':'11'});
+        assert.equal(call.options.method,method);
         assert.equal(call.options.fetchOptions.method,method);
     }
     kit.reply = {response:{status:429}};

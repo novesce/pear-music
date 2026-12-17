@@ -9,6 +9,11 @@ while you use the desktop app.
 
 [Binary packages](#binary-packages) · [Build on Arch or CachyOS](#install-on-arch-linux-or-cachyos) · [Sign in](#play-apple-music) · [Keyboard shortcuts](#controls-and-preferences) · [Verification](VERIFICATION.md)
 
+The [experimental native player](native/README.md) is a separate C11, Wayland and Vulkan build.
+It includes Discover, Apple Library, favorites, timed lyrics, playlists, downloads and music tools.
+Use **Preferences → Appearance** to adjust Liquid Ass, scroll speed or motion.
+See [native compatibility](native/README.md#data-and-compatibility) for remaining differences.
+
 | What you want to do | Where to start |
 | --- | --- |
 | Find a song or open an Apple Music link | **Ctrl+K** searches the catalog and accepts links. |
@@ -61,16 +66,20 @@ On **Arch Linux or CachyOS** (x86-64), install
 yay -S pear-music-bin
 ```
 
-On **Debian 13 or Ubuntu 24.04 and newer** (amd64), download the
+On **Ubuntu** (amd64), download the
 `pear-music_*_amd64.deb` from the newest
 [Pear Music release in Avernella Packaging](https://github.com/novesce/avernella-packaging/releases?q=pear-music).
+The release notes identify the Ubuntu version used for the build.
 In the directory containing that one download, run
 
 ```sh
 sudo apt install ./pear-music_*_amd64.deb
 ```
 
-Both packages include the .NET runtime and install `/usr/bin/pear-music`.
+Both packages include the .NET desktop player (`/usr/bin/pear-music`) and
+the native Wayland player (`/usr/bin/pear-native`). The native player needs
+io_uring and a Vulkan driver with `VK_EXT_descriptor_heap`. Close one
+player before using the same private Apple Music profile in the other.
 For Apple Music, install [private Gecko](#private-gecko) inside Pear
 or use an existing native Firefox installation with protected media enabled.
 

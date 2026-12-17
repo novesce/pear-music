@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "app.h"
+#include "lyrics.h"
+#include "room.h"
+#include "apple_api.h"
+#include <curl/curl.h>
+#include <string.h>
+#include <poll.h>
+#include <errno.h>
+
+// libcurl handles TLS and HTTP. Only the ring decides when to wake the UI.
+enum { MAX_JOBS = 9 };
+struct task {
+    CURL *easy;
+    size_t used, capacity;
+    unsigned char *data;
+    unsigned version;
+    int request;
+    bool apple;
+    char market[3];
+};
+struct watched {
+    int fd, mask;
+    bool armed;
+};
+struct network {
+    struct app *a;
+    CURLM *m;
+    struct task tasks[MAX_JOBS], library;
+    struct watched watch[NET_END - NET_START];
+    bool timer, closing;
+};
+static int sock(CURL *easy, curl_socket_t fd, int what, void *data, void *socket_data) {
+    (void)easy;
+    (void)socket_data;
+    struct network *n = data;
+    int chosen = -1;
+    for (unsigned i = 0; i < LEN(n->watch); i++) {
+        if (n->watch[i].fd == fd) {
+            chosen = (int)i;
+            break;
+        }
+        if (n->watch[i].fd < 0) chosen = (int)i;
+    }
+    if (chosen < 0) return -1;
+    struct watched *w = n->watch + chosen;
+    if (w->armed) ring_unwatch(n->a->ring, NET_START + chosen);
+    *w = (struct watched){.fd = -1};
+    if (what == CURL_POLL_REMOVE || what == CURL_POLL_NONE || n->closing) return 0;
+    int mask = (what & CURL_POLL_IN ? POLLIN : 0) | (what & CURL_POLL_OUT ? POLLOUT : 0);
+    w->fd = fd;
+    w->mask = mask;
+    // Writability stays level-triggered. Re-arm once per libcurl step.
+    w->armed = ring_watch(n->a->ring, fd, mask, NET_START + chosen, false);
+    return w->armed ? 0 : -1;
+}
+static int timer(CURLM *m, long ms, void *data) {
+    (void)m;
+    struct network *n = data;
+    if (n->timer) ring_unwatch(n->a->ring, NET_TIMER);
+    n->timer = false;
+    if (ms < 0 || n->closing) return 0;
+    n->timer = ring_timeout(n->a->ring,
+                            ms == 0      ? 1
+                            : ms > 60000 ? 60000
+                                         : (unsigned)ms,
+                            NET_TIMER, false);
+    return n->timer ? 0 : -1;
+}
+bool start_net(struct app *a) {
+    struct network *n = a->net = take(&a->storage, sizeof(*n));
+    if (!n || !(n->m = curl_multi_init())) return false;
+    n->a = a;
+    for (unsigned i = 0; i < LEN(n->watch); i++)
+        n->watch[i].fd = -1;
+    curl_multi_setopt(n->m, CURLMOPT_SOCKETFUNCTION, sock);
+    curl_multi_setopt(n->m, CURLMOPT_SOCKETDATA, n);
+    curl_multi_setopt(n->m, CURLMOPT_TIMERFUNCTION, timer);
+    curl_multi_setopt(n->m, CURLMOPT_TIMERDATA, n);
+    // Seven artwork jobs must never leave a query, chart or library page
+    // waiting for a free connection. HTTP/2-capable CDNs share streams.
+    curl_multi_setopt(n->m, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)MAX_JOBS + 1);
+    curl_multi_setopt(n->m, CURLMOPT_MAXCONNECTS, (long)MAX_JOBS + 1);
+    curl_multi_setopt(n->m, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+    curl_multi_setopt(n->m, CURLMOPT_MAX_HOST_CONNECTIONS, 4L);
+    for (unsigned i = 0; i < MAX_JOBS; i++) {
+        struct task *t = n->tasks + i;
+        // The panorama has one reserved slot. Full 1200 px covers can
+        // exceed the thumbnail limit and should not block any catalog job.
+        t->capacity = i < 2 || i == MAX_JOBS - 1 ? 2 * MIB : MIB / 2;
+        if (!(t->data = take(&a->storage, t->capacity))) return false;
+    }
+    return true;
+}
+static size_t collect(char *src, size_t sz, size_t count, void *data) {
+    struct task *t = data;
+    if (!sz || count > (t->capacity - t->used) / sz) return 0;
+    memcpy(t->data + t->used, src, sz * count);
+    t->used += sz * count;
+    return sz * count;
+}
+static void release(struct network *n, struct task *t) {
+    curl_multi_remove_handle(n->m, t->easy);
+    curl_easy_cleanup(t->easy);
+    t->easy = NULL;
+}
+static bool begin(struct app *a, const char *url, int request, unsigned version,
+                  struct curl_slist *headers, unsigned char *library) {
+    struct network *n = a->net;
+    if (!n || a->offline) return false;
+    unsigned i = request >= 0 ? 2 : (unsigned)(request == -1 ? 0 : 1);
+    if (i >= MAX_JOBS) return false;
+    if (request == ART) {
+        i = MAX_JOBS - 1;
+        if (n->tasks[i].easy) return false;
+    } else if (request >= 0) {
+        while (i < MAX_JOBS - 1 && n->tasks[i].easy)
+            i++;
+        if (i == MAX_JOBS - 1) return false;
+    }
+    struct task *t = request == APPLE_LIBRARY ? &n->library : n->tasks + i;
+    if (t == &n->library) {
+        if (t->easy || !library || !headers) return false;
+        t->data = library;
+        t->capacity = APPLE_MAX;
+    }
+    if (t->easy) {
+        // Repeated clicks on the same public query must not restart DNS/TLS.
+        char *active = NULL;
+        if (!headers && !t->apple && t->request == request && request < 0 &&
+            !curl_easy_getinfo(t->easy, CURLINFO_EFFECTIVE_URL, &active) && active &&
+            !strcmp(active, url)) {
+            t->version = version;
+            return true;
+        }
+        release(n, t);
+    }
+    CURL *e = t->easy = curl_easy_init();
+    if (!e) return false;
+    t->used = 0;
+    t->request = request;
+    t->apple = headers != NULL;
+    COPY(t->market, a->market);
+    t->version = version;
+    if (curl_easy_setopt(e, CURLOPT_URL, url) || curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "https") ||
+        (headers && (curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 0L) ||
+                     curl_easy_setopt(e, CURLOPT_HEADEROPT, CURLHEADER_SEPARATE) ||
+                     curl_easy_setopt(e, CURLOPT_HTTPHEADER, headers)))) {
+        curl_easy_cleanup(e);
+        t->easy = NULL;
+        return false;
+    }
+    curl_easy_setopt(e, CURLOPT_USERAGENT, "PearMusic/1.0 (Linux)");
+    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(e, CURLOPT_DNS_CACHE_TIMEOUT, 180L);
+    curl_easy_setopt(e, CURLOPT_MAXAGE_CONN, 180L);
+    if (request >= 0) curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 15000L);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT_MS, 7000L);
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, collect);
+    curl_easy_setopt(e, CURLOPT_WRITEDATA, t);
+    curl_easy_setopt(e, CURLOPT_PRIVATE, t);
+    curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+    if (curl_multi_add_handle(n->m, e) != CURLM_OK) {
+        release(n, t);
+        return false;
+    }
+    return true;
+}
+bool fetch(struct app *a, const char *url, int request, unsigned version) {
+    return begin(a, url, request, version, NULL, NULL);
+}
+bool net_apple_get(struct app *a, const char *url, int request, unsigned version,
+                   struct curl_slist *headers, unsigned char *library) {
+    if (a->guest || a->offline || !headers || !apple_api_safe_get(url, request, headers->next != NULL))
+        return false;
+    return begin(a, url, request, version, headers, library);
+}
+void net_apple_cancel(struct app *a) {
+    struct network *n = a->net;
+    if (!n || !n->m) return;
+    // Cancel only requests borrowing credentials. Public jobs, even those
+    // started by automatic fallback, must survive disconnecting the API.
+    if (n->tasks[0].easy && n->tasks[0].apple) {
+        release(n, &n->tasks[0]);
+        a->load_chart = false;
+    }
+    if (n->tasks[1].easy && n->tasks[1].apple) {
+        release(n, &n->tasks[1]);
+        a->load_search = false;
+    }
+    if (n->library.easy) {
+        release(n, &n->library);
+        a->getting_library = false;
+    }
+    n->library = (struct task){0};
+}
+void net_event(struct app *a, uint64_t tag, int res, bool more) {
+    (void)more;
+    struct network *n = a->net;
+    int mask = 0, fd = CURL_SOCKET_TIMEOUT, running;
+    struct watched *w = NULL;
+    if (tag == NET_TIMER)
+        n->timer = false;
+    else {
+        w = n->watch + (tag - NET_START);
+        if (!w->armed) return;
+        fd = w->fd;
+        w->armed = false;
+        if (res < 0 || res & (POLLERR | POLLHUP | POLLNVAL)) mask |= CURL_CSELECT_ERR;
+        if (res & POLLIN) mask |= CURL_CSELECT_IN;
+        if (res & POLLOUT) mask |= CURL_CSELECT_OUT;
+    }
+    CURLMcode rc = curl_multi_socket_action(n->m, fd, mask, &running);
+    if (rc != CURLM_OK && rc != CURLM_BAD_SOCKET) {
+        COPY(a->status, "Network error");
+        a->dirty = true;
+    }
+    if (w && w->fd == fd && !w->armed) {
+        // curl omits the callback when interest has not changed.
+        w->armed = ring_watch(a->ring, fd, w->mask, tag, false);
+    }
+    int queue;
+    CURLMsg *msg;
+    while ((msg = curl_multi_info_read(n->m, &queue))) {
+        if (msg->msg != CURLMSG_DONE) continue;
+        struct task *t = NULL;
+        long code = 0;
+        curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &t);
+        curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &code);
+        bool ok = msg->data.result == CURLE_OK && code == 200;
+        release(n, t);
+        if (!t->apple && t->request < 0 && strcmp(t->market, a->market)) {
+            // Region changes can happen on the other tab before completion.
+            if (t->request == -1)
+                a->load_chart = false;
+            else
+                a->load_search = false;
+            continue;
+        }
+        if (t->request == ROOM_LOOKUP)
+            room_received(a, t->version, t->data, ok ? t->used : 0);
+        else if (t->request == LRC_LOOKUP)
+            lyrics_received(a, t->version, t->data, ok ? t->used : 0);
+        else if (t->apple)
+            apple_api_received(a, t->request, t->version, code, t->data, ok ? t->used : 0);
+        else
+            received(a, t->request, t->version, t->data, ok ? t->used : 0);
+    }
+}
+void end_net(struct app *a) {
+    struct network *n = a->net;
+    if (!n || !n->m) return;
+    n->closing = true;
+    net_apple_cancel(a);
+    for (unsigned i = 0; i < MAX_JOBS; i++)
+        if (n->tasks[i].easy) release(n, n->tasks + i);
+    curl_multi_cleanup(n->m);
+    a->net = NULL;
+}

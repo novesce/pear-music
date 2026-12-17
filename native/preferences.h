@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include <jansson.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <xkbcommon/xkbcommon.h>
+
+struct app;
+struct hit;
+enum { SCROLL_MIN = 10, SCROLL_DEFAULT = 50 };
+struct preferences {
+    int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
+    bool fine, translucent, can_blend, compact, hide_hero, reduce_motion;
+    bool filtering, shortcut_here, remember, no_history;
+    char filter[96];
+    json_t *profiles, *desktop_profiles;
+};
+enum preference_id {
+    PR_GLASS,
+    PR_FINE,
+    PR_RESET,
+    PR_TINT,
+    PR_DIFFUSION,
+    PR_ROUND,
+    PR_AMOUNT,
+    PR_SIDEBAR,
+    PR_OPACITY,
+    PR_BLEND,
+    PR_COMPACT,
+    PR_HERO,
+    PR_MOTION,
+    PR_ZOOM,
+    PR_SCROLL,
+    PR_SCROLL_SPEED,
+    PR_FILTER,
+    PR_RPC,
+    PR_COLORS,
+    PR_WAV,
+    PR_BYPASS,
+    PR_EARLY,
+    PR_HISTORY,
+    PR_REMEMBER,
+    PR_FACTORY,
+    PR_DESKTOP,
+    PR_NEW,
+    PR_UPDATE,
+    PR_REMOVE,
+    PR_CONFIRM_REMOVE,
+    PR_APPLY,
+    PR_LOOK = 100,
+    PR_COLOR = 110,
+    PR_SCALE = 120,
+    PR_KEY = 200,
+    PR_KEY_DEFAULT = 300,
+    PR_PROFILE = 400,
+    PR_DESKTOP_PROFILE = 500
+};
+void preferences_defaults(struct app *);
+void preferences_read(struct app *, json_t *, bool);
+void preferences_write(struct app *, json_t *);
+void preferences_close(struct app *);
+void preferences_action(struct app *, int);
+void preferences_adjust(struct app *, const struct hit *, int, int);
+void preferences_scroll(struct app *, int);
+bool preferences_key(struct app *, xkb_keysym_t, unsigned, const char *);
+void preferences_dialog(struct app *, int);
+void preferences_submit(struct app *, int, const char *);
+extern const char *const glass_styles[];
+extern const uint32_t swatches[];

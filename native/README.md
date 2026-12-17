@@ -1,0 +1,360 @@
+# Pear Music for native Wayland
+
+This experimental C11 player opens its own xdg-shell window and composites
+the interface with Vulkan. It builds with GCC on glibc or musl. The
+Debian and AUR packages install both the native and Avalonia clients.
+
+## Play music
+
+Close any other Pear player using the same private Firefox profile.
+Run `pear-native` in a Wayland session, or `build/pear-native` from this
+source directory. Select a row to start playback.
+The initial player volume is 70%. System volume is left alone.
+
+Discover opens with the featured track, Heavy Rotation and More to Explore.
+Open **Preferences** with Ctrl+, or start with `--preferences`. The desktop
+layout stacks the two columns on narrow windows. In **Appearance → Liquid Ass**,
+choose Regular, Clear, Frosted, Vivid or Crystal. Drag **Intensity**, then
+expand **Fine tune** for diffusion, accent tint and roundness. Changes show
+up on navigation, search, panels, sidebar and player as you drag.
+**Reset** restores just the glass
+controls. Start with `--glass` to jump straight to these controls.
+
+Window translucency is separate from glass. It needs a compositor that
+supports transparency. Text and artwork stay opaque. The scale control
+limits enlargement to keep the controls reachable on small windows.
+Drag the title, blank background or empty sidebar space to move the window.
+
+**Scroll speed** defaults to 50%. It controls wheel and touchpad sensitivity
+inside Pear. At that setting a mouse notch moves one song or 26 logical
+pixels in Preferences. Fractional wheel and finger movements accumulate.
+**Reduce motion** turns off animated navigation, panels, hover feedback and
+switch transitions. Idle windows do not run a continuous animation loop.
+
+On first migration, Pear fills missing appearance settings from the C#
+desktop app. **Profiles → Restore C# appearance** reloads that look explicitly.
+You can save named looks, import desktop theme files (versions 1–4) and
+export version 4 to a new file. Theme export excludes accounts and profiles.
+
+| View or command | What it does |
+| --- | --- |
+| Discover, Top 50, Search | Browse public charts and search without a browser. Fresh region-specific charts are reused for two hours. Stale charts can display during refresh. |
+| Apple Library | Browse catalog-backed songs, albums, artists and playlists. Choose **Collections** to switch, then **Load more** for another page. |
+| History, Pear favorites | Import the desktop history and favorites. Hearts update Apple song favorites. The native client also picks up favorites from loaded library pages. |
+| Radio and Videos | Tune in to six live stations, favorite an identified song, or search for music videos. Video playback opens a visible Firefox window. |
+| Queue, Playlists, Smart playlists | Queue next or later, reorder, shuffle, repeat, create and edit local playlists, create a private Apple playlist or add songs to an editable Apple playlist after review. |
+| Downloads | Play local music with audio-only mpv. The default folder is `~/Music/Pear Music`. Save direct HTTPS audio links or convert an unprotected source to FLAC. |
+| Music tools | Open timed lyrics, LRC editing, Auto Mix, Audio Studio, playback speed, sleep timer, audio output, stats and more. |
+
+Press **Ctrl+Shift+P** for searchable Commands, **Ctrl+K** for search,
+**Enter** to submit or play the selected track, and **Esc** to close a
+panel. Right-click a track for more actions. Outside text entry,
+**Space** toggles playback, **← / →** change tracks, **↑ / ↓** move
+the selection, **S** stops playback and **Ctrl+Q** opens the queue.
+**Ctrl+Shift+Q** quits. Click the time bar to seek or the volume bar
+to change player volume.
+
+```sh
+build/pear-native --market us
+build/pear-native --search 'piano'
+build/pear-native --offline --folder "$HOME/Music"
+build/pear-native --offline -- "$HOME/Music/one.flac" "$HOME/Music/two.wav"
+```
+
+The **account icon** opens a visible Firefox window for Apple sign-in. Only enter
+credentials on Apple's page. A signed-in subscription and a Firefox runtime
+capable of protected playback are required for full Apple Music tracks.
+See [Mozilla's DRM playback guide](https://support.mozilla.org/en-US/kb/enable-drm).
+Firefox and Widevine are external to the executable. A musl build of Pear
+can start a compatible host Firefox on a glibc desktop.
+
+Pear prefers `$XDG_DATA_HOME/pear-music/gecko/current/firefox`, then system
+Firefox Nightly, Firefox or Firefox ESR. The default data root is
+`~/.local/share/pear-music`. Set `PEAR_FIREFOX` to an absolute path to a
+trusted executable to override discovery. Pear uses its own
+`firefox-nightly` or `firefox` profile under that root. The browser is
+headless during playback and private library requests. Pause preserves
+the stream. Stop releases the player. The visible account action ends
+any active subscription stream. Offline mode disables catalog and
+subscription requests.
+
+**Preferences → Playback → Prepare Apple Music on launch** starts
+the hidden player while the initial page loads. This opt-in feature needs
+an existing private profile. It checks Apple authorization and the
+subscription country without requesting a song or opening the library.
+Pear remembers the two-letter playback country separately from your
+public chart country and rechecks it with Apple. A click during startup
+uses the same player. Play can run while a read-only Apple Library
+request is still in flight. Player events wake Pear immediately, with
+a short polling fallback during startup and near track boundaries.
+
+With preparation enabled, an unused player exits after two minutes ready
+and idle. Each completed library request renews this interval. The default
+on-demand mode keeps the player for 30 seconds after a library request.
+Neither mode polls the idle player. Pausing a selected song preserves it.
+Local-file launches, offline mode and snapshots skip early startup.
+A fresh empty profile can report
+that sign-in is needed as soon as Apple presents its sign-in button.
+Existing profiles get time to restore authorization. **Preferences → Connections
+→ Set up API** (Ctrl+Shift+K) can use a saved connection or validate
+a developer token or MusicKit signing key and an optional Music User Token.
+Use absolute paths to private files. Pear stores validated tokens in the
+desktop keyring via secret-tool. The signing key stays in its file.
+Skip this setup to use the private Firefox profile for your library. Protected playback and changes to
+the Apple account still use Firefox.
+
+### Apple favorites
+
+Heart a song from a list, the current player, or a matched radio track.
+Pear keeps the original catalog ID through a song change and checks Apple's
+`inFavorites` flag before updating the heart. It can do this while a library
+page loads. A matching player button or a song-specific MusicKit request
+performs the change. A missing response triggers a read-only check.
+The approach follows [Kapple's player controls](https://github.com/Kapy2003/Kapple_Music/blob/64d0bfedda03c5b2bf5c266443fb979a3be8c895/electron/src/engine-playback.js#L6210-L6254).
+
+**Pear favorites** also keeps titles from the desktop app. A cached title
+alone never triggers removal from Apple. The local list holds up to 200 rows.
+Use Apple Library's Favorite Songs collection for an online refresh.
+
+## Data and compatibility
+
+- The native player reads the desktop library and stores its own edits
+  in `native-library.json` and `native-settings.json` under the Pear data
+  directory. Lists and the queue hold up to 200 entries each.
+- The download arrow matches an unprotected file or an entry in the
+  configured download manifest. Ambiguous matches stop for review.
+  Subscription streams and previews are excluded. The Downloads view
+  scans regular files directly in the selected folder.
+  **Play lossless FLAC** can use a matched local source or a direct
+  HTTPS FLAC source. Streaming over HTTPS is forward-only.
+- Edit shortcut bindings and choose a color preset or custom swatches
+  under Preferences. **Private Firefox** can install or update Nightly
+  with signature verification. Monthly updates are optional. An existing
+  systemd schedule takes precedence.
+- Smart playlists use local filters. Listening stats draw on local history.
+  Discord and scrobbling are opt-in. The scrobbling panel can import a
+  private JSON file (owned by you, mode 0600) for Last.fm (Key, Secret,
+  Session), Libre.fm (Service, Token) or Maloja (Service, Destination,
+  Token). Keep account details out of shared folders and source control.
+
+## Music tools
+
+### Cider plugins · Ctrl+Alt+X
+
+1. Choose **Import plugin or commands**. Paste an absolute path to a
+   built plugin folder, ZIP, .ciderplugin, JS or MJS file. Try the
+   [Phrase tools folder](../examples/cider) to replay a phrase or copy the
+   current title. A folder can contain a built dist directory.
+2. Static commands work without a JavaScript runtime. For a dynamic plugin,
+   choose **Review permissions and run**. It can see the current track,
+   playback state and available lyrics. Playback controls, queue access and
+   Audio Studio spectrum levels are separate permissions, off by default.
+3. Start the isolated window. Plugin commands also appear in Commands.
+   Review clipboard requests in Pear. Stop the plugin before loading another.
+
+The WebKitGTK worker runs a single package with local modules, without
+network or account access. The spectrum API exposes 28 levels while Audio
+Studio is active. Configuration lives in memory. Plugins requiring Electron,
+Node, arbitrary page injection, direct DSP access or network APIs won't
+work. Cider itself is optional.
+
+### Auto Mix · Ctrl+Alt+M
+
+Enable Auto Mix and choose **Apply settings**. A continuous local queue can
+overlap songs for 1–10 seconds, with beat detection, tempo sensitivity,
+energy and loudness controls. **When to mix** adjusts skips, playlists,
+albums, live recordings and DJ mixes. **Import Cider Auto Mix settings**
+accepts JSON. Review the draft before applying it.
+
+Apple Music plays one protected stream at a time. The optional Apple Music
+echo uses a short tail of up to three seconds for eligible transitions.
+Previews, radio, videos and repeat-one skip the effect.
+
+### Audio Studio · Ctrl+E
+
+Drag the ten EQ sliders or choose a preset and apply. View the live spectrum,
+try the measured headphone scene for Apple stereo, or load a stereo WAV
+impulse up to four seconds long in place of EQ. The worker processes
+Pear's own output at 48 kHz on a temporary PipeWire route.
+Local Atmos requires the separate pear-atmos helper for unprotected files.
+**Ctrl+Shift+Y** opens synced lyrics. **Ctrl+Shift+U** opens immersive lyrics.
+Pear loads adjacent local LRC files and cached lyrics. For Apple Music,
+import an LRC or choose **Find timed lyrics on LRCLIB** to share song
+metadata after approval. The player doesn't retrieve Apple's own lyrics.
+Select a timed line to seek on a track with a known duration. Use
+**Ctrl+Alt+Y** to edit or shift the timestamps and save a copy.
+
+### Google Cast and listening rooms
+
+Choose **Google Cast** to scan for devices or enter the receiver's IPv4
+address. Confirm the device before replacing its playback. Cast sends
+Pear's audio as 320 kbps MP3 over HTTP. Use a trusted LAN. Control traffic
+uses TLS without receiver identity verification. Stop Audio Studio before
+casting. **Stop casting** restores the previous route. AirPlay uses
+PipeWire RAOP and Avahi from Audio output.
+
+Listening rooms start on this computer. Sharing on a LAN requires selecting
+an address. Only share the invitation on a trusted network. Traffic is
+unencrypted. Guests can request songs. The host verifies them against the
+public Apple catalog and approves or declines them. Remote playback
+controls are off by default on a LAN. The invitation expires after two hours.
+
+### Remaining desktop differences
+
+System tray integration, advanced cloud playlist editing, the complete
+theme import/export workflow, browser-based scrobbling setup, accessibility
+and complex text shaping still differ from the Avalonia app.
+
+## Conversion harness
+
+The native executable uses C and assembly. `tools/port.py` reads the
+desktop shortcut definitions, navigation, SVG icons, markets, rates,
+lyric lookup, color math and spotlight geometry. `tools/mix_port.py`
+translates the Auto Mix math. `tools/palettes.py` generates six color presets. The rest of the UI and event loop are native
+implementations. Generated files are included so a normal build needs no
+.NET runtime. Use `make port` after changes to the reference sources.
+`make port-check` verifies regeneration and compares the backdrop and
+mixed samples with C#. It requires Python 3, rsvg-convert and the .NET SDK.
+
+## Build
+
+Use a recent Linux host with unprivileged io_uring, clone3, pidfds and
+a Wayland compositor. Use current kernel headers. Tests exercise
+io_uring futex operations and multishot timeouts. The renderer checks
+for Vulkan 1.4.340 or newer, `VK_EXT_descriptor_heap`,
+`VK_KHR_shader_untyped_pointers`, DRM properties, buffer device address,
+timeline semaphores and exportable sync file fences. A compatible driver
+is required even for offscreen checks. The build also needs recent
+SPIRV-Tools with [SPV_EXT_descriptor_heap](https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_descriptor_heap.html)
+and libcurl with HTTPS and WebSockets.
+
+On Alpine Linux 3.25 the development packages and a Radeon runtime can be
+installed with the following commands. Choose the driver for your GPU.
+Run the build from this directory in the source tree so the assembler
+can embed the font, icon and Apple player scripts from the parent directory.
+
+```sh
+apk add build-base linux-headers pkgconf vulkan-headers vulkan-loader-dev \
+  wayland-dev wayland-protocols spirv-tools freetype-dev libpng-dev \
+  libjpeg-turbo-dev libxkbcommon-dev curl-dev jansson-dev dbus-dev openssl-dev zlib-dev
+apk add ca-certificates mesa-vulkan-ati mpv curl ffmpeg
+make -j4 CC=gcc
+build/pear-native --test
+```
+
+Run `make -j4 workers` for the optional Cider and Audio Studio helpers.
+Install PulseAudio development headers (pulseaudio-dev on Alpine) to build
+the studio worker. Run both helpers beside the executable or set
+`PEAR_CIDER_WORKER` and `PEAR_STUDIO_WORKER` to absolute paths. A musl
+main executable can launch separate host-built workers. Use a different
+build directory for each toolchain, e.g. `make -j4 BUILD=build-host workers`
+on the host after a musl cross-build. The plugin
+worker needs WebKitGTK 6.0 and bubblewrap on Wayland. Audio routing
+uses PipeWire, its PulseAudio server and command-line tools. Cast
+needs FFmpeg with libmp3lame and Avahi for discovery. Nightly installation
+requires GnuPG. Keyring access needs secret-tool and a Secret Service.
+
+Use a musl toolchain with a matching sysroot, Vulkan ICD, loader and
+libraries. The binary is dynamically linked. A normal host GCC build
+also works with recent headers, but follows the host libc. Avoid mixing
+musl and glibc inside one process. Set `WAYLAND_XML` and `DMA_XML` if
+the protocol XML files are outside the standard wayland-protocols tree.
+The build also uses cursor-shape-v1, tablet-v2 and xdg-decoration. Set
+`PROTOCOL_ROOT` to the directory containing stable, staging and unstable. D-Bus support is detected with pkg-config.
+Use `make BUILD=build-min DBUS=0` to omit MPRIS. Use a fresh BUILD
+directory after changing compilers or flags.
+
+The [Makefile](Makefile) uses C11, -O3, native architecture and tuning,
+LTO, hidden visibility, section garbage collection, stack protection,
+RELRO, immediate binding and a non-executable stack. x86-64 also enables
+control-flow protection. The default binary targets the build machine.
+Set `ARCH=x86-64` for a broader x86-64 instruction baseline.
+
+### Profile-guided build
+
+```sh
+make -j4 BUILD=build-pgo pgo-generate
+make BUILD=build-pgo pgo-train
+# Optionally exercise typical listening, scrolling and resizing, then quit.
+build-pgo/pear-native
+make -j4 BUILD=build-pgo pgo-use
+build-pgo/pear-native --test
+```
+
+Keep the same compiler, sources and build path for both passes. The built-in
+training step uses synthetic data and exercises rendering without signing in.
+
+## Checks
+
+| Command | Coverage |
+| --- | --- |
+| `make -j4 check` | Assemble and validate both SPIR-V modules, check the ring, mpv with null output, folder scanning, Firefox input checks, GPU readback, cached durations, all twelve views, menu actions, pointer targets and progress damage at 1× and 2×. |
+| `make port-check` | Regenerate and compare the C port with the desktop references. |
+| `python3 tests/download-https.py build/download-test` | Exercise local HTTPS downloads and direct FLAC streams. |
+| `python3 tests/studio-pipewire.py build/pear-studio-worker build/studio-route-test` | Verify routing, spectrum and teardown using an isolated audio server. |
+| `PEAR_TEST_LOOPBACK=1 build/ring-test` | Exercise the loopback networking paths. |
+| `make ff-check` | Launch a real Firefox against Apple Music with a temporary signed-out profile. Requires network access. Set PEAR_FIREFOX explicitly when using a private installation. |
+| `bash tests/media.sh` | Test MPRIS in a separate D-Bus session with null output. Requires bash, cc, Python 3, dbus-run-session, busctl, gdbus and mpv. |
+| `build/pear-native --smoke` | Open an offline Wayland window and exit after three seconds. Add `--dmabuf` for direct presentation. |
+| `build/pear-native --snapshot >chart.png` | Fetch a public chart and render the actual native UI offscreen. No private library is read. |
+
+To select a device, pass `--gpu Radeon`, `--gpu NVIDIA` or a DRM node such as
+`--gpu /dev/dri/renderD128`. For synchronization checks on a host with
+the Khronos validation layer, set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
+and `VK_LAYER_VALIDATE_SYNC=1` before running the GPU and Wayland tests.
+
+Set `PEAR_BENCH_DISCOVER=1` when running `--snapshot --scale 2` to
+compare CPU redraws of the same chart with and without the retained
+spotlight. The check compares pixels and click targets and reports
+timing on stderr. It requires the high-resolution artwork to load.
+It measures rendering only.
+
+## Implementation
+
+- **Frame loop.** [main.c](main.c) integrates Wayland read preparation,
+  frame callbacks, signalfd, GPU sync files and player watches with
+  [ring.c](ring.c). One submitted frame can be in flight. No animation
+  timer submits frames when idle. A timer-only playback change repaints
+  the progress strip and uploads those rows. The final compute pass
+  still composites the entire output image.
+- **Rendering.** [ui.c](ui.c) rebuilds the backdrop on resize, artwork or theme changes and rasterizes
+  text, icons and controls into premultiplied RGBA8 on the CPU. [vk.c](vk.c)
+  uses the [descriptor heap extension](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_descriptor_heap.html).
+  Two host-mapped buffers have separate driver-reserved tails. Sampled
+  and storage image descriptors occupy pairs of slots. The sampler
+  lives in its own heap. One bind per heap per command buffer serves the
+  blur and glass passes. Device-reported strides and alignments govern
+  writes. Placed mappings use `VK_EXT_map_memory_placed` where supported.
+- **Glass.** [pack.S](pack.S) and [portable.c](portable.c) implement a
+  32-byte lens record, 64-byte push block and damage expansion on x86-64,
+  AArch64 and the portable C path. The push block carries four descriptor
+  indices, dimensions, mode, lens count, four sampling floats and a
+  64-bit lens address at byte 48 followed by padding. [blur.spvasm](shaders/blur.spvasm)
+  caches a dual-Kawase backdrop. [glass.spvasm](shaders/glass.spvasm)
+  computes the rounded distance field, edge refraction, dispersion,
+  rim lighting and foreground composite at output resolution.
+- **Presentation.** Default presentation uses Wayland WSI. The optional
+  `--dmabuf` path negotiates DRM modifiers, exports buffers, transfers
+  foreign queue ownership and bridges sync files with DMA-BUF reservation
+  fences. It does not implement the Wayland DRM syncobj protocol. CPU
+  overlay uploads still use mapped staging.
+- **Scheduling.** The raw ring uses acquire/release publication, fixed
+  files and buffers, provided buffers, linked requests and multishot
+  readiness. [topology.c](topology.c) starts with the allowed affinity
+  mask and reads sibling, L3 and CPU capacity data. `--sqpoll` requests a
+  separate physical core in the same cache group, with fallback to a
+  deferred single-issuer ring. The default avoids a busy polling thread.
+  Affinity is best effort and does not reserve CPUs exclusively.
+- **Isolation.** [runtime.c](runtime.c) uses guarded mmap arenas and
+  64-byte allocations, DONTDUMP and WIPEONFORK for private buffers,
+  optional pkeys and mseal on immutable assets, no-new-privileges and a
+  small seccomp denylist. mpv runs with configuration and scripts disabled
+  and a Landlock TCP restriction where supported. Guard pages catch
+  boundary crossings, not every invalid access within an arena.
+- **Process boundaries.** [firefox.c](firefox.c) controls a private
+  Firefox over loopback WebDriver BiDi. The existing Pear Apple JavaScript
+  runs in Firefox. [local.c](local.c) passes the opened file to mpv.
+  libcurl handles TLS and HTTP. These processes and libraries, the Vulkan
+  driver, Wayland setup, directory enumeration and child cleanup can use
+  their own system calls and allocators. The ring is the native event
+  loop, not a replacement for every operation in those components.

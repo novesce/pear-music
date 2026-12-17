@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "app.h"
+#include "apple_api.h"
+#include "library.h"
+#include "firefox.h"
+#include <stdio.h>
+#include <unistd.h>
+#include <curl/curl.h>
+#include <jansson.h>
+#include <jpeglib.h>
+#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <errno.h>
+
+static json_t *get(const json_t *obj, const char *field) { return json_object_get(obj, field); }
+static const char *str(const json_t *obj, const char *field) {
+    const char *s = json_string_value(get(obj, field));
+    return s ? s : "";
+}
+bool song_id(const char *s) {
+    return s && *s && s[0] != '0' && strlen(s) <= 20 && strspn(s, "0123456789") == strlen(s);
+}
+static int seconds(json_t *ms) {
+    double d = json_number_value(ms);
+    return d >= 1000 && d <= 86400000 ? (int)(d / 1000) : 0;
+}
+static struct song *add(struct list *l, const char *id, const char *name, const char *artist,
+                        const char *art, int duration, bool favorite) {
+    if (!song_id(id) || !*name) return NULL;
+    for (int i = 0; i < l->n; i++)
+        if (!strcmp(id, l->songs[i].id)) {
+            l->songs[i].favorite |= favorite;
+            return &l->songs[i];
+        }
+    if (l->n >= CAP) return NULL;
+    struct song *s = &l->songs[l->n++];
+    *s = (struct song){0};
+    COPY(s->id, id);
+    COPY(s->name, name);
+    COPY(s->artist, artist);
+    COPY(s->art, art);
+    s->favorite = favorite;
+    s->duration = duration;
+    return s;
+}
+static void from_history(struct app *a, json_t *obj) {
+    json_t *tracks = get(obj, "tracks");
+    for (int k = 0; k < 2; k++) {
+        struct list *l = &a->tabs[k ? FAVORITES : HISTORY];
+        json_t *array = get(obj, k ? "favorites" : "events");
+        size_t n = json_array_size(array);
+        for (size_t i = 0; i < n && l->n < CAP; i++) {
+            json_t *item = json_array_get(array, i);
+            const char *id = k ? json_string_value(item) : str(item, "id");
+            if (!song_id(id)) continue;
+            json_t *s = get(tracks, id);
+            // Pear's local library stores seconds. Apple returns milliseconds.
+            double duration = json_number_value(get(s, "duration"));
+            struct song *entry = add(l, id, str(s, "title"), str(s, "artist"), str(s, "artwork"),
+                                     duration > 0 && duration <= 604800 ? (int)duration : 0,
+                                     apple_favorite(a, id));
+            if (entry && k) entry->local_favorite = true;
+        }
+    }
+}
+// The public chart uses one reusable buffer for reads and writes. Never
+// overwrite the desktop client's cache, store searches or save library data.
+struct chart_cache {
+    char market[3], path[PATH_MAX], tmp[PATH_MAX];
+    bool loading, fresh, writing;
+    size_t bytes;
+    unsigned char data[2 * MIB];
+};
+static bool charts(const struct app *a) {
+    return a->page == TOP || a->page == DISCOVER;
+}
+static bool cache_directory(const char *path) {
+    struct stat st;
+    return path[0] == '/' && !lstat(path, &st) && S_ISDIR(st.st_mode) &&
+           st.st_uid == getuid() && !(st.st_mode & 0022);
+}
+static bool chart_file(const char *path, struct stat *st) {
+    return !lstat(path, st) && S_ISREG(st->st_mode) && st->st_uid == getuid() &&
+           st->st_size > 0 && st->st_size <= 2 * MIB;
+}
+static bool load_chart(struct app *a, struct chart_cache *c) {
+    if (!c || !cache_directory(a->cache)) return false;
+    char desktop[PATH_MAX];
+    if (snprintf(c->path, sizeof c->path, "%s/native-top-%s.json", a->cache, a->market) >= PATH_MAX ||
+        snprintf(desktop, sizeof desktop, "%s/top-%s.json", a->cache, a->market) >= PATH_MAX)
+        return false;
+    struct stat st, other;
+    bool native = chart_file(c->path, &st);
+    if (chart_file(desktop, &other) && (!native || st.st_mtime < other.st_mtime)) {
+        st = other;
+        COPY(c->path, desktop);
+    } else if (!native) return false;
+    COPY(c->market, a->market);
+    time_t now = time(NULL);
+    c->fresh = now >= st.st_mtime && difftime(now, st.st_mtime) < 7200;
+    c->loading = ring_read_file(a->ring, c->path, c->data, sizeof c->data, CACHE_CHART);
+    return c->loading;
+}
+static void save_chart(struct app *a, const unsigned char *data, size_t len) {
+    struct chart_cache *c = a->chart;
+    if (!c || c->loading || c->writing || a->guest || a->offline || !a->ring || !len ||
+        len > sizeof c->data || apple_api_enabled(a) || a->cache[0] != '/' ||
+        (mkdir(a->cache, 0700) && errno != EEXIST) || !cache_directory(a->cache))
+        return;
+    if (snprintf(c->path, sizeof c->path, "%s/native-top-%s.json", a->cache, a->market) >= PATH_MAX ||
+        snprintf(c->tmp, sizeof c->tmp, "%s.%ld.%u.tmp", c->path, (long)getpid(), a->generation) >= PATH_MAX)
+        return;
+    struct stat st;
+    if (lstat(c->path, &st) ? errno != ENOENT : !S_ISREG(st.st_mode) || st.st_uid != getuid()) return;
+    memcpy(c->data, data, len);
+    c->bytes = len;
+    c->writing = ring_create_file(a->ring, c->tmp, c->data, (unsigned)len, CACHE_CHART);
+}
+void read_cache(struct app *a) {
+    if (!a->guest) {
+        char p[PATH_MAX + 64];
+        a->chart = take(&a->storage, sizeof(struct chart_cache));
+        // Start the small chart read or public request before importing the
+        // larger desktop history. A missing file never delays networking.
+        if (!load_chart(a, a->chart) && charts(a) && !a->offline && !a->load_chart) refresh(a);
+        a->library = take(&a->storage, 8 * MIB);
+        snprintf(p, sizeof p, "%s/library.json", a->root);
+        if (a->library) ring_read_file(a->ring, p, a->library, 8 * MIB, CACHE_HISTORY);
+    }
+    static const char *const stations[][2] = {
+        {"ra.978194965", "Apple Music 1"},        {"ra.1498155548", "Apple Music Hits"},
+        {"ra.1498157166", "Apple Music Country"}, {"ra.1740613859", "Apple Music Club"},
+        {"ra.1740614260", "Apple Music Chill"},   {"ra.1740613864", "Apple Música Uno"}};
+    struct list *l = &a->tabs[RADIO];
+    for (unsigned i = 0; i < LEN(stations); i++) {
+        struct song *s = &l->songs[l->n++];
+        COPY(s->id, stations[i][0]);
+        COPY(s->name, stations[i][1]);
+        COPY(s->artist, "Apple Music Radio");
+    }
+}
+void cache_event(struct app *a, uint64_t tag, int len) {
+    if (tag == CACHE_HISTORY) {
+        if (len <= 0) return;
+        json_t *obj = json_loadb(a->library, (size_t)len, JSON_REJECT_DUPLICATES, NULL);
+        from_history(a, obj);
+        library_import(a, obj);
+        json_decref(obj);
+        memset(a->library, 0, len);
+    } else if (tag == CACHE_CHART && a->chart) {
+        struct chart_cache *c = a->chart;
+        if (c->writing) {
+            c->writing = false;
+            if ((len != (int)c->bytes || rename(c->tmp, c->path)) && len != -EEXIST) unlink(c->tmp);
+            return;
+        }
+        if (!c->loading) return;
+        c->loading = false;
+        if (strcmp(c->market, a->market) || a->tabs[TOP].n) return;
+        if (len > 0) received(a, -1, 0, c->data, (size_t)len);
+        if ((!a->tabs[TOP].n || !c->fresh) && charts(a) && !a->load_chart && !a->offline)
+            refresh(a);
+    }
+    a->dirty = true;
+}
+static bool collection_id(const char *id, const char *prefix) {
+    return !strncmp(id,prefix,2) && id[2] && strlen(id)<=128 &&
+        !id[2+strspn(id+2,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
+}
+bool catalog_editable(const struct app *a, int index) {
+    return !a->getting_library && a->library_kind==EDITABLE_ROWS &&
+           !strcmp(a->library_route,"editable") && index>=0 && index<a->tabs[LIBRARY].n &&
+           collection_id(a->tabs[LIBRARY].songs[index].collection,"p.");
+}
+static const char *label(json_t *a, json_t *other, const char *key) {
+    const char *s=str(a,key);
+    return *s?s:str(other,key);
+}
+static unsigned next_page(json_t *page,unsigned start) {
+    // The API and Firefox projection produce only a normalized offset.
+    // Never follow an opaque server-supplied URL from the app.
+    const char *v=str(page,"next");
+    if (strncmp(v,"?offset=",8)) return 0;
+    v+=8;
+    if (!*v || strlen(v)>10 || v[strspn(v,"0123456789")]) return 0;
+    unsigned long n=strtoul(v,NULL,10);
+    return n>start && n<=INT_MAX?(unsigned)n:0;
+}
+static bool favorite_list(json_t *item) {
+    json_t *d=get(item,"attributes");
+    const char *name=str(d,"name");
+    if (!json_is_false(get(d,"canEdit")) || strcmp(str(item,"type"),"library-playlists") ||
+        !collection_id(str(item,"id"),"p.")) return false;
+    return !strcasecmp(name,"Favorite Songs") || !strcasecmp(name,"Favourite Songs") ||
+           !strcmp(name,"เพลงโปรด") || !strcmp(name,"เพลงที่ชื่นชอบ") || !strcmp(name,"お気に入りの曲");
+}
+static void library_page(void *, json_t *);
+static void fetch_library(struct app *a) {
+    if (a->getting_library || a->offline) return;
+    a->getting_library=true;
+    COPY(a->status,"Opening Apple Library…");
+    if (!apple_api_collection(a,*a->library_route ? a->library_route : "songs",
+                              a->next_offset,library_page,a)) {
+        a->getting_library=false;
+        COPY(a->status,"Sign in to load your library");
+    }
+}
+static void locate_favorites(struct app *a,json_t *items,unsigned next) {
+    // The automatic playlist includes favorites missing from Library Songs.
+    size_t i;
+    json_t *item;
+    json_array_foreach(items,i,item) if (favorite_list(item)) {
+        snprintf(a->library_route,sizeof a->library_route,"playlists/%s/tracks",str(item,"id"));
+        a->library_kind=FAVORITE_TRACKS;
+        break;
+    }
+    if (a->library_kind==LOCATE_FAVORITES) {
+        if (next && a->library_scan<8) {
+            a->next_offset=next;
+            fetch_library(a);
+            return;
+        }
+        COPY(a->library_route,"songs");
+        a->library_kind=FAVORITE_ROWS;
+    }
+    a->library_scan=a->next_offset=0;
+    fetch_library(a);
+}
+
+static void library_page(void *arg, json_t *page) {
+    struct app *a = arg;
+    a->getting_library = false;
+    a->dirty = true;
+    json_t *items=get(page,"data");
+    if (!json_is_array(items)) {
+        COPY(a->status, "Sign in to load Apple Library");
+        return;
+    }
+    struct list *l = &a->tabs[LIBRARY];
+    if (!a->next_offset) l->n = l->first = l->selected = 0;
+    unsigned next=next_page(page,a->next_offset);
+    ++a->library_scan;
+    if (a->library_kind==LOCATE_FAVORITES) {
+        locate_favorites(a,items,next);
+        return;
+    }
+    int previous=l->n;
+    json_t *item;
+    size_t i;
+    json_array_foreach(items,i,item) {
+        if (l->n==CAP) break;
+        json_t *d=get(item,"attributes");
+        const char *type=str(item,"type"), *cid=str(item,"id");
+        json_t *cat = !strcmp(type,"songs") ? item :
+            json_array_get(get(get(get(item,"relationships"),"catalog"),"data"),0);
+        json_t *related=get(cat,"attributes");
+        json_t *flag=get(d,"inFavorites");
+        if (!json_is_boolean(flag)) flag=get(related,"inFavorites");
+        bool fav=a->library_kind==FAVORITE_TRACKS || json_is_true(flag);
+        const char *id = str(cat, "id");
+        if (!song_id(id)) id = str(get(d, "playParams"), "catalogId");
+        // A stale offline title can be removed by an explicit negative flag.
+        // Missing flags and older pages must not undo a confirmed heart.
+        if (!fav && json_is_false(flag) && song_id(id) &&
+            (!strcmp(type, "songs") || !strcmp(type, "library-songs"))) {
+            const struct list *cached = &a->tabs[FAVORITES];
+            for (int j = 0; j < cached->n; ++j)
+                if (!cached->songs[j].favorite && !cached->songs[j].local_favorite &&
+                    !strcmp(cached->songs[j].id, id)) {
+                    player_favorite(a, id, false);
+                    break;
+                }
+        }
+        if (a->library_kind==FAVORITE_ROWS) {
+            if (!json_is_boolean(flag)) a->library_incomplete=true;
+            if (!fav) continue;
+        }
+        if (a->library_kind==EDITABLE_ROWS &&
+            (strcmp(type,"library-playlists") || !json_is_true(get(d,"canEdit")))) continue;
+        const char *name=label(d,related,"name");
+        const char *artist=label(d,related,"artistName");
+        const char *art=label(get(d,"artwork"),get(related,"artwork"),"url");
+        if (!*name) continue;
+        const char *prefix = !strcmp(type,"library-albums") ? "l." :
+                             !strcmp(type,"library-artists") ? "r." :
+                             !strcmp(type,"library-playlists") ? "p." : NULL;
+        if (prefix) {
+            if (!collection_id(cid,prefix)) continue;
+            if (a->library_kind==FAVORITE_ROWS && strcmp(type+8,a->library_route)) continue;
+            struct song *entry=&l->songs[l->n++];
+            *entry=(struct song){.favorite=fav};
+            COPY(entry->collection,cid);
+            COPY(entry->name,name);
+            COPY(entry->artist,*artist?artist:label(d,related,"curatorName"));
+            COPY(entry->art,art);
+            continue;
+        }
+        if (strcmp(type,"songs") && strcmp(type,"library-songs")) continue;
+        if (a->library_kind==FAVORITE_ROWS && strcmp(a->library_route,"songs")) continue;
+        int duration=seconds(get(d,"durationInMillis"));
+        if (!duration) duration=seconds(get(related,"durationInMillis"));
+        struct song *entry = add(l, id, name, artist, art, duration, fav || apple_favorite(a, id));
+        if (!entry) continue;
+        if (!*entry->album) COPY(entry->album, label(d, related, "albumName"));
+        // A later duplicate may be the first row with an Apple favorite flag.
+        if (fav) player_favorite(a, id, true);
+    }
+    a->next_offset=l->n<CAP?next:0;
+    // Empty filtered pages are common. A bounded scan prevents an endless
+    // loop on changing or malformed server pagination. More can resume it.
+    if (a->next_offset && l->n==previous && a->library_scan<6 && a->page==LIBRARY) {
+        fetch_library(a);
+        return;
+    }
+    if (a->library_incomplete)
+        COPY(a->status,"Some favorite flags were unavailable. This list may be incomplete.");
+    else if (a->library_kind==FAVORITE_ROWS && !strcmp(a->library_route,"songs"))
+        COPY(a->status,"Showing favorites in Library Songs. Favorite Songs playlist unavailable.");
+    else if (!l->n)
+        COPY(a->status,a->next_offset?"No matching items yet. Load more to continue.":
+             a->library_kind==EDITABLE_ROWS?"No editable Apple playlists found.":
+             a->library_kind==FAVORITE_ROWS?"No matching Apple favorites.":"No playable items in this collection.");
+    else a->status[0]=0;
+}
+
+void catalog_open(struct app *a, const char *route, const char *title) {
+    if (a->getting_library) {
+        COPY(a->status, "Wait for the current library page to load");
+        return;
+    }
+    COPY(a->library_title, title);
+    a->library_kind=ALL_ROWS;
+    if (!strcmp(route,"favorites/songs")) {
+        route="favorite-playlists";
+        a->library_kind=LOCATE_FAVORITES;
+    } else if (!strcmp(route,"favorites/albums") || !strcmp(route,"favorites/artists") ||
+               !strcmp(route,"favorites/playlists")) {
+        route+=10;
+        a->library_kind=FAVORITE_ROWS;
+    } else if (!strcmp(route,"editable")) a->library_kind=EDITABLE_ROWS;
+    a->library_incomplete=false;
+    COPY(a->library_route, route);
+    a->next_offset = 0;
+    struct list *l = &a->tabs[LIBRARY];
+    l->n = l->first = l->selected = 0;
+    a->page = LIBRARY;
+    refresh(a);
+}
+bool catalog_expand(struct app *a, int i) {
+    if (a->page != LIBRARY || i < 0 || i >= a->tabs[LIBRARY].n) return false;
+    const struct song *s = &a->tabs[LIBRARY].songs[i];
+    if (!s->collection[0]) return false;
+    char route[176];
+    if (s->collection[0] == 'r')
+        snprintf(route, sizeof route, "artists/%s/albums", s->collection);
+    else if (s->collection[0] == 'p')
+        snprintf(route, sizeof route, "playlists/%s/tracks", s->collection);
+    else
+        snprintf(route, sizeof route, "albums/%s/tracks", s->collection);
+    catalog_open(a, route, s->name);
+    return true;
+}
+
+void refresh(struct app *a) {
+    char url[1280];
+    a->dirty = true;
+    if (a->offline) {
+        COPY(a->status, "Offline mode");
+        return;
+    }
+    if (a->page == LIBRARY) {
+        if (!a->getting_library) {
+            a->library_scan=0;
+            fetch_library(a);
+        }
+    } else if (a->page == TOP || a->page == DISCOVER) {
+        snprintf(url, sizeof url,
+                 "https://rss.marketingtools.apple.com/api/v2/%s/music/most-played/50/songs.json",
+                 a->market);
+        a->load_chart = apple_api_fetch(a, url, -1, ++a->generation);
+        COPY(a->status, a->load_chart ? "Updating chart…" : "Could not request chart");
+    } else if ((a->page == SEARCH || a->page == VIDEOS) && *a->query) {
+        char *term = curl_easy_escape(NULL, a->query, 0);
+        if (!term) return;
+        snprintf(url, sizeof url,
+                 "https://itunes.apple.com/search?media=%s&entity=%s&country=%s&limit=50&term=%s",
+                 a->page == VIDEOS ? "musicVideo" : "music", a->page == VIDEOS ? "musicVideo" : "song",
+                 a->market, term);
+        curl_free(term);
+        a->load_search = apple_api_fetch(a, url, a->page == VIDEOS ? -3 : -2, ++a->generation);
+        COPY(a->status, a->load_search ? "Searching Apple Music…" : "Could not start search");
+    }
+}
+
+struct decode_error {
+    struct jpeg_error_mgr ops;
+    jmp_buf error;
+};
+static void corrupt(j_common_ptr c) { longjmp(((struct decode_error *)c->err)->error, 1); }
+static bool decode(uint32_t *out, unsigned edge, const unsigned char *src, size_t size) {
+    struct jpeg_decompress_struct c = {0};
+    struct decode_error err;
+    c.err = jpeg_std_error(&err.ops);
+    err.ops.error_exit = corrupt;
+    if (setjmp(err.error)) {
+        jpeg_destroy_decompress(&c);
+        return false;
+    }
+    jpeg_create_decompress(&c);
+    jpeg_mem_src(&c, src, size);
+    jpeg_read_header(&c, TRUE);
+    if (c.image_width < 1 || c.image_height < 1 || c.image_width > POSTER || c.image_height > POSTER) {
+        jpeg_destroy_decompress(&c);
+        return false;
+    }
+    c.out_color_space = JCS_EXT_RGBA;
+    jpeg_start_decompress(&c);
+    unsigned row[POSTER];
+    JSAMPROW p = (JSAMPROW)row;
+    unsigned y = 0;
+    while (c.output_scanline < c.output_height) {
+        if (jpeg_read_scanlines(&c, &p, 1) != 1) {
+            jpeg_destroy_decompress(&c);
+            return false;
+        }
+        while (y < edge && y * c.output_height / edge < c.output_scanline) {
+            if (c.output_width == edge)
+                memcpy(out + y * edge, row, edge * sizeof *row);
+            else
+                for (unsigned x = 0; x < edge; x++)
+                    out[y * edge + x] = row[x * c.output_width / edge];
+            y++;
+        }
+    }
+    jpeg_finish_decompress(&c);
+    jpeg_destroy_decompress(&c);
+    return true;
+}
+// No authenticated requests or redirects. Only Apple cover CDN paths.
+static bool cover_url(const char *url) {
+    if (strncmp(url, "https://", 8)) return false;
+    const char *host = url + 8, *path = strchr(host, '/');
+    if (!path || path - host < 14 || strncmp(path - 13, ".mzstatic.com", 13)) return false;
+    return strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") ==
+           (size_t)(path - host);
+}
+struct art *cover(struct app *a, const struct song *s) {
+    if (a->offline || !cover_url(s->art)) return NULL;
+    struct art *slot = NULL;
+    for (unsigned i = 0; i < ART; i++) {
+        struct art *c = a->covers + i;
+        if (!strcmp(c->url, s->art)) {
+            c->serial = ++a->clock;
+            return c->ready ? c : NULL;
+        }
+        if (!c->pending && (!slot || c->serial < slot->serial)) slot = c;
+    }
+    if (!slot) return NULL;
+    char url[880];
+    COPY(url, s->art);
+    char *tail = strrchr(url, '/');
+    if (tail && (strstr(tail, "{w}") || !strcmp(tail, "/100x100bb.jpg"))) strcpy(tail, "/320x320bb.jpg");
+    if (fetch(a, url, (int)(slot - a->covers), 0)) {
+        slot->serial = ++a->clock;
+        slot->ready = false;
+        slot->pending = true;
+        COPY(slot->url, s->art);
+    }
+    return NULL;
+}
+const uint32_t *panorama(struct app *a, const struct song *s, int *size) {
+    bool same = !strcmp(a->poster.url, s->art);
+    if (same && a->poster.size && !a->poster.pending) {
+        *size = a->poster.size;
+        return a->poster.pixels;
+    }
+    // Prioritize the small cover while the high-resolution banner loads.
+    // The cached thumbnail also serves the queue and the player.
+    struct art *im = cover(a, s);
+    if (!a->offline && !same && !a->poster.pending && cover_url(s->art)) {
+        char url[900];
+        COPY(url, s->art);
+        char *tail = strrchr(url, '/');
+        if (tail && (strstr(tail, "{w}") || strstr(tail, "bb.jpg"))) {
+            strcpy(tail, "/1200x1200bb.jpg");
+            if (!a->poster.pixels) a->poster.pixels = take(&a->storage, POSTER * POSTER * 4);
+            if (a->poster.pixels && fetch(a, url, ART, 0)) {
+                COPY(a->poster.url, s->art);
+                a->poster.size = 0;
+                a->poster.pending = true;
+            }
+        }
+    }
+    *size = COVER;
+    return im ? im->pixels : NULL;
+}
+
+void received(struct app *a, int request, unsigned version, const unsigned char *data, size_t len) {
+    a->dirty = true;
+    if (request == ART) {
+        a->poster.pending = false;
+        if (len && a->poster.pixels && decode(a->poster.pixels, POSTER, data, len))
+            a->poster.size = POSTER;
+        return;
+    }
+    if (request > ART) return;
+    if (request >= 0) {
+        struct art *c = a->covers + request;
+        c->pending = false;
+        c->ready = len > 0 && decode(c->pixels, COVER, data, len);
+        return;
+    }
+    bool search = request == -2 || request == -3;
+    if (version) {
+        if (search)
+            a->load_search = false;
+        else
+            a->load_chart = false;
+    }
+    struct list *l = &a->tabs[request == -3 ? VIDEOS : search ? SEARCH : TOP];
+    json_t *root = len ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL) : NULL;
+    json_t *items = get(search ? root : get(root, "feed"), "results");
+    if (!json_is_array(items) || (!search && !json_array_size(items))) {
+        if (version) COPY(a->status, "Apple catalog unavailable. Try again.");
+        json_decref(root);
+        return;
+    }
+    l->n = l->first = l->selected = 0;
+    json_t *v;
+    size_t i;
+    json_array_foreach(items, i, v) {
+        if (i >= 100 || l->n == CAP) break;
+        char id[25];
+        if (search)
+            snprintf(id, sizeof id, "%lld", (long long)json_integer_value(get(v, "trackId")));
+        else
+            COPY(id, str(v, "id"));
+        int count = l->n;
+        add(l, id, str(v, search ? "trackName" : "name"), str(v, "artistName"), str(v, "artworkUrl100"),
+            seconds(get(v, "trackTimeMillis")), request != -3 && apple_favorite(a, id));
+        if (l->n > count) COPY(l->songs[count].album, str(v, "collectionName"));
+    }
+    if (request == -3)
+        for (int j = 0; j < l->n; j++)
+            l->songs[j].video = true;
+    if (request == -1) {
+        struct list *discover = &a->tabs[DISCOVER];
+        discover->first = discover->selected = 0;
+        discover->n = l->n;
+        memcpy(discover->songs, l->songs, (size_t)l->n * sizeof *l->songs);
+        if (version && l->n) save_chart(a, data, len);
+    }
+    if (version) COPY(a->status, l->n ? "" : "No matching tracks");
+    json_decref(root);
+}
+void add_local(struct app *a, const char *path) {
+    struct list *l = a->tabs + FILES;
+    if (l->n == CAP || !path || !*path) return;
+    char cwd[PATH_MAX];
+    if (path[0] != '/' && !getcwd(cwd, sizeof cwd)) return;
+    size_t prefix = path[0] == '/' ? 0 : strlen(cwd) + 1;
+    size_t n = strlen(path) + 1 + prefix;
+    if (n > PATH_MAX) return;
+    char *p = take(&a->storage, n);
+    if (!p) return;
+    if (prefix) {
+        memcpy(p, cwd, prefix - 1);
+        p[prefix - 1] = '/';
+    }
+    memcpy(p + prefix, path, n - prefix);
+    struct song *s = &l->songs[l->n++];
+    s->path = p;
+    COPY(s->artist, "Local audio");
+    COPY(s->name, strrchr(p, '/') + 1);
+    char *ext = strrchr(s->name, '.');
+    if (ext && ext != s->name) *ext = 0;
+}

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "queue.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static struct app a;
+
+static void reset(int count) {
+    memset(&a, 0, sizeof a);
+    a.visible = 5;
+    a.page = TOP;
+    a.random_state = 1234567;
+    a.tabs[TOP].n = count;
+    for (int i = 0; i < count; ++i)
+        snprintf(a.tabs[TOP].songs[i].id, sizeof a.tabs[TOP].songs[i].id, "%d", i + 1);
+}
+
+static void start(enum page page, int index) {
+    assert(queue_can_start(&a, page));
+    a.current = a.tabs[page].songs[index];
+    queue_start(&a, page, index);
+    a.have_song = true;
+    assert(!strcmp(a.tabs[QUEUE].songs[a.queue_index].id, a.current.id));
+}
+
+static void order(const char *ids) {
+    const struct list *q = &a.tabs[QUEUE];
+    assert((int)strlen(ids) == q->n);
+    assert(q->selected >= 0 && (!q->n || q->selected < q->n));
+    for (int i = 0; i < q->n; i++)
+        assert(q->songs[i].id[0] == ids[i] && !q->songs[i].id[1]);
+    if (a.have_song) assert(!strcmp(q->songs[a.queue_index].id, a.current.id));
+}
+
+static void action(enum action kind, double value) {
+    assert(queue_control(&a, kind, value));
+}
+
+int main(void) {
+    reset(5);
+    action(ENQUEUE, 2);
+    action(ENQUEUE, 3);
+    action(PLAY_NEXT, 4);
+    order("534");
+    assert(!a.tabs[QUEUE].selected && !a.have_song);
+    start(TOP, 1);
+    order("12534345");
+    // Starting another song never replaces an explicit request. Browsing a
+    // new result set cannot change the snapshot that Next and Previous use.
+    a.tabs[TOP].songs[1].id[0] = '9';
+    assert(queue_step(&a, 1, false) == 2);
+    start(QUEUE, 2);
+    order("12534345");
+    assert(queue_step(&a, -1, false) == 1);
+    start(TOP, 0);
+    order("1349345");
+    action(MOVE_DOWN, 0);
+    order("3149345");
+    assert(a.queue_index == 1 && a.tabs[QUEUE].selected == 1);
+    action(MOVE_UP, 1);
+    order("1349345");
+    action(DEQUEUE, 0);
+    order("1349345");
+    action(DEQUEUE, 1);
+    order("149345");
+    start(QUEUE, 3);
+    action(DEQUEUE, 1);
+    order("19345");
+    assert(a.queue_index == 2);
+    action(CLEAR_QUEUE, 0);
+    order("3");
+    assert(queue_step(&a, 1, true) == -1);
+    action(REPEAT, 0);
+    assert(a.repeat == REPEAT_ALL && queue_step(&a, 1, true) == 0);
+    a.have_song = false;
+    action(CLEAR_QUEUE, 0);
+    order("");
+
+    reset(8);
+    COPY(a.tabs[TOP].songs[1].collection, "album");
+    action(ENQUEUE, 1);
+    order("");
+    start(TOP, 2);
+    order("1345678");
+    action(PLAY_NEXT, 6);
+    order("13745678");
+    action(SHUFFLE, 0);
+    assert(a.shuffle && a.queue_index == 1 && !strcmp(a.tabs[QUEUE].songs[2].id,"7"));
+    action(SHUFFLE, 0);
+    order("13745678");
+    action(CLEAR_QUEUE, 0);
+    action(SHUFFLE, 0);
+    start(TOP, 7);
+    assert(a.queue_index == 0 && a.tabs[QUEUE].n == 7);
+    int seen = 0;
+    for (int i = 0; i < 7; i++) {
+        assert(a.queue_index == i);
+        seen |= 1 << (a.current.id[0] - '1');
+        if (i < 6) start(QUEUE, queue_step(&a, 1, true));
+    }
+    assert(seen == 0xfd && queue_step(&a, 1, true) == -1);
+    action(REPEAT, 0);
+    assert(queue_step(&a, 1, true) == 0 && queue_step(&a, 1, false) == 0);
+    start(QUEUE, 0);
+    assert(queue_step(&a, -1, false) == 6);
+    action(REPEAT, 0);
+    assert(queue_step(&a, 1, true) == 0 && queue_step(&a, 1, false) == 1);
+
+    reset(2);
+    COPY(a.tabs[TOP].songs[0].id, "ra.123");
+    COPY(a.tabs[TOP].songs[0].name, "Radio station");
+    start(TOP, 0);
+    COPY(a.current.name, "Live song");
+    action(CLEAR_QUEUE, 0);
+    assert(!strcmp(a.tabs[QUEUE].songs[0].name, "Radio station"));
+    COPY(a.local.second, "/music/second.wav");
+    assert(!queue_active(&a) && queue_step(&a, 1, true) == -1);
+    action(CLEAR_QUEUE, 0);
+    assert(!a.tabs[QUEUE].n);
+
+    reset(CAP);
+    start(TOP, CAP - 1);
+    for (int i = 0; i < CAP + 20; ++i) action(ENQUEUE, 0);
+    assert(a.queue_index == 0 && a.tabs[QUEUE].n == CAP);
+    assert(!strcmp(a.tabs[QUEUE].songs[0].id, a.current.id));
+    action(DEQUEUE, NAN);
+    action(ENQUEUE, -1);
+    action(MOVE_UP, INFINITY);
+    action(DEQUEUE, 1.5);
+    assert(a.tabs[QUEUE].n == CAP);
+    start(TOP, CAP / 2);
+    assert(a.queue_index == 0 && a.tabs[QUEUE].n == CAP);
+    a.have_song = false;
+    action(ENQUEUE, 1);
+    assert(!queue_can_start(&a, TOP) && queue_can_start(&a, QUEUE));
+    puts("Queue snapshot, manual requests, reorder, shuffle, repeat and capacity checks passed.");
+}

@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: GPL-3.0-only
+.DEFAULT_GOAL := all
+CC ?= gcc
+BUILD ?= build
+ARCH ?= native
+TUNE ?= native
+WAYLAND_XML ?= $(shell pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
+PROTOCOL_ROOT ?= $(abspath $(dir $(WAYLAND_XML))/../..)
+DECORATION_XML ?= $(PROTOCOL_ROOT)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
+CURSOR_XML ?= $(PROTOCOL_ROOT)/staging/cursor-shape/cursor-shape-v1.xml
+TABLET_XML ?= $(PROTOCOL_ROOT)/stable/tablet/tablet-v2.xml
+DEPS := wayland-client vulkan libpng freetype2 libjpeg libcurl jansson xkbcommon openssl zlib
+CPPFLAGS += -D_GNU_SOURCE -I. -I$(BUILD) $(shell pkg-config --cflags $(DEPS))
+CFLAGS += -std=c11 -O3 -march=$(ARCH) -mtune=$(TUNE) -flto=auto -fuse-linker-plugin -fno-plt \
+ -fvisibility=hidden -fipa-pta -fomit-frame-pointer -fno-semantic-interposition -ffunction-sections \
+ -fdata-sections -fstack-protector-strong -fstack-clash-protection -Wall -Wextra -Wformat=2 \
+ -Werror=implicit-function-declaration -Werror=return-type $(PROFILE)
+ifeq ($(shell $(CC) -dumpmachine |cut -d- -f1),x86_64)
+CFLAGS += -fcf-protection=full
+endif
+LDFLAGS += -Wl,--gc-sections,-O1,--as-needed,-z,relro,-z,now,-z,noexecstack
+# Package builds can use a static JPEG archive across distributions with
+# different JPEG sonames. Source builds keep the host's default shared library.
+JPEG_LIBS ?= $(shell pkg-config --libs libjpeg)
+LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm
+SRC = preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c $(wildcard vk*.c)
+DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
+ifeq ($(DBUS),1)
+DEPS += dbus-1
+CPPFLAGS += -DPEAR_DBUS
+SRC += media.c
+endif
+OBJ = $(patsubst %.c,$(BUILD)/%.o,$(SRC)) $(BUILD)/xdg.o $(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/assets.o $(BUILD)/pack.o
+-include vk.mk
+.PHONY: all clean shaders check pgo-generate pgo-use pgo-train
+all: $(BUILD)/pear-native
+$(BUILD):
+	mkdir -p $@
+$(BUILD)/%.spv: shaders/%.spvasm | $(BUILD)
+	spirv-as --target-env vulkan1.4 $< -o $@
+	spirv-val --target-env vulkan1.4 $@
+$(BUILD)/shaders.h: $(BUILD)/blur.spv $(BUILD)/glass.spv
+	@set -e; { for f in blur glass; do \
+	  echo "_Alignas(4) static const unsigned char $$f"_spv"[] = {"; \
+	  od -An -v -tu1 $(BUILD)/$$f.spv | awk '{for(i=1;i<=NF;i++) printf "%s,",$$i;print ""}'; \
+	  echo '};'; done; } >$@.tmp
+	mv $@.tmp $@
+shaders: $(BUILD)/shaders.h
+$(BUILD)/xdg-shell-client-protocol.h: $(WAYLAND_XML) | $(BUILD)
+	wayland-scanner client-header $< $@
+$(BUILD)/xdg.c: $(WAYLAND_XML) | $(BUILD)
+	wayland-scanner private-code $< $@
+$(BUILD)/xdg.o: $(BUILD)/xdg.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+$(BUILD)/decoration.h: $(DECORATION_XML) | $(BUILD)
+	wayland-scanner client-header $< $@
+$(BUILD)/decoration.c: $(DECORATION_XML) | $(BUILD)
+	wayland-scanner private-code $< $@
+$(BUILD)/cursor-shape.h: $(CURSOR_XML) | $(BUILD)
+	wayland-scanner client-header $< $@
+# The shape manager also references zwp_tablet_tool_v2 in its interface table.
+$(BUILD)/cursor.c: $(CURSOR_XML) | $(BUILD)
+	wayland-scanner private-code $< $@
+$(BUILD)/tablet.c: $(TABLET_XML) | $(BUILD)
+	wayland-scanner private-code $< $@
+$(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o: $(BUILD)/%.o: $(BUILD)/%.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+$(BUILD)/main.o: $(BUILD)/decoration.h $(BUILD)/xdg-shell-client-protocol.h $(BUILD)/cursor-shape.h
+$(patsubst %.c,$(BUILD)/%.o,$(wildcard vk*.c)): $(BUILD)/shaders.h
+$(BUILD)/%.o: %.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+$(BUILD)/%.o: %.S | $(BUILD)
+	$(CC) $(CPPFLAGS) -c $< -o $@
+$(BUILD)/assets.o: tools/icons.png ../assets/plugins/rehearsal.json ../assets/plugins/liner-notes.json ../assets/pear-music.png ../assets/fonts/GoogleSans.ttf $(wildcard ../src/Apple/*.js) favorite.js
+$(BUILD)/pear-native: $(OBJ)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+$(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
+$(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
+SUITES := style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
+TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
+.PHONY: binaries port port-check
+binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
+check: binaries
+	@set -e; for name in $(TESTS); do $(RUN) $$name; done
+	$(RUN) $(BUILD)/ff-test --unit
+	$(RUN) $(BUILD)/gpu-test
+	$(RUN) $(BUILD)/pear-native --test
+port:
+	python3 tools/port.py
+	python3 tools/mix_port.py
+	python3 tools/palettes.py
+port-check:
+	python3 tools/port.py --check
+	python3 tools/mix_port.py --check
+	python3 tools/palettes.py --check
+	python3 tests/mix-parity.py
+	python3 tests/backdrop-parity.py
+
+BASE_TEST := $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
+LOCAL_TEST := $(BASE_TEST) $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o
+$(BUILD)/mix-test: tests/mix.c $(LOCAL_TEST)
+$(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(BUILD)/catalog.o $(BUILD)/library.o $(BUILD)/queue.o
+$(BUILD)/download-test: tests/download.c $(LOCAL_TEST) $(BUILD)/download.o $(BUILD)/catalog.o $(BUILD)/library.o
+$(BUILD)/lyrics-test: tests/lyrics.c $(BASE_TEST) $(BUILD)/lyrics.o
+$(BUILD)/apple_api-test: LDFLAGS += -Wl,--wrap=execv
+$(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(BUILD)/catalog.o $(BUILD)/player.o
+$(BUILD)/apple_api-test: tests/apple_api.c $(BASE_TEST) $(BUILD)/apple_api.o
+$(BUILD)/cider-test: tests/cider.c $(BASE_TEST) $(BUILD)/cider.o $(BUILD)/cider_runtime.o $(BUILD)/lyrics.o
+$(BUILD)/style_import-test: tests/style_import.c style_import.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -ljansson
+$(BUILD)/smart-test: tests/smart.c $(BASE_TEST) $(BUILD)/smart.o
+$(BUILD)/keys-test: tests/keys.c $(BUILD)/keys.o
+$(BUILD)/gecko-test: tests/gecko.c $(BUILD)/gecko.o $(BASE_TEST)
+$(BUILD)/gecko-test: LDFLAGS += -Wl,--wrap=execve
+$(BUILD)/cast-test: tests/cast.c $(BUILD)/cast.o $(BUILD)/cast_wire.o $(BUILD)/output.o $(BASE_TEST)
+$(BUILD)/cast-test: LDFLAGS += -Wl,--wrap=execv
+$(BUILD)/continuous-test: tests/continuous.c $(LOCAL_TEST) $(BUILD)/player.o $(BUILD)/queue.o
+$(BUILD)/studio-test: tests/studio.c $(BASE_TEST) $(BUILD)/studio_dsp.o $(BUILD)/kemar.o $(BUILD)/mix.o
+$(BUILD)/kemar.o: ../decoder/assets/kemar-7.1.4.f32le
+$(BUILD)/studio_dsp.o: CFLAGS += -fopenmp-simd -fcx-limited-range
+.PHONY: workers
+workers: $(BUILD)/pear-cider-worker $(BUILD)/pear-studio-worker $(BUILD)/studio-route-test
+$(BUILD)/studio-route-test: tests/studio-route.c $(BASE_TEST) $(BUILD)/studio.o $(BUILD)/output.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/pear-cider-worker: cider_worker.c ../src/Cider/host.js | $(BUILD)
+	$(CC) -D_GNU_SOURCE $(CFLAGS) $(LDFLAGS) $< -o $@ -ldl
+$(BUILD)/pear-studio-worker: studio_worker.c $(BUILD)/studio_dsp.o $(BUILD)/kemar.o $(BUILD)/mix.o $(BUILD)/runtime.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lpulse -pthread -lm
+$(BUILD)/plugins-test: tests/plugins.c $(BASE_TEST) $(BUILD)/plugins.o $(BUILD)/assets.o
+$(BUILD)/discord-test: tests/discord.c $(BASE_TEST) $(BUILD)/discord.o
+$(BUILD)/output-test: tests/output.c $(BASE_TEST) $(BUILD)/output.o
+$(BUILD)/output-test: LDFLAGS += -Wl,--wrap=execv
+$(BUILD)/room-test: tests/room.c $(BASE_TEST) $(BUILD)/room.o
+$(BUILD)/scrobble-test: tests/scrobble.c $(BASE_TEST) $(BUILD)/scrobble.o
+$(filter-out $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test,$(TESTS)):
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+pgo-generate:
+	rm -rf $(BUILD)/pgo
+	$(MAKE) -B all PROFILE=-fprofile-generate=$(abspath $(BUILD))/pgo
+pgo-train:
+	$(BUILD)/pear-native --test
+pgo-use:
+	@test -d $(BUILD)/pgo && find $(BUILD)/pgo -name '*.gcda' |grep -q .
+	$(MAKE) -B all PROFILE="-fprofile-use=$(abspath $(BUILD))/pgo -fprofile-correction"
+clean:
+	rm -rf $(BUILD)
+-include $(OBJ:.o=.d) $(BUILD)/studio_dsp.d
+$(BUILD)/gpu-test: tests/gpu.c $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lvulkan -lwayland-client
+$(BUILD)/local-test: tests/local.c $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -ljansson -lm
+$(BUILD)/ff-test: tests/firefox.c
+$(BUILD)/favorite-live-test: tests/favorite-live.c
+$(BUILD)/favorite-live-test $(BUILD)/ff-test: $(BUILD)/firefox.o $(BUILD)/output.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o $(BUILD)/assets.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lcurl -ljansson -lm
+$(BUILD)/prepare-test: tests/prepare.c firefox.c firefox.h $(BUILD)/output.o $(BASE_TEST) $(BUILD)/assets.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=curl_ws_send $< $(filter %.o,$^) -o $@ -lcurl -ljansson -lm
+.PHONY: ff-check
+ff-check: $(BUILD)/ff-test
+	$(BUILD)/ff-test
+$(BUILD)/folder-test: tests/folder.c $(BUILD)/folder.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/library.o $(BUILD)/queue.o $(BUILD)/catalog.o $(BUILD)/local.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef PEAR_VK_H
+#define PEAR_VK_H
+#include "pear.h"
+struct wl_display;
+struct wl_surface;
+struct pear_gpu;
+
+// NULL display and surface enable readback instead of presentation.
+// device can be a device name substring or an exact /dev/dri/{card,renderD}N.
+struct pear_gpu *gpu_open(struct wl_display *, struct wl_surface *, const char *device);
+bool gpu_resize(struct pear_gpu *, unsigned width, unsigned height);
+// Use native look indices (0 off, 1 soft, then Regular through Crystal).
+// Amounts are percentages, scale is the Wayland buffer scale. The backdrop
+// stays on the device when only the material changes.
+void gpu_glass(struct pear_gpu *, unsigned look, unsigned diffusion, unsigned intensity, unsigned scale);
+// Call after resize. A compositor without premultiplied alpha keeps an
+// opaque backdrop and returns false. Glyphs and artwork stay opaque.
+bool gpu_translucency(struct pear_gpu *, unsigned opacity);
+// Input is little-endian RGBA8. Overlay pixels use premultiplied alpha.
+// After a successful frame, a NULL background reuses the last uploaded
+// backdrop and its blurred result. A newly resized surface needs pixels.
+// >=0 is a sync_file for the caller to wait on and close. -1 is complete,
+// -2 is fatal, -3 needs resize/recreation and -4 means retry later.
+int gpu_draw(struct pear_gpu *, const uint32_t *background, const uint32_t *overlay,
+             const struct lens *lenses, unsigned count);
+// The overlay remains a full-size row-major image. Only pixels in the
+// exclusive rectangle [x0,y0,x1,y1) are read and uploaded. Clip to image
+// bounds and retain the previous overlay for empty regions. A NULL region
+// or a new background always uploads the entire overlay.
+int gpu_draw_region(struct pear_gpu *, const uint32_t *background, const uint32_t *overlay,
+                    const struct lens *lenses, unsigned count, const int32_t region[4]);
+bool gpu_readback(struct pear_gpu *, uint32_t *dst);
+void gpu_close(struct pear_gpu *);
+// Optional direct compositor path. Bind during registry enumeration, then
+// finish two display syncs before opening a GPU. One display per client.
+struct wl_registry;
+void gpu_global(struct wl_registry *, uint32_t name, const char *interface, uint32_t version);
+void gpu_direct(bool enable);
+void gpu_globals_close(void);
+#endif

@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "app.h"
+#include <xkbcommon/xkbcommon.h>
+#include "tools/desktop.h"
+#include "keys.h"
+#include "preferences.h"
+#include "theme.h"
+#include "smart.h"
+
+enum sheet {
+    HIDDEN,
+    PALETTE,
+    SETTINGS,
+    ACTIONS,
+    TRACK,
+    PLAYLIST_PICK,
+    COLLECTIONS,
+    NEW_LIST,
+    RENAME_LIST,
+    DELETE_LIST,
+    ADD_LIST,
+    CLOUD_LIST,
+    REGIONS,
+    SPEEDS,
+    STUDIO,
+    AUTO_MIX,
+    TIMER,
+    ACCENT,
+    CUSTOM_COLOR,
+    SMART_LISTS,
+    RULE_PANEL,
+    RULE_NAME,
+    RULE_ARTIST,
+    RULE_TEXT,
+    RULE_LIMIT,
+    RULE_MAX,
+    RULE_MIN,
+    RULE_DELETE,
+    STATS,
+    REHEARSAL,
+    WORDS,
+    LYRIC_MENU,
+    LYRIC_LOAD,
+    LYRIC_ADD,
+    LYRIC_SAVE,
+    INFO,
+    FILE_URL,
+    FILE_MENU,
+    AUDIO_OUTPUTS,
+    FAVORITE_CHECK,
+    SCROBBLES,
+    SC_ACCOUNT,
+    SC_FILE,
+    SOURCE_SETTINGS,
+    SOURCE_MANIFEST,
+    SOURCE_MUSIC,
+    ROOM_PANEL,
+    ATMOS_MODE,
+    ATMOS_PATH,
+    ORIGINAL_URL,
+    GLASS_LEVEL,
+    CIDER_PATH,
+    API_PANEL,
+    CIDER_COMMANDS,
+    CAST_PANEL,
+    CAST_ADDRESS,
+    CAST_CONFIRM,
+    MIX_IMPORT,
+    MIX_DURATION_PANEL,
+    MIX_TEMPO,
+    MIX_LEVEL,
+    MIX_EXCLUSIONS,
+    CIDER_REVIEW,
+    CIDER_COPY,
+    STUDIO_BANDS,
+    STUDIO_BAND,
+    LOCAL_EQ,
+    STUDIO_WAVE,
+    STUDIO_SPECTRUM,
+    STUDIO_PRESETS,
+    GECKO_PANEL,
+    LAN_CHOOSE,
+    LAN_CONFIRM,
+    CLOUD_CONFIRM,
+    THEME_PANEL,
+    THEME_INPUT,
+    KEY_PANEL,
+    KEY_CAPTURE,
+    IMMERSIVE,
+    LYRIC_EDIT,
+    LYRIC_CONFIRM,
+    API_SETUP,
+    API_DEVELOPER,
+    API_TEAM,
+    API_KEY,
+    API_USER,
+    API_CONFIRM,
+    GLASS_STYLES,
+    PREF_PROFILES,
+    PREF_NAME,
+    PREF_MANAGE,
+    PREF_DELETE,
+    PREF_IMPORT,
+    PREF_EXPORT,
+    PREF_RESET,
+    PREF_SCALE
+};
+struct choice {
+    char title[132], detail[128];
+    enum icon_id icon;
+    int op, argument;
+};
+struct controls {
+    enum sheet sheet;
+    char title[200], input[8193], hint[220];
+    bool editing, adding;
+    struct choice items[CMD_COUNT + 15 * 12 + 85];
+    int count, top, cursor, shown;
+    struct song target;
+    char cloud_id[130], cloud_name[240], cloud_songs[100][25], cloud_titles[100][132];
+    int cloud_count;
+
+    int row, cue;
+    enum page pages[32];
+    int nav, last;
+    int sleep;
+    double mark, until, resume_volume;
+    unsigned last_play;
+    bool loop_seek, changed, restored;
+    bool early_player;
+    char playback_region[3];
+    char prefs[131072];
+    struct smart_set smart;
+    struct smart_rule draft_rule;
+    int rule_index;
+    struct pear_keys keys;
+    struct preferences view;
+    struct colors theme;
+    uint32_t paint[PAINTS];
+    int swatch, shortcut, edit_line, service;
+    char source_dir[PATH_MAX], source_manifest[PATH_MAX];
+    bool meter_access;
+    uint32_t room_version;
+    unsigned lyric_song;
+    char developer[PATH_MAX], user_token[PATH_MAX], team[11], key_id[11];
+    struct mix_options draft;
+    bool scene_draft, playback_access, queue_access;
+    char copy_review[4096], address[64];
+    int band, decoder;
+    int8_t bands[10], draft_bands[10];
+    bool scene;
+    char impulse[PATH_MAX], draft_impulse[PATH_MAX];
+    uint8_t spectrum[28];
+    enum sheet paste_sheet;
+    enum page paste_page;
+};
+bool controls_open(struct app *a);
+void controls_close(struct app *a);
+void controls_update(struct app *a);
+void controls_event(struct app *a, uint64_t tag, int res);
+void navigate(struct app *a, enum page page);
+void open_menu(struct app *a, enum sheet type);
+void choose(struct app *a, int i);
+void plugin_controls_updated(struct app *a);
+void move_choice(struct app *a, int by);
+bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8);
+void command(struct app *a, int id);
+void menu_track(struct app *a, int index);
+void heart(struct app *, const struct song *);
+bool cloud_pick(struct app *, int);
+bool controls_check(struct app *a);

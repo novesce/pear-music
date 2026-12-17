@@ -122,7 +122,10 @@
         if (publicRegion && publicRegion !== country) return fail(400);
         // MusicKit v3 takes URL parameters separately from fetch options.
         // Never retry a mutation or follow an arbitrary response link.
-        const result = await kit.api.music(route, params, {fetchOptions});
+        // The Apple Music page reads the HTTP method directly from options.
+        // Keep the SDK's nested options too, without issuing a second write.
+        const options = route === favorites ? {method, fetchOptions} : {fetchOptions};
+        const result = await kit.api.music(route, params, options);
         if (!current()) return fail(401);
         const page = result?.data;
         const status = statusOf(result);

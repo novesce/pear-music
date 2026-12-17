@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pear Music Native
+GenericName=Apple Music Client
+Comment=Play Apple Music and local audio with the Wayland and Vulkan player
+Exec=pear-native
+Icon=pear-music
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=Apple Music;Radio;Playlists;FLAC;Wayland;Vulkan;
+StartupWMClass=pear-music-native

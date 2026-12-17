@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "app.h"
+#include "controls.h"
+#include "studio.h"
+#include "studio_dsp.h"
+#include "cast.h"
+#include "cider.h"
+#include "firefox.h"
+#include "output.h"
+#include "sys.h"
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+struct studio {
+    struct area memory;
+    int fd;
+    pid_t pid;
+    char sink[48];
+    bool routed, active, track, monitor, waiting, save;
+    struct studio_command candidate;
+};
+const char *studio_status(const struct app *a) {
+    return !a->studio              ? "Choose an effect, then apply to listen."
+           : !a->studio->routed    ? "Preparing the private audio route…"
+           : *a->controls->impulse ? "Stereo impulse · 48 kHz"
+                                   : "Pear playback · 48 kHz stereo";
+}
+void studio_close(struct app *a) {
+    struct studio *s = a->studio;
+    if (!s) return;
+    a->studio = NULL;
+    cider_feed(a, NULL);
+    ring_unwatch(a->ring, STUDIO_NOTICE);
+    ring_unwatch(a->ring, STUDIO_WATCHDOG);
+    close(s->fd);
+    if (s->routed) output_override(a, NULL, a->ff ? firefox_pid(a->ff) : 0);
+    kill(s->pid, SIGKILL);
+    if (!ring_reap(a->ring, s->pid))
+        while (waitpid(s->pid, NULL, 0) < 0 && errno == EINTR) {
+        }
+    struct area memory = s->memory;
+    area_free(&memory);
+    memset(a->controls->spectrum, 0, sizeof a->controls->spectrum);
+}
+static bool fail(struct app *a, const char *message) {
+    studio_close(a);
+    COPY(a->status, message);
+    a->dirty = true;
+    return false;
+}
+static bool executable(char path[PATH_MAX]) {
+    const char *explicit = getenv("PEAR_STUDIO_WORKER");
+    if (explicit) {
+        if (*explicit != '/' || strlen(explicit) >= PATH_MAX) return false;
+        strcpy(path, explicit);
+    } else {
+        ssize_t n = readlink("/proc/self/exe", path, PATH_MAX - 1);
+        if (n < 1 || n >= PATH_MAX - 1) return false;
+        path[n] = 0;
+        char *slash = strrchr(path, '/');
+        if (!slash || slash - path + sizeof "/pear-studio-worker" > PATH_MAX) return false;
+        strcpy(slash, "/pear-studio-worker");
+    }
+    struct stat st;
+    return !lstat(path, &st) && S_ISREG(st.st_mode) && !(st.st_mode & 0022) &&
+           (!st.st_uid || st.st_uid == geteuid()) && !access(path, X_OK);
+}
+static bool launch(struct app *a) {
+    char binary[PATH_MAX];
+    uint64_t token;
+    if (!executable(binary) || getrandom(&token, sizeof token, GRND_NONBLOCK) != sizeof token)
+        return fail(a, "Install the Pear Audio Studio worker to enable effects.");
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return false;
+    struct area mem = area_new(sizeof(struct studio), true);
+    struct studio *s = mem.base;
+    if (!s) {
+        close(pair[0]);
+        close(pair[1]);
+        return false;
+    }
+    s->memory = mem;
+    snprintf(s->sink, sizeof s->sink, "pear-studio-%016llx", (unsigned long long)token);
+    // The private arena is wiped in children. Only the two public node names cross fork.
+    char sink[48], target[512];
+    COPY(sink, s->sink);
+    COPY(target, output_selected());
+    pid_t owner = getpid(), pid = fork();
+    if (!pid) {
+        sigset_t mask;
+        sigemptyset(&mask);
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) || getppid() != owner ||
+            sigprocmask(SIG_SETMASK, &mask, NULL) || dup2(pair[1], 3) < 0 ||
+            pear_syscall6(SYS_close_range, 4, UINT_MAX, 0, 0, 0, 0) < 0 || !child_allow_only_music())
+            _exit(125);
+        ring_pin_worker(a->ring);
+        char *const args[] = {binary, sink, target, NULL};
+        execv(binary, args);
+        _exit(126);
+    }
+    close(pair[1]);
+    if (pid < 0) {
+        area_free(&mem);
+        close(pair[0]);
+        return false;
+    }
+    a->studio = s;
+    s->pid = pid;
+    s->fd = pair[0];
+    if (!ring_recv(a->ring, s->fd, STUDIO_NOTICE) || !ring_timeout(a->ring, 8000, STUDIO_WATCHDOG, false))
+        return fail(a, "Could not monitor Audio Studio");
+    return true;
+}
+static bool send_command(struct app *a, const struct studio_command *cmd) {
+    if (send(a->studio->fd, cmd, sizeof *cmd, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof *cmd) return true;
+    return fail(a, "Audio Studio disconnected. Check PipeWire.");
+}
+static void commit(struct controls *c, const struct studio_command *cmd) {
+    memcpy(c->bands, cmd->bands, sizeof c->bands);
+    COPY(c->impulse, cmd->path);
+    c->scene = cmd->scene;
+    c->changed = true;
+}
+static bool configure(struct app *a, bool save) {
+    if (a->guest) return false;
+    struct controls *c = a->controls;
+    struct mix_options m = a->local.automix;
+    if (a->studio && a->studio->waiting) {
+        COPY(a->status, "Wait for the effect to finish loading.");
+        return false;
+    }
+    struct studio_command cmd = {
+        .op = CONFIGURE, .apple = m.enabled && m.apple, .scene = save ? c->scene_draft : c->scene};
+    memcpy(cmd.bands, save ? c->draft_bands : c->bands, sizeof cmd.bands);
+    COPY(cmd.path, save ? c->draft_impulse : c->impulse);
+    bool any = cmd.apple || cmd.scene || *cmd.path;
+    for (size_t i = 0; i < LEN(c->bands); i++)
+        any |= c->bands[i] != 0;
+    if (!any) {
+        if (save) commit(c, &cmd);
+        if (a->studio) {
+            studio_close(a);
+            COPY(a->status, "Audio Studio bypassed");
+        }
+        return true;
+    }
+    if (!a->studio) {
+        if (output_overridden(a) || cast_busy(a))
+            return fail(a, "Stop casting, then apply Audio Studio again.");
+        if (!launch(a)) return false;
+    }
+    a->studio->waiting = true;
+    a->studio->save = save;
+    a->studio->candidate = cmd;
+    return send_command(a, &cmd);
+}
+bool studio_sync(struct app *a) { return configure(a, false); }
+bool studio_apply(struct app *a) { return configure(a, true); }
+void pear_transition(struct app *a, int milliseconds, bool adaptive, int tempo, int loudness,
+                     bool energy) {
+    if (!a->studio) return;
+    struct studio_command cmd = {.op = milliseconds > 0 ? TRANSITION : RESET_TRACK,
+                                 .ms = milliseconds,
+                                 .adaptive = adaptive,
+                                 .tempo = tempo,
+                                 .loudness = loudness,
+                                 .energy = energy};
+    send_command(a, &cmd);
+}
+void studio_update(struct app *a) {
+    struct studio *s = a->studio;
+    if (!s || !s->routed) return;
+    if (output_override_state(a) < 0) {
+        fail(a, "Could not route Pear audio. Studio stopped.");
+        return;
+    }
+    bool active = a->have_song && (a->playing || a->pending);
+    bool song = a->remote && a->have_song && !a->current.video && a->current.id[0] >= '0' &&
+                a->current.id[0] <= '9' && a->ff && firefox_state(a->ff)->authorized;
+    if (s->track != song) {
+        s->track = song;
+        if (!send_command(a, &(struct studio_command){.op = APPLE_TRACK, .apple = song})) return;
+    }
+    if (active != s->active) {
+        s->active = active;
+        if (!send_command(a, &(struct studio_command){.op = ACTIVE, .apple = active})) return;
+        if (!active && !send_command(a, &(struct studio_command){.op = RESET_TRACK})) return;
+    }
+    bool meter = (a->controls->sheet == STUDIO_SPECTRUM || cider_meter(a)) && active;
+    if (!meter && s->monitor) cider_feed(a, NULL);
+    if (s->monitor != meter) {
+        s->monitor = meter;
+        if (!meter) memset(a->controls->spectrum, 0, sizeof a->controls->spectrum);
+        send_command(a, &(struct studio_command){.op = MONITOR, .meter = meter});
+    }
+}
+bool studio_event(struct app *a, uint64_t tag, int result, bool more) {
+    struct studio *s = a->studio;
+    if (!s) return false;
+    if (tag == STUDIO_WATCHDOG || result != sizeof(struct studio_report)) {
+        fail(a, "Studio unavailable. Check PipeWire Pulse and pw-cli.");
+        return true;
+    }
+    struct studio_report report;
+    memcpy(&report, ring_data(a->ring), sizeof report);
+    if (!more && !ring_recv(a->ring, s->fd, STUDIO_NOTICE)) {
+        fail(a, "Studio disconnected");
+        return true;
+    }
+    if (report.kind == LEVELS) {
+        if (s->monitor) {
+            cider_feed(a, report.levels);
+            if (a->controls->sheet == STUDIO_SPECTRUM) {
+                memcpy(a->controls->spectrum, report.levels, sizeof report.levels);
+                a->dirty = true;
+            }
+        }
+        return false;
+    }
+    s->waiting = false;
+    if (report.kind != READY) {
+        if (!s->routed)
+            fail(a, "Could not load the effect. Check the stereo WAV.");
+        else {
+            COPY(a->status, "Invalid effect. The previous one is still active.");
+            a->dirty = true;
+        }
+        return true;
+    }
+    ring_unwatch(a->ring, STUDIO_WATCHDOG);
+    if (!s->routed && !output_override(a, s->sink, a->ff ? firefox_pid(a->ff) : 0)) {
+        fail(a, "Could not select the Audio Studio sink.");
+        return true;
+    }
+    if (s->save) commit(a->controls, &s->candidate);
+    s->routed = true;
+    COPY(a->status, "Audio Studio ready");
+    a->dirty = true;
+    studio_update(a);
+    return true;
+}

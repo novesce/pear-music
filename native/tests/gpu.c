@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Offscreen exercise of the installed driver's descriptor heaps, not a mock.
+// The explicit readback wait is for tests only.
+#include "vk.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+enum { MAX_W = 349, MAX_H = 237, PIXELS = MAX_W*MAX_H };
+static uint32_t bg[PIXELS], overlay[PIXELS], out[PIXELS], reference[PIXELS];
+
+#define REQUIRE(cond) do { if (!(cond)) { \
+    fprintf(stderr,"GPU regression at %s:%d: %s\n",__FILE__,__LINE__,#cond); \
+    return false; } } while (0)
+
+static bool frame(struct pear_gpu *g, bool update, const struct lens *lenses, unsigned count)
+{
+    int fd=gpu_draw(g,update ? bg : NULL,overlay,lenses,count);
+    REQUIRE(fd>=-1);
+    bool ok=gpu_readback(g,out);
+    if (fd>=0) close(fd);
+    REQUIRE(ok);
+    return true;
+}
+
+static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct lens *lens)
+{
+    const int32_t rects[][4]={
+        { 7, 11, 18, 20 },                         // odd width, nonzero stride
+        { INT32_MIN, -200, 5, 3 },                 // clip at upper left
+        { (int32_t)w-1,(int32_t)h-1,INT32_MAX,INT32_MAX },
+        { (int32_t)w, 10, INT32_MAX, 13 },         // outside
+        { 1, 20, 1, 24 },                         // empty
+        { INT32_MAX, 12, INT32_MIN, 13 },         // malformed
+        { -800, 31, INT32_MAX, 39 }               // contiguous whole rows
+    };
+    // Paint a different pattern across the *entire* client buffer each
+    // time. Pixels outside the update must remain from the previous frame.
+    size_t bytes=(size_t)w*h*sizeof *out;
+    memcpy(reference,out,bytes);
+    for (unsigned j=0;j<sizeof rects/sizeof rects[0];j++) {
+        const int32_t *r=rects[j];
+        for (int32_t y=0;y<(int32_t)h;y++) for (int32_t x=0;x<(int32_t)w;x++) {
+            unsigned i=(unsigned)y*w+(unsigned)x;
+            overlay[i]=0xff000000u | ((j*0x204031u+i*11u)&0xffffffu);
+            if (x>=r[0] && x<r[2] && y>=r[1] && y<r[3]) reference[i]=overlay[i];
+        }
+        int fd=gpu_draw_region(g,NULL,overlay,lens,1,r);
+        REQUIRE(fd>=-1);
+        bool ok=gpu_readback(g,out);
+        if (fd>=0) close(fd);
+        REQUIRE(ok && !memcmp(reference,out,bytes));
+    }
+    // An empty region cannot suppress a full upload after a background change.
+    int fd=gpu_draw_region(g,bg,overlay,lens,1,rects[4]);
+    REQUIRE(fd>=-1);
+    bool ok=gpu_readback(g,out);
+    if (fd>=0) close(fd);
+    REQUIRE(ok && !memcmp(overlay,out,bytes));
+    return true;
+}
+
+static bool exercise(struct pear_gpu *g,unsigned w,unsigned h)
+{
+    unsigned n=w*h;
+    REQUIRE(gpu_resize(g,w,h));
+    REQUIRE(!gpu_readback(g,out));
+    REQUIRE(gpu_draw(g,NULL,overlay,NULL,0)==-2);
+    REQUIRE(gpu_draw(g,bg,overlay,NULL,1)==-2);
+    struct lens lenses[256]={{0}};
+    REQUIRE(gpu_draw(g,bg,overlay,lenses,257)==-2);
+    memset(overlay,0,n*sizeof *overlay);
+    // The final texel falls outside a multiple of the local workgroup size.
+    for (unsigned i=0;i<n;i++) bg[i]=0xff115577;
+    overlay[n-1]=0xff552233;
+    overlay[0]=0x8000007f;
+    REQUIRE(frame(g,true,NULL,0));
+    REQUIRE(out[0]==0xff082aba && out[n-1]==overlay[n-1]);
+    for (unsigned i=1;i<n-1;i++) REQUIRE(out[i]==bg[i]);
+
+    // Transition from no lenses to a lens without uploading the background.
+    unsigned center=(h/2)*w+w/2;
+    lenses[0]=(struct lens){w/2.f,h/2.f,90,80,25,8,0.7f,1};
+    REQUIRE(frame(g,false,lenses,1));
+    REQUIRE(out[center]!=bg[center]);
+    REQUIRE(out[center-79*w-89]==bg[center]); // rounded corner
+    REQUIRE(out[center-79*w]!=bg[center]);      // straight edge
+    REQUIRE(partial_frames(g,w,h,lenses));
+    memset(overlay,0,n*sizeof *overlay);
+
+    // Every other source texel is white. Blurred interiors must converge
+    // near mid-gray instead of aliasing into bright or dark blocks.
+    for (unsigned i=0;i<n;i++) bg[i]=((i%w+i/w)&1) ? 0xffffffff : 0xff000000;
+    REQUIRE(frame(g,true,lenses,1));
+    for (unsigned y=h/2-24;y<h/2+24;y++) for (unsigned x=w/2-36;x<w/2+36;x++) {
+        uint32_t p=out[y*w+x];
+        for (unsigned bit=0;bit<24;bit+=8) {
+            int channel=(int)((p>>bit)&255);
+            REQUIRE(abs(channel-128)<=10);
+        }
+    }
+    memcpy(reference,out,n*sizeof *out);
+    overlay[center]=0xff0055aa;
+    REQUIRE(frame(g,false,lenses,1));
+    REQUIRE(out[center]==overlay[center]);
+    overlay[center]=0;
+    REQUIRE(frame(g,false,lenses,1));
+    REQUIRE(memcmp(reference,out,n*sizeof *out)==0);
+    // Moving the visible instance to the final slot exercises the exact BDA limit.
+    lenses[255]=lenses[0];
+    lenses[0].opacity=0;
+    REQUIRE(frame(g,false,lenses,256));
+    REQUIRE(memcmp(reference,out,n*sizeof *out)==0);
+    return true;
+}
+
+static bool materials(struct pear_gpu *g)
+{
+    const unsigned w=256,h=192,center=w*(h/2)+w/2;
+    struct lens pane={w/2.f,h/2.f,96,64,24,24,1,1};
+    REQUIRE(gpu_resize(g,w,h));
+    memset(overlay,0,sizeof overlay);
+    for (unsigned i=0;i<w*h;i++) bg[i]=((i%w+i/w)&1) ? 0xffffffffu : 0xff000000u;
+    // A clear face at zero diffusion transmits the original texture.
+    gpu_glass(g,3,0,100,1);
+    REQUIRE(frame(g,true,&pane,1));
+    REQUIRE(out[center]==bg[center] && out[center+1]==bg[center+1]);
+    // A slider edit must invalidate the cached pyramid without uploading
+    // another backdrop. The area outside the lens must never become blurry.
+    gpu_glass(g,3,100,100,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE((out[center]&255)>80 && (out[center+1]&255)<180);
+    REQUIRE(out[0]==bg[0] && out[1]==bg[1]);
+    gpu_glass(g,4,100,100,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE(abs((int)(out[center]&255)-128)<6);
+    gpu_glass(g,4,100,50,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE(abs((int)(out[center]&255)-64)<4);
+    gpu_glass(g,4,100,0,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE(!memcmp(out,bg,(size_t)w*h*4));
+
+    // Regular glass has a clearer dock. Crystal should retain detail and
+    // have no white specular rim over a flat field.
+    gpu_glass(g,2,50,100,1);
+    REQUIRE(frame(g,false,&pane,1));
+    unsigned face=out[center]&255;
+    pane.hh=40;
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE((out[center]&255)+25 < face);
+    pane.hh=64;
+    gpu_glass(g,6,0,100,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE((out[center]&255)<8);
+    for (unsigned i=0;i<w*h;i++) bg[i]=0xff4d6591u;
+    REQUIRE(frame(g,true,&pane,1));
+    REQUIRE(out[center]==out[center-64*w]);
+    unsigned crystal=out[center]&255;
+    gpu_glass(g,5,45,100,2);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE((out[center]&255)>crystal+8);
+
+    // Exercise dynamic diffusion on features large enough to distinguish
+    // blur kernels. Switching back must match a freshly uploaded image.
+    for (unsigned i=0;i<w*h;i++) bg[i]=(i%w&16) ? 0xffffffffu : 0xff000000u;
+    gpu_glass(g,4,5,100,1);
+    REQUIRE(frame(g,true,&pane,1));
+    memcpy(reference,out,(size_t)w*h*4);
+    gpu_glass(g,4,100,100,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE(memcmp(reference,out,(size_t)w*h*4));
+    gpu_glass(g,4,5,100,1);
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE(!memcmp(reference,out,(size_t)w*h*4));
+
+    // Window translucency changes the backdrop only. Check both full and
+    // partial foreground coverage and the premultiplied bounds of vivid red.
+    REQUIRE(gpu_translucency(g,60));
+    gpu_glass(g,5,0,100,1);
+    for (unsigned i=0;i<w*h;i++) bg[i]=0xff0000ffu;
+    overlay[0]=0xff123456u;
+    overlay[1]=0x80008000u;
+    REQUIRE(frame(g,true,&pane,1));
+    REQUIRE(out[0]==overlay[0] && out[1]==0xcc00804cu && out[2]==0x99000099u);
+    REQUIRE(out[center]==0x99000099u);
+    REQUIRE(gpu_translucency(g,100));
+    REQUIRE(frame(g,false,&pane,1));
+    REQUIRE(out[2]==bg[2] && out[0]==overlay[0]);
+    return true;
+}
+
+static bool surfaces(struct pear_gpu *g)
+{
+    // Include overlapping and partly clipped controls and a fractional edge
+    // straddling an 8-pixel boundary. Test both ends of the workgroup mask.
+    enum { W=MAX_W, H=MAX_H, N=12 };
+    const struct lens panes[N] = {
+        {48,120,42,95,24,15,.5f,.85f}, {175,215,158,20,20,15,.8f,.88f},
+        {130,20,65,16,16,12,.7f,.75f}, {265,20,51,16,16,12,.7f,.8f},
+        {54,50,28,14,13,8,.5f,.9f},    {135,95,34,24,16,11,.7f,.8f},
+        {170,136,49,28,22,12,.6f,.9f}, {219,72,28,20,17,13,.6f,.6f},
+        {192,98,54,38,20,14,1,.8f},    {-3,178,21,17,11,8,.8f,1},
+        {349,231,25,19,14,12,.8f,1},   {284.25f,149.5f,20,18,13,9,.8f,1}
+    };
+    REQUIRE(gpu_resize(g,W,H));
+    gpu_glass(g,2,70,94,2);
+    for (unsigned i=0;i<W*H;i++) {
+        bg[i]=0xff000000u | ((i*0x31ca5u)&0xffffffu);
+        overlay[i]=i%29==0 ? 0xff238765 : i%7==0 ? 0x40081030 : 0;
+    }
+    REQUIRE(frame(g,true,panes,N));
+    memcpy(reference,out,sizeof reference);
+    REQUIRE(reference[0]==overlay[0] && reference[149*W+284]!=bg[149*W+284]);
+    // Rendering exactly the same stack via the unculled fallback must
+    // produce identical pixels, including the high bit and overlapping rims.
+    static const unsigned offsets[]={32,32-N,32-N/2};
+    for (unsigned i=0;i<sizeof offsets/sizeof *offsets;i++) {
+        struct lens shifted[32+N]={{0}};
+        memcpy(shifted+offsets[i],panes,sizeof panes);
+        REQUIRE(frame(g,false,shifted,offsets[i]+N));
+        REQUIRE(!memcmp(reference,out,sizeof reference));
+    }
+    return true;
+}
+
+int main(int argc,char **argv)
+{
+    if (argc>2) return 2;
+    struct pear_gpu *g=gpu_open(NULL,NULL,argc==2 ? argv[1] : NULL);
+    if (!g) return 1;
+    bool ok=!gpu_resize(g,0,0) && exercise(g,MAX_W,MAX_H) &&
+            exercise(g,264,196) && exercise(g,257,199) && materials(g) && surfaces(g);
+    gpu_close(g);
+    if (!ok) return 1;
+    puts("GPU readback passed: glass styles, 12 overlapping surfaces, diffusion, premultiplied alpha, checkerboard, cache, dirty rectangles, resize and lens bounds.");
+    return 0;
+}

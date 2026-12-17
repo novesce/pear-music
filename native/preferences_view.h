@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Included by ui.c so the desktop Preferences page can use the very same
+// clipped raster and input geometry as the library and playback controls.
+#include "studio.h"
+#include "apple_api.h"
+#include "discord.h"
+
+static void pref_link(struct app *a, int x, int y, int width, enum icon_id glyph, const char *label,
+                      enum action act, int arg) {
+    feedback(a, act, arg, x - 6, y - 18, width + 12, 36, 12);
+    icon(a, x + 9, y, 17, glyph, WHITE);
+    text(a, x + 25, y + 5, width - 25, 14, WHITE, label, true);
+    reg(a, x - 6, y - 18, width + 12, 36, act, arg);
+}
+static void pref_card(struct app *a, int x, int y, int width, int height, enum icon_id glyph,
+                      const char *label) {
+    if (a->glass)
+        glass(a, x, y, width, height, 23, PANEL_FILL);
+    else
+        tile(a, x, y, width, height, 4, PAINT(TEXT_INK, 15), NULL, 0, PAINT(TEXT_INK, 29));
+    icon(a, x + 32, y + 37, 21, glyph, LIME);
+    text(a, x + 54, y + 46, width - 72, 26, WHITE, label, true);
+}
+static void pref_switch(struct app *a, int x, int y, int width, const char *title, bool on, int arg) {
+    int end = x + width;
+    text(a, x, y + 5, width - 56, 15, WHITE, title, arg == PR_GLASS);
+    float travel = motion_switch(a->motion, arg, on);
+    uint32_t track = PAINT(TEXT_INK, 69), active = LIME;
+    int amount = clamp((int)lroundf(256 * travel), 0, 256);
+    uint32_t tint = 0;
+    for (int i = 0; i < 32; i += 8)
+        tint |= ((((track >> i) & 255) * (256 - amount) + ((active >> i) & 255) * amount) >> 8) << i;
+    highlight(a, end - 43, y - 10, 40, 20, 10, tint);
+    feedback(a, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg, end - 43, y - 10, 40, 20, 10);
+    knob(a, end - 33 + (int)lroundf(20 * travel), y, a->glass ? 16 : 12,
+         a->glass ? 0xffffffffu : on ? DARK : WHITE);
+    reg(a, x, y - 16, width, 32, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg);
+}
+static void pref_slider(struct app *a, int x, int y, int width, const char *title, int amount, int id) {
+    int start = x + ((id == PR_OPACITY || id == PR_SIDEBAR) ? 139 : 113), len = width - (start - x) - 61;
+    int min = id == PR_OPACITY ? 55 : id == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
+    int pos = (amount - min) * len / (100 - min);
+    char label[12];
+    snprintf(label, sizeof label, "%d%%", amount);
+    text(a, x, y + 5, start - x - 9, 14, WHITE, title, false);
+    text(a, x + width - 39, y + 5, 42, 13, GRAY, label, false);
+    box(a, start, y - 2, len, 4, 2, PAINT(TEXT_INK, 51));
+    box(a, start, y - 2, pos, 4, 2, LIME);
+    knob(a, start + pos, y, 16, a->glass ? 0xffffffffu : LIME);
+    reg(a, start - 8, y - 15, len + 16, 30, PREF_SLIDER, id);
+}
+static void pref_connections(struct app *a, int x, int y, int w) {
+    const struct ff_state *f = firefox_state(a->ff);
+    if (a->glass)
+        glass(a, x, y, w, 246, 23, PANEL_FILL);
+    else
+        box(a, x, y, w, 246, 4, PAINT(PANEL_FILL, 247));
+    x += 18;
+    w -= 36;
+    text(a, x, y + 29, w, 12, LIME, "C O N N E C T I O N S", true);
+    text(a, x, y + 66, w - 126, 14, WHITE,
+         apple_api_enabled(a) ? "Apple Music API" : "Apple Music via Firefox", false);
+    pref_link(a, x + w - 106, y + 61, 106, ICON_USER, "Set up API", COMMAND, CMD_API);
+    text(a, x, y + 115, w - 170, 14, WHITE, "Subscription playback", false);
+    pref_link(a, x + w - 140, y + 110, 140, ICON_PLAY,
+              f && f->authorized ? "Player account" : "Player sign-in", LOGIN, 0);
+    text(a, x, y + 164, w - 150, 14, WHITE, "Firefox", false);
+    pref_link(a, x + w - 132, y + 159, 132, ICON_SETTINGS, "Private Gecko", OPEN_PANEL, GECKO_PANEL);
+    pref_link(a, x + 13, y + 208, 135, ICON_SETTINGS, "Music tools", COMMAND, CMD_TOOLS);
+    char market[44];
+    snprintf(market, sizeof market, "Region · %c%c", toupper(a->market[0]), toupper(a->market[1]));
+    pref_link(a, x + w - 121, y + 208, 121, ICON_GLOBE, market, MARKET, 0);
+}
+static int appearance_height(struct app *a) {
+    struct preferences *p = &a->controls->view;
+    return 238 + (a->glass ? 136 + (p->fine ? 117 : 0) : 0) + (p->translucent ? 75 : 0) + 385;
+}
+static void pref_appearance(struct app *a, int x, int y, int w) {
+    struct controls *c = a->controls;
+    struct preferences *p = &c->view;
+    pref_card(a, x, y, w, appearance_height(a), ICON_SPARKLE, "Appearance");
+    x += 21;
+    w -= 42;
+    text(a, x, y + 92, w - 222, 15, WHITE, "Theme preset", false);
+    pref_link(a, x + w - 193, y + 87, 89, ICON_OPEN, "Import", OPEN_PANEL, PREF_IMPORT);
+    pref_link(a, x + w - 84, y + 87, 82, ICON_DOWNLOAD, "Export", OPEN_PANEL, PREF_EXPORT);
+    box(a, x, y + 115, w, 1, 0, FAINT);
+    int step = clamp((w - 231) / 7, 23, 33), size = step - 6;
+    int start = x + w - 153 - 7 * step;
+    if (w < 404) {
+        start = x + 97;
+        step = (w - 183) / 7;
+        size = step - 5;
+    }
+    text(a, x, y + 150, start - x - 5, 14, WHITE, "Accent color", false);
+    for (int i = 0; i < 7; i++) {
+        int left = start + i * step;
+        box(a, left, y + 145 - size / 2, size, size, a->glass ? size / 2 : 3, swatches[i]);
+        if (c->theme.original[0] == swatches[i])
+            icon(a, left + size / 2, y + 145, 15, ICON_CHECK, RGBA(19, 23, 11, 255));
+        reg(a, left - 2, y + 128, step, 34, PREF_ACTION, PR_COLOR + i);
+    }
+    int field = start + 7 * step + 5;
+    uint32_t accent = c->theme.original[0];
+    char hex[10];
+    snprintf(hex, sizeof hex, "#%02X%02X%02X", accent & 255, accent >> 8 & 255, accent >> 16 & 255);
+    int fieldw = x + w - field - (w >= 404 ? 41 : 0);
+    box(a, field, y + 124, fieldw, 42, 13, EDGE);
+    box(a, field + 1, y + 125, fieldw - 2, 40, 12, COLOR(PANEL_FILL));
+    text(a, field + 8, y + 150, fieldw - 12, 13, WHITE, hex, false);
+    if (w >= 404) icon(a, x + w - 16, y + 145, 17, ICON_CHECK, WHITE);
+    reg(a, field, y + 124, x + w - field, 42, OPEN_PANEL, CUSTOM_COLOR);
+    text(a, x, y + 198, w - 120, 14, WHITE, "Window and text colors", false);
+    pref_link(a, x + w - 109, y + 193, 109, ICON_SPARKLE, "Customize", PREF_ACTION, PR_COLORS);
+    box(a, x, y + 221, w, 1, 0, FAINT);
+    y += 246;
+    pref_switch(a, x, y, w, "Liquid Ass", a->glass != 0, PR_GLASS);
+    if (a->glass) {
+        int bar = y + 22;
+        highlight(a, x, bar, w, 40, 20, PAINT(TEXT_INK, 20));
+        for (int i = 0; i < 5; i++) {
+            int left = x + 4 + (w - 8) * i / 5, len = (w - 8) * (i + 1) / 5 - (w - 8) * i / 5 - 1;
+            bool on = a->glass == i + 2 || (a->glass == 1 && !i);
+            if (on) highlight(a, left, bar + 4, len, 32, 16, LIME);
+            const int labelw[] = {46, 31, 47, 30, 42};
+            text(a, left + (len - labelw[i]) / 2, bar + 25, len, 13, on ? DARK : WHITE, glass_styles[i],
+                 on);
+            reg(a, left, bar, len, 40, PREF_ACTION, PR_LOOK + i + 2);
+        }
+        pref_slider(a, x, y + 86, w, "Intensity", a->intensity, PR_AMOUNT);
+        text(a, x, y + 130, 90, 14, LIME, p->fine ? "Show less" : "Fine tune", true);
+        icon(a, x + 83, y + 125, 15, p->fine ? ICON_UP : ICON_DOWN, LIME);
+        reg(a, x, y + 108, 103, 34, PREF_ACTION, PR_FINE);
+        pref_link(a, x + w - 76, y + 125, 76, ICON_RELOAD, "Reset", PREF_ACTION, PR_RESET);
+        y += 136;
+        if (p->fine) {
+            pref_slider(a, x, y + 22, w, "Diffusion", a->diffusion, PR_DIFFUSION);
+            pref_slider(a, x, y + 61, w, "Accent tint", a->tint, PR_TINT);
+            pref_slider(a, x, y + 100, w, "Roundness", a->roundness, PR_ROUND);
+            y += 117;
+        }
+    }
+    box(a, x, y + 26, w, 1, 0, FAINT);
+    pref_switch(a, x, y + 50, w, "Window translucency", p->translucent, PR_BLEND);
+    if (p->translucent) {
+        pref_slider(a, x, y + 88, w, "Window opacity", p->opacity, PR_OPACITY);
+        text(a, x, y + 120, w, 13, GRAY,
+             p->can_blend ? "Text and covers stay opaque."
+                          : "This compositor requires an opaque background.",
+             false);
+        y += 75;
+    }
+    box(a, x, y + 74, w, 1, 0, FAINT);
+    char scale[12];
+    snprintf(scale, sizeof scale, "%d%%", p->zoom);
+    text(a, x, y + 105, w - 130, 15, WHITE, "Interface scale", false);
+    highlight(a, x + w - 122, y + 83, 122, 34, a->glass ? 17 : 5, EDGE);
+    text(a, x + w - 111, y + 105, 74, 14, WHITE, scale, false);
+    icon(a, x + w - 18, y + 100, 15, ICON_DOWN, GRAY);
+    reg(a, x + w - 122, y + 83, 122, 34, PREF_ACTION, PR_ZOOM);
+    pref_slider(a, x, y + 144, w, "Scroll speed", p->scroll_speed, PR_SCROLL_SPEED);
+    y += 40;
+    pref_switch(a, x, y + 144, w, "Reduce motion", p->reduce_motion, PR_MOTION);
+    pref_switch(a, x, y + 184, w, "Compact song rows", p->compact, PR_COMPACT);
+    pref_switch(a, x, y + 224, w, "Show featured banner on Discover", !p->hide_hero, PR_HERO);
+    pref_switch(a, x, y + 264, w, "Show sidebar", !a->hide_side, -CMD_SIDE);
+    pref_slider(a, x, y + 304, w, "Sidebar opacity", p->sidebar, PR_SIDEBAR);
+}
+static void pref_spatial(struct app *a, int x, int y, int w) {
+    struct controls *c = a->controls;
+    pref_card(a, x, y, w, 306, ICON_SOUND, "Spatial Effects");
+    x += 21;
+    w -= 42;
+    const char *name = strrchr(c->impulse, '/');
+    box(a, x, y + 68, w, 32, 4, PAINT(TEXT_INK, 37));
+    text(a, x + 12, y + 89, w - 47, 14, *c->impulse ? WHITE : GRAY, name ? name + 1 : "Off", false);
+    icon(a, x + w - 19, y + 84, 15, ICON_DOWN, GRAY);
+    reg(a, x, y + 68, w, 32, COMMAND, CMD_STUDIO);
+    pref_link(a, x + 12, y + 128, 123, ICON_OPEN, "Import WAV", PREF_ACTION, PR_WAV);
+    box(a, x + 141, y + 109, 102, 38, 19, PAINT(TEXT_INK, *c->impulse ? 18 : 48));
+    pref_link(a, x + 159, y + 128, 80, ICON_SOUND, "Bypass", PREF_ACTION, PR_BYPASS);
+    text(a, x, y + 169, w, 13, GRAY, "Import a stereo impulse response up to four seconds long.", false);
+    text(a, x, y + 186, w, 13, GRAY, "Choose a file to turn the effect on.", false);
+    pref_link(a, x + 14, y + 218, w - 22, ICON_SOUND, "Apple stereo headphone effect", COMMAND,
+              CMD_STUDIO);
+    pref_link(a, x + 14, y + 265, w - 22, ICON_PLAY, "Play local Atmos", COMMAND, CMD_ATMOS);
+}
+static bool shortcut_match(struct controls *c, int id) {
+    const char *q = c->view.filter;
+    return !*q || strcasestr(shortcuts[id].name, q) || strcasestr(keys_label(&c->keys, id), q);
+}
+static void pref_keys(struct app *a, int x, int y, int w, int count) {
+    struct controls *c = a->controls;
+    pref_card(a, x, y, w, 170 + count * 42, ICON_COMMAND, "Keyboard Shortcuts");
+    x += 21;
+    w -= 42;
+    text(a, x, y + 81, w, 13, GRAY, "Click a shortcut and press the new keys. Esc cancels.", false);
+    box(a, x, y + 94, w, 41, 13, c->view.filtering ? LIME : EDGE);
+    box(a, x + 1, y + 95, w - 2, 39, 12, COLOR(PANEL_FILL));
+    text(a, x + 13, y + 120, w - 43, 14, c->view.filter[0] ? WHITE : GRAY,
+         c->view.filter[0] ? c->view.filter : "Filter commands or keys", false);
+    reg(a, x, y + 94, w, 41, PREF_ACTION, PR_FILTER);
+    if (!count) text(a, x, y + 158, w, 14, GRAY, "No matching shortcuts", false);
+    int top = y + 162;
+    for (int i = 0; i < CMD_COUNT; i++)
+        if (shortcut_match(c, i)) {
+
+            if (top >= 56 && top < a->ui->clip_bottom + 21) {
+                text(a, x, top + 5, w - 199, 14, WHITE, shortcuts[i].name, false);
+                box(a, x + w - 191, top - 17, 142, 34, 4, EDGE);
+                box(a, x + w - 190, top - 16, 140, 31, 3, PAINT(PANEL_FILL, 118));
+                const char *s = keys_label(&c->keys, i);
+                text(a, x + w - 120 - clamp(strlen(s) * 7 / 2, 12, 64), top + 5, 136, 14, WHITE, s,
+                     false);
+                reg(a, x + w - 191, top - 17, 142, 34, PREF_ACTION, PR_KEY + i);
+                box(a, x + w - 37, top - 19, 37, 38, 19, EDGE);
+                icon(a, x + w - 18, top, 16, ICON_RELOAD, c->keys.custom[i].label[0] ? LIME : WHITE);
+                reg(a, x + w - 39, top - 19, 39, 38, PREF_ACTION, PR_KEY_DEFAULT + i);
+            }
+            top += 42;
+        }
+}
+static void pref_general(struct app *a, int x, int y, int w) {
+    struct controls *c = a->controls;
+    pref_card(a, x, y, w, 249, ICON_VOLUME, "Playback");
+    pref_link(a, x + 24, y + 84, 135, ICON_SHUFFLE, "Auto Mix", COMMAND, CMD_MIX);
+    pref_link(a, x + w - 159, y + 84, 134, ICON_SOUND, "Audio output", COMMAND, CMD_OUTPUTS);
+    pref_switch(a, x + 21, y + 127, w - 42, "Prepare Apple Music on launch", c->early_player, PR_EARLY);
+    pref_switch(a, x + 21, y + 169, w - 42, "Remember volume on startup", c->view.remember, PR_REMEMBER);
+    pref_switch(a, x + 21, y + 211, w - 42, "Save listening history on this device", !c->view.no_history,
+                PR_HISTORY);
+    y += 265;
+    pref_card(a, x, y, w, 128, ICON_DOWNLOAD, "Lossless & Offline");
+    pref_link(a, x + 24, y + 88, 168, ICON_LINK, "Manage sources", OPEN_PANEL, SOURCE_SETTINGS);
+    pref_link(a, x + w - 152, y + 88, 126, ICON_DOWNLOAD, "Downloads", TAB, FILES);
+    y += 144;
+    pref_card(a, x, y, w, 173, ICON_RADIO, "Discord Rich Presence");
+    pref_switch(a, x + 21, y + 88, w - 42, "Share listening activity", a->presence, PR_RPC);
+    text(a, x + 21, y + 130, w - 40, 14, GRAY,
+         a->presence ? discord_status(a) : "Activity sharing is off.", false);
+    y += 189;
+    pref_card(a, x, y, w, 172, ICON_SETTINGS, "More controls");
+    pref_link(a, x + 24, y + 86, 137, ICON_COMMAND, "Plugins", COMMAND, CMD_PLUGINS);
+    pref_link(a, x + w - 172, y + 86, 150, ICON_LINK, "Cider plugins", COMMAND, CMD_CIDER);
+    pref_link(a, x + 24, y + 133, 168, ICON_CHART, "Scrobbling", COMMAND, CMD_LASTFM);
+    pref_link(a, x + w - 172, y + 133, 150, ICON_MINI, "Mini player", COMMAND, CMD_MINI);
+}
+static void preferences_page(struct app *a, int x, int end, int h) {
+    struct preferences *p = &a->controls->view;
+    int y = 78, bottom = h - 125, view = bottom - y;
+    int width = end - x - 4, split = width >= 940;
+    int left = split ? (width - 16) * 55 / 100 : width, right = split ? width - left - 16 : width;
+    int count = 0;
+    for (int i = 0; i < CMD_COUNT; i++)
+        count += shortcut_match(a->controls, i);
+    int appearance = appearance_height(a);
+    int first = 246 + 16 + appearance + 16 + 770, second = 306 + 16 + 170 + 42 * count;
+    int length = 87 + (split ? (first > second ? first : second) : first + 16 + second) + 20;
+    p->maximum = clamp(length - view, 0, length);
+    p->scroll = clamp(p->scroll, 0, p->maximum);
+    a->ui->clip_top = y;
+    a->ui->clip_bottom = bottom;
+    reg(a, x - 2, y, width + 8, view, PANEL_BLOCK, 0);
+    y -= p->scroll;
+    text(a, x, y + 55, width - 302, 44, WHITE, "Preferences", true);
+    pref_link(a, x + width - 269, y + 38, 105, ICON_USER, "Profiles", OPEN_PANEL, PREF_PROFILES);
+    pref_link(a, x + width - 154, y + 38, 149, ICON_RELOAD, "Restore defaults", OPEN_PANEL, PREF_RESET);
+    y += 87;
+    pref_connections(a, x, y, left);
+    pref_appearance(a, x, y + 262, left);
+    pref_general(a, x, y + 278 + appearance, left);
+    if (split)
+        x += left + 16;
+    else
+        y += first + 16;
+    pref_spatial(a, x, y, right);
+    pref_keys(a, x, y + 322, right, count);
+    a->ui->clip_top = a->ui->clip_bottom = 0;
+    if (!p->maximum) return;
+    int thumb = clamp(view * view / length, 28, view);
+    box(a, end - 3, 78, 2, view, 1, FAINT);
+    box(a, end - 3, 78 + (view - thumb) * p->scroll / p->maximum, 2, thumb, 1, GRAY);
+    reg(a, end - 7, 78, 13, view, PREF_SLIDER, PR_SCROLL);
+}

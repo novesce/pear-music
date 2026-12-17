@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "panels.h"
+#include "style_import.h"
+#include "discord.h"
+#include "studio.h"
+#include "firefox.h"
+#include <strings.h>
+
+static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
+const char *const glass_styles[] = {"Regular", "Clear", "Frosted", "Vivid", "Crystal"};
+const uint32_t swatches[] = {0xff60fad9, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
+                             0xffbee186, 0xffffce8f, 0xffffacc1};
+static const int diffusion[] = {50, 20, 85, 45, 0};
+static int number(json_t *p, const char *k, int low, int high, int fallback) {
+    json_t *v = json_object_get(p, k);
+    json_int_t n = json_integer_value(v);
+    return json_is_integer(v) && n >= low && n <= high ? (int)n : fallback;
+}
+static void style_select(struct app *a, int look) {
+    if (look < 2 || look > 6) return;
+    a->controls->view.saved_look = a->glass = look;
+    a->diffusion = diffusion[look - 2];
+}
+static void reset_glass(struct app *a) {
+    style_select(a, 2);
+    a->intensity = 70;
+    a->tint = 0;
+    a->roundness = 50;
+}
+void preferences_defaults(struct app *a) {
+    struct preferences *p = &a->controls->view;
+    p->opacity = 84;
+    p->zoom = 100;
+    p->scroll_speed = SCROLL_DEFAULT;
+    p->sidebar = 50;
+    p->saved_look = 2;
+    p->can_blend = true;
+    a->diffusion = 50;
+}
+void preferences_read(struct app *a, json_t *j, bool initial) {
+    struct preferences *p = &a->controls->view;
+    if (initial) {
+        if (!a->guest && !a->native_test && !json_object_get(j, "savedLook") && style_import(j))
+            a->controls->changed = true;
+        p->scroll_speed = number(j, "scrollSpeed", SCROLL_MIN, 100, SCROLL_DEFAULT);
+        p->remember = json_is_true(json_object_get(j, "rememberVolume"));
+        if (p->remember && json_is_number(json_object_get(j, "volume"))) {
+            double v = json_number_value(json_object_get(j, "volume"));
+            if (v >= 0 && v <= 1) a->volume = v;
+        }
+        p->no_history = json_is_false(json_object_get(j, "historyEnabled"));
+        json_t *profiles = json_object_get(j, "appearanceProfiles");
+        if (json_is_array(profiles) && json_array_size(profiles) <= 16)
+            p->profiles = json_incref(profiles);
+    }
+    p->compact = json_is_true(json_object_get(j, "compact"));
+    p->hide_hero = json_is_false(json_object_get(j, "showHero"));
+    p->translucent = json_is_true(json_object_get(j, "translucent"));
+    if (json_object_get(j, "reduceMotion"))
+        p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
+    p->sidebar = number(j, "sidebarOpacity", 0, 100, 50);
+    p->opacity = number(j, "windowOpacity", 55, 100, 84);
+    p->zoom = number(j, "scalePercent", 85, 125, 100);
+    if (p->zoom % 5) p->zoom = 100;
+    a->hide_side = json_is_true(json_object_get(j, "hideSide"));
+    a->glass = number(j, "glass", 0, 6, 2);
+    p->saved_look = a->glass >= 2 ? a->glass : number(j, "savedLook", 2, 6, 2);
+    a->diffusion = number(j, "diffusion", 0, 100, diffusion[p->saved_look - 2]);
+    a->intensity = number(j, "intensity", 0, 100, 70);
+    a->tint = number(j, "tint", 0, 100, 0);
+    a->roundness = number(j, "roundness", 0, 100, 50);
+    json_int_t accent = json_integer_value(json_object_get(j, "accent"));
+    a->accent = accent >= 0xff000000LL && accent <= 0xffffffffLL ? (uint32_t)accent : PORT_PEAR;
+    theme_read(a, json_object_get(j, "colors"));
+    a->dirty = true;
+}
+static void snapshot(struct app *a, json_t *j) {
+    struct preferences *p = &a->controls->view;
+#define NUM(key, value) json_object_set_new(j, key, json_integer(value))
+#define FLAG(key, value) json_object_set_new(j, key, json_boolean(value))
+    NUM("glass", a->glass);
+    NUM("intensity", a->intensity);
+    NUM("tint", a->tint);
+    NUM("roundness", a->roundness);
+    NUM("diffusion", a->diffusion);
+    NUM("savedLook", p->saved_look);
+    NUM("accent", a->controls->theme.original[0]);
+    json_object_set_new(j, "colors", theme_save(a));
+    NUM("scalePercent", p->zoom);
+    NUM("windowOpacity", p->opacity);
+    NUM("sidebarOpacity", p->sidebar);
+    FLAG("showHero", !p->hide_hero);
+    FLAG("hideSide", a->hide_side);
+    FLAG("translucent", p->translucent);
+    FLAG("reduceMotion", p->reduce_motion);
+    FLAG("compact", p->compact);
+#undef NUM
+#undef FLAG
+}
+void preferences_write(struct app *a, json_t *j) {
+    struct preferences *p = &a->controls->view;
+    snapshot(a, j);
+    json_object_set_new(j, "scrollSpeed", json_integer(p->scroll_speed));
+    json_object_set_new(j, "historyEnabled", json_boolean(!p->no_history));
+    json_object_set_new(j, "rememberVolume", json_boolean(p->remember));
+    if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
+    if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
+}
+void preferences_close(struct app *a) {
+    struct controls *c = a->controls;
+    if (!c) return;
+    json_decref(c->view.profiles);
+    json_decref(c->view.desktop_profiles);
+    c->view.profiles = c->view.desktop_profiles = NULL;
+}
+static const char *profile_name(json_t *j) {
+    const char *n = json_string_value(json_object_get(j, "name"));
+    return n && *n ? n : "Unnamed";
+}
+void preferences_dialog(struct app *a, int id) {
+    struct controls *c = a->controls;
+    struct preferences *p = &c->view;
+    switch (id) {
+    case PREF_PROFILES: {
+        COPY(c->title, "Profiles");
+        COPY(c->hint, "Save or restore appearance without changing your accounts.");
+        button(a, ICON_PLUS, "Save appearance as a profile", OPEN, PREF_NAME);
+        if (!a->guest && !a->native_test) {
+            button(a, ICON_RELOAD, "Restore C# appearance", APPLY_PREF, PR_DESKTOP);
+            json_decref(p->desktop_profiles);
+            p->desktop_profiles = style_profiles();
+        }
+        size_t i;
+        json_t *entry;
+        json_array_foreach(p->profiles, i, entry)
+            option(a, ICON_USER, profile_name(entry), "Manage", APPLY_PREF, PR_PROFILE + (int)i);
+        json_array_foreach(p->desktop_profiles, i, entry) {
+            if (i >= 50) break;
+            option(a, ICON_USER, profile_name(entry), "C# · Apply", APPLY_PREF,
+                   PR_DESKTOP_PROFILE + (int)i);
+        }
+        break;
+    }
+    case PREF_MANAGE:
+        COPY(c->title, profile_name(json_array_get(p->profiles, p->selected)));
+        button(a, ICON_CHECK, "Apply appearance", APPLY_PREF, PR_APPLY);
+        button(a, ICON_RELOAD, "Update with current appearance", APPLY_PREF, PR_UPDATE);
+        button(a, ICON_CLOSE, "Delete profile", OPEN, PREF_DELETE);
+        break;
+    case PREF_DELETE:
+        COPY(c->title, "Delete this profile?");
+        button(a, ICON_LEFT, "Cancel", OPEN, PREF_PROFILES);
+        button(a, ICON_CLOSE, "Delete profile", APPLY_PREF, PR_CONFIRM_REMOVE);
+        break;
+    case PREF_RESET:
+        COPY(c->title, "Restore defaults?");
+        COPY(c->hint, "Resets appearance only. Music, profiles and accounts stay as they are.");
+        button(a, ICON_LEFT, "Cancel", OPEN, HIDDEN);
+        button(a, ICON_RELOAD, "Restore default appearance", APPLY_PREF, PR_FACTORY);
+        break;
+    case PREF_NAME:
+        text_entry(a, "Save appearance", "Profile name, such as Desk or Travel");
+        break;
+    case PREF_IMPORT:
+        text_entry(a, "Import theme", "Absolute path to a Pear theme file");
+        break;
+    case PREF_EXPORT:
+        text_entry(a, "Export theme", "Absolute path for a new theme file");
+        break;
+    case PREF_SCALE:
+        COPY(c->title, "Interface scale");
+        COPY(c->hint, "Pear limits the scale in small windows to keep controls in reach.");
+        for (int i = 85; i <= 125; i += 5) {
+            char value[12];
+            snprintf(value, sizeof value, "%d%%", i);
+            option(a, ICON_SETTINGS, value, p->zoom == i ? "Selected" : "", APPLY_PREF,
+                   PR_SCALE + (i - 85) / 5);
+        }
+    }
+}
+static void apply(struct app *a, json_t *style) {
+    if (!json_is_object(style)) {
+        COPY(a->status, "Could not load this appearance.");
+        return;
+    }
+    preferences_read(a, style, false);
+    a->controls->changed = true;
+}
+void preferences_submit(struct app *a, int id, const char *value) {
+    struct preferences *p = &a->controls->view;
+    if (id == PREF_NAME) {
+        if (!p->profiles) p->profiles = json_array();
+        if (strlen(value) > 64 || json_array_size(p->profiles) >= 16) {
+            COPY(a->status, "Use a shorter name or remove an old profile.");
+            return;
+        }
+        size_t i;
+        json_t *item;
+        json_array_foreach(p->profiles, i, item) if (!strcasecmp(value, profile_name(item))) {
+            COPY(a->status, "Choose a different profile name.");
+            return;
+        }
+        json_t *style = json_object();
+        snapshot(a, style);
+        if (!json_array_append_new(p->profiles, json_pack("{s:s,s:o}", "name", value, "style", style)))
+            a->controls->changed = true;
+        open_menu(a, PREF_PROFILES);
+    } else if (id == PREF_EXPORT) {
+        json_t *style = json_object();
+        snapshot(a, style);
+        COPY(a->status, style_write_theme(value, style)
+                            ? "Theme exported"
+                            : "Choose a new absolute filename in a writable directory.");
+        json_decref(style);
+    } else if (id == PREF_IMPORT) {
+        json_t *style = style_read_theme(value);
+        apply(a, style);
+        json_decref(style);
+    }
+}
+void preferences_scroll(struct app *a, int delta) {
+    struct preferences *p = &a->controls->view;
+    int next = clamp(p->scroll + delta, 0, p->maximum);
+    if (p->scroll == next) return;
+    p->scroll = next;
+    a->dirty = true;
+}
+void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
+    struct preferences *p = &a->controls->view;
+    if (h->data == PR_SCROLL) {
+        int thumb = h->h * h->h / (h->h + p->maximum);
+        int span = h->h - clamp(thumb, 28, h->h);
+        if (span > 0) p->scroll = clamp(y - h->y - (h->h - span) / 2, 0, span) * p->maximum / span;
+        a->dirty = true;
+        return;
+    }
+    // The pointer hit target includes the entire thumb at both endpoints.
+    int span = h->w - 16;
+    if (span <= 0) return;
+    int value = clamp(x - h->x - 8, 0, span);
+    int min = h->data == PR_OPACITY ? 55 : h->data == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
+    int step = h->data == PR_OPACITY || h->data == PR_SIDEBAR ? 1 : 5;
+    int n = min + ((100 - min) * value + span * step / 2) / (span * step) * step;
+    switch (h->data) {
+    case PR_SCROLL_SPEED:
+        p->scroll_speed = n;
+        break;
+    case PR_OPACITY:
+        p->opacity = n;
+        break;
+    case PR_SIDEBAR:
+        p->sidebar = n;
+        break;
+    case PR_AMOUNT:
+        a->intensity = n;
+        break;
+    case PR_TINT:
+        a->tint = n;
+        break;
+    case PR_ROUND:
+        a->roundness = n;
+        break;
+    case PR_DIFFUSION:
+        a->diffusion = n;
+        break;
+    default:
+        return;
+    }
+    a->controls->changed = a->dirty = true;
+}
+void preferences_action(struct app *a, int id) {
+    struct controls *c = a->controls;
+    struct preferences *p = &c->view;
+    a->dirty = true;
+    a->status[0] = 0;
+    if (id >= PR_DESKTOP_PROFILE) {
+        apply(a, json_object_get(json_array_get(p->desktop_profiles, id - PR_DESKTOP_PROFILE), "style"));
+        return;
+    }
+    if (id >= PR_PROFILE) {
+        p->selected = id - PR_PROFILE;
+        open_menu(a, PREF_MANAGE);
+        return;
+    }
+    if (id >= PR_KEY_DEFAULT) {
+        int result = keys_reset(&c->keys, id - PR_KEY_DEFAULT);
+        if (result >= 0) {
+            COPY(a->status, "That shortcut is already assigned.");
+            return;
+        }
+    } else if (id >= PR_KEY) {
+        c->shortcut = id - PR_KEY;
+        p->shortcut_here = true;
+        open_menu(a, KEY_CAPTURE);
+        return;
+    } else if (id >= PR_SCALE)
+        p->zoom = 85 + 5 * (id - PR_SCALE);
+    else if (id >= PR_COLOR) {
+        c->theme.original[0] = swatches[id - PR_COLOR];
+        theme_apply(a);
+    } else if (id >= PR_LOOK)
+        style_select(a, id - PR_LOOK);
+    else
+        switch (id) {
+        case PR_GLASS:
+            if (a->glass) {
+                if (a->glass > 1) p->saved_look = a->glass;
+                a->glass = 0;
+            } else
+                a->glass = p->saved_look;
+            break;
+        case PR_RESET:
+            reset_glass(a);
+            break;
+        case PR_FINE:
+            p->fine = !p->fine;
+            return;
+        case PR_FILTER:
+            p->filtering = true;
+            return;
+        case PR_BLEND:
+            p->translucent = !p->translucent;
+            break;
+        case PR_MOTION:
+            p->reduce_motion = !p->reduce_motion;
+            break;
+        case PR_COMPACT:
+            p->compact = !p->compact;
+            break;
+        case PR_HERO:
+            p->hide_hero = !p->hide_hero;
+            break;
+        case PR_ZOOM:
+            open_menu(a, PREF_SCALE);
+            return;
+        case PR_COLORS:
+            theme_choice(a, -2);
+            return;
+        case PR_HISTORY:
+            p->no_history = !p->no_history;
+            break;
+        case PR_REMEMBER:
+            p->remember = !p->remember;
+            break;
+        case PR_RPC:
+            a->presence = !a->presence;
+            discord_update(a);
+            break;
+        case PR_EARLY:
+            c->early_player = !c->early_player;
+            firefox_idle_policy(a->ff, c->early_player);
+            if (c->early_player && !a->have_song && !a->offline && !a->guest) firefox_prepare(a->ff);
+            break;
+        case PR_WAV:
+            command(a, CMD_STUDIO);
+            open_menu(a, STUDIO_WAVE);
+            return;
+        case PR_BYPASS:
+            command(a, CMD_STUDIO);
+            c->draft_impulse[0] = 0;
+            studio_apply(a);
+            return;
+        case PR_FACTORY:
+        case PR_DESKTOP: {
+            json_t *style = json_object();
+            if (id == PR_FACTORY) p->reduce_motion = false;
+            if (id == PR_FACTORY || style_restore(style))
+                apply(a, style);
+            else
+                COPY(a->status, "No saved C# appearance was found.");
+            json_decref(style);
+            return;
+        }
+        case PR_APPLY:
+            apply(a, json_object_get(json_array_get(p->profiles, p->selected), "style"));
+            return;
+        case PR_UPDATE: {
+            json_t *style = json_object();
+            snapshot(a, style);
+            json_object_set_new(json_array_get(p->profiles, p->selected), "style", style);
+            break;
+        }
+        case PR_CONFIRM_REMOVE:
+            json_array_remove(p->profiles, p->selected);
+            break;
+        default:
+            return;
+        }
+    c->changed = true;
+}
+bool preferences_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *input) {
+    struct preferences *p = &a->controls->view;
+    if (p->filtering) {
+        if (key == XKB_KEY_Escape || key == XKB_KEY_Return)
+            p->filtering = false;
+        else if (key == XKB_KEY_BackSpace && *p->filter) {
+            size_t n = strlen(p->filter);
+            while (n && ((unsigned char)p->filter[--n] & 192) == 128) {
+            }
+            p->filter[n] = 0;
+        } else if (!(mods & 13) && input && (unsigned char)*input >= 32 &&
+                   strlen(input) + strlen(p->filter) < sizeof p->filter)
+            strcat(p->filter, input);
+        a->dirty = true;
+        return true;
+    }
+    if (mods) return false;
+    switch (key) {
+    case XKB_KEY_Home:
+        preferences_scroll(a, -p->maximum);
+        break;
+    case XKB_KEY_End:
+        preferences_scroll(a, p->maximum);
+        break;
+    case XKB_KEY_Up:
+    case XKB_KEY_Down:
+        preferences_scroll(a, key == XKB_KEY_Up ? -48 : 48);
+        break;
+    case XKB_KEY_Page_Up:
+    case XKB_KEY_Page_Down:
+        preferences_scroll(a, key == XKB_KEY_Page_Up ? -400 : 400);
+        break;
+    case XKB_KEY_Escape:
+        if (a->controls->nav)
+            command(a, CMD_BACKPAGE);
+        else
+            navigate(a, DISCOVER);
+        break;
+    default:
+        return false;
+    }
+    return true;
+}

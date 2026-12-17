@@ -1,0 +1,155 @@
+; SPDX-License-Identifier: GPL-3.0-only
+; Dual Kawase. One dispatch per pyramid level. Linear, clamp-to-edge sampler.
+; Input and output are distinct images. The full extent is always the output
+; extent, including odd dimensions. Tap sizes are in SOURCE pixels.
+OpCapability Shader
+OpCapability UntypedPointersKHR
+OpCapability DescriptorHeapEXT
+OpExtension "SPV_KHR_untyped_pointers"
+OpExtension "SPV_EXT_descriptor_heap"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %pc %resources %samplers
+OpExecutionMode %main LocalSize 8 8 1
+
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %resources BuiltIn ResourceHeapEXT
+OpDecorate %samplers BuiltIn SamplerHeapEXT
+OpDecorateId %textures ArrayStrideIdEXT %texSize
+OpDecorateId %images ArrayStrideIdEXT %imageSize
+OpDecorateId %filters ArrayStrideIdEXT %samplerSize
+OpDecorate %Params Block
+OpMemberDecorate %Params 0 Offset 0
+OpMemberDecorate %Params 1 Offset 16
+OpMemberDecorate %Params 2 Offset 32
+
+%void = OpTypeVoid
+%kernel = OpTypeFunction %void
+%bool = OpTypeBool
+%b2 = OpTypeVector %bool 2
+%u = OpTypeInt 32 0
+%u2 = OpTypeVector %u 2
+%u3 = OpTypeVector %u 3
+%u4 = OpTypeVector %u 4
+%f = OpTypeFloat 32
+%f2 = OpTypeVector %f 2
+%f4 = OpTypeVector %f 4
+%coord = OpTypePointer Input %u3
+%gid = OpVariable %coord Input
+
+; Push words 0..3 = source, destination, unused, sampler.
+; Words 4..7 = width, height, upsample flag, unused.
+; Words 8..11 = reciprocal source width and height, tap spacing, unused.
+%Params = OpTypeStruct %u4 %u4 %f4
+%push = OpTypePointer PushConstant %Params
+%pc = OpVariable %push PushConstant
+%texType = OpTypeImage %f 2D 0 0 0 1 Unknown
+%imgType = OpTypeImage %f 2D 0 0 0 2 Rgba8
+%samplerType = OpTypeSampler
+%sampled = OpTypeSampledImage %texType
+%texSize = OpConstantSizeOfEXT %u %texType
+%imageSize = OpConstantSizeOfEXT %u %imgType
+%samplerSize = OpConstantSizeOfEXT %u %samplerType
+%textures = OpTypeRuntimeArray %texType
+%images = OpTypeRuntimeArray %imgType
+%filters = OpTypeRuntimeArray %samplerType
+%heap = OpTypeUntypedPointerKHR UniformConstant
+%resources = OpUntypedVariableKHR %heap UniformConstant
+%samplers = OpUntypedVariableKHR %heap UniformConstant
+
+%uint0 = OpConstant %u 0
+%zero = OpConstant %f 0
+%half = OpConstant %f 0.5
+%center = OpConstantComposite %f2 %half %half
+%two = OpConstant %f 2
+%quarter = OpConstant %f 0.25
+%twelfth = OpConstant %f 0.08333333333333333
+
+%main = OpFunction %void None %kernel
+%begin = OpLabel
+%params = OpLoad %Params %pc
+%invocation = OpLoad %u3 %gid
+%xy = OpVectorShuffle %u2 %invocation %invocation 0 1
+%dimensions = OpCompositeExtract %u4 %params 1
+%size = OpVectorShuffle %u2 %dimensions %dimensions 0 1
+%limits = OpULessThan %b2 %xy %size
+%inside = OpAll %bool %limits
+OpSelectionMerge %exit None
+OpBranchConditional %inside %render %exit
+
+%render = OpLabel
+%src = OpCompositeExtract %u %params 0 0
+%dst = OpCompositeExtract %u %params 0 1
+%sid = OpCompositeExtract %u %params 0 3
+%mode = OpCompositeExtract %u %dimensions 2
+%args = OpCompositeExtract %f4 %params 2
+%step = OpVectorShuffle %f2 %args %args 0 1
+%radius = OpCompositeExtract %f %args 2
+%pTex = OpUntypedAccessChainKHR %heap %textures %resources %src
+%pOut = OpUntypedAccessChainKHR %heap %images %resources %dst
+%pSmp = OpUntypedAccessChainKHR %heap %filters %samplers %sid
+%inTex = OpLoad %texType %pTex
+%outImage = OpLoad %imgType %pOut
+%smp = OpLoad %samplerType %pSmp
+%pos = OpConvertUToF %f2 %xy
+%dims = OpConvertUToF %f2 %size
+%pixel = OpFAdd %f2 %pos %center
+%uv = OpFDiv %f2 %pixel %dims
+
+; The four shared diagonal taps are half a source pixel from the center.
+%halfStep = OpFMul %f %half %radius
+%diag = OpVectorTimesScalar %f2 %step %halfStep
+%dx = OpCompositeExtract %f %diag 0
+%dy = OpCompositeExtract %f %diag 1
+%ny = OpFNegate %f %dy
+%cross = OpCompositeConstruct %f2 %dx %ny
+%q0 = OpFAdd %f2 %uv %diag
+%q1 = OpFSub %f2 %uv %diag
+%q2 = OpFAdd %f2 %uv %cross
+%q3 = OpFSub %f2 %uv %cross
+%t = OpSampledImage %sampled %inTex %smp
+%a = OpImageSampleExplicitLod %f4 %t %q0 Lod %zero
+%b = OpImageSampleExplicitLod %f4 %t %q1 Lod %zero
+%c = OpImageSampleExplicitLod %f4 %t %q2 Lod %zero
+%d = OpImageSampleExplicitLod %f4 %t %q3 Lod %zero
+%ab = OpFAdd %f4 %a %b
+%cd = OpFAdd %f4 %c %d
+%diags = OpFAdd %f4 %ab %cd
+%down = OpIEqual %bool %mode %uint0
+OpSelectionMerge %store None
+OpBranchConditional %down %reduce %expand
+
+; Four bilinear taps, equal weights. A double-weighted center would
+; reintroduce the Nyquist checkerboard on odd reduction extents.
+%reduce = OpLabel
+%downColor = OpVectorTimesScalar %f4 %diags %quarter
+OpBranch %store
+
+; 1/12 * (2 * diagonals + four axial taps at one source pixel)
+%expand = OpLabel
+%xt = OpFMul %f %dx %two
+%yt = OpFMul %f %dy %two
+%horizontal = OpCompositeConstruct %f2 %xt %zero
+%vertical = OpCompositeConstruct %f2 %zero %yt
+%q4 = OpFAdd %f2 %uv %horizontal
+%q5 = OpFSub %f2 %uv %horizontal
+%q6 = OpFAdd %f2 %uv %vertical
+%q7 = OpFSub %f2 %uv %vertical
+%tu = OpSampledImage %sampled %inTex %smp
+%e = OpImageSampleExplicitLod %f4 %tu %q4 Lod %zero
+%g = OpImageSampleExplicitLod %f4 %tu %q5 Lod %zero
+%h = OpImageSampleExplicitLod %f4 %tu %q6 Lod %zero
+%i = OpImageSampleExplicitLod %f4 %tu %q7 Lod %zero
+%eg = OpFAdd %f4 %e %g
+%hi = OpFAdd %f4 %h %i
+%axial = OpFAdd %f4 %eg %hi
+%diags2 = OpVectorTimesScalar %f4 %diags %two
+%eight = OpFAdd %f4 %diags2 %axial
+%upColor = OpVectorTimesScalar %f4 %eight %twelfth
+OpBranch %store
+%store = OpLabel
+%rgba = OpPhi %f4 %downColor %reduce %upColor %expand
+OpImageWrite %outImage %xy %rgba
+OpBranch %exit
+%exit = OpLabel
+OpReturn
+OpFunctionEnd

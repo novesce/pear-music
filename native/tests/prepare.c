@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Model replies at the verified BiDi boundary. No browser, account or audio.
+#include "../firefox.c"
+#include <assert.h>
+
+CURLcode __wrap_curl_ws_send(CURL *ws, const void *data, size_t len, size_t *sent, curl_off_t size,
+                             unsigned flags) {
+    (void)ws;
+    (void)size;
+    assert(flags == CURLWS_TEXT);
+    json_t *cmd = json_loadb(data, len, JSON_REJECT_DUPLICATES, NULL);
+    assert(cmd && *text(cmd, "method"));
+    json_decref(cmd);
+    *sent = len;
+    return CURLE_OK;
+}
+
+static void receive(struct firefox *f, enum step expected, const char *json) {
+    assert(f->step == expected);
+    f->busy = false;
+    json_t *value = json_loads(json, JSON_DECODE_ANY | JSON_REJECT_DUPLICATES, NULL);
+    assert(value && evaluated(f, value));
+    json_decref(value);
+}
+
+static void page(void *p, json_t *result) {
+    assert(json_is_object(result));
+    ++*(int *)p;
+}
+
+static void no_page(void *p, json_t *result) {
+    assert(!result);
+    ++*(int *)p;
+}
+static void library_reply(struct firefox *f, int seq) {
+    json_t *response =
+        json_pack("{s:i,s:s,s:{s:s,s:{s:s,s:s}}}", "id", seq, "type", "success", "result", "type",
+                  "success", "result", "type", "string", "value", "{\"ok\":true,\"data\":{}}");
+    assert(response && reply(f, response));
+    json_decref(response);
+}
+static void heart_reply(struct firefox *f, int seq, const char *value) {
+    json_t *r = json_pack("{s:i,s:s,s:{s:s,s:{s:s,s:s}}}", "id", seq, "type", "success", "result", "type",
+                          "success", "result", "type", "string", "value", value);
+    assert(r && reply(f, r));
+    json_decref(r);
+}
+
+static void event(struct firefox *f, const char *realm, const char *context, const char *payload) {
+    json_t *notification =
+        json_pack("{s:s,s:s,s:{s:s,s:{s:s,s:s},s:{s:s,s:s}}}", "type", "event", "method",
+                  "script.message", "params", "channel", MEDIA_CHANNEL, "source", "context", context,
+                  "realm", realm, "data", "type", "string", "value", payload);
+    assert(notification && reply(f, notification));
+    json_decref(notification);
+}
+
+int main(void) {
+    struct ring *r = ring_open(false);
+    char root[] = "/tmp/pear-prepare-XXXXXX";
+    assert(r && mkdtemp(root));
+    struct firefox *f = firefox_new(r, root, "us");
+    assert(f && !firefox_prepare(f));
+    firefox_idle_policy(f, true);
+    assert(setenv("PEAR_FIREFOX", "/bin/false", 1) == 0);
+    // Background preparation must never create a profile or ask for login.
+    assert(!firefox_prepare(f) && !*f->state.message && !f->child && !f->state.pending);
+    assert(!rmdir(root));
+    f->watching = f->verified = f->warming = true;
+    f->step = STATUS;
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"../\",\"pageStore\":\"us\"}");
+    assert(!*firefox_region(f) && f->step == STATUS);
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"jp\",\"pageStore\":\"us\"}");
+    assert(f->step == HOME && !f->state.authorized && !strcmp(firefox_region(f), "jp"));
+    f->step = STATUS;
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"jp\",\"pageStore\":\"jp\"}");
+    assert(f->step == STANDBY && f->timer && !f->warming && !f->state.pending && !f->state.playing);
+    assert(!f->song[0] && !f->serial);
+    // Slow library I/O, favorite verification and transport can all coexist.
+    int loaded = 0;
+    assert(firefox_library(f, 0, page, &loaded));
+    int library_id = f->seq;
+    assert(firefox_favorite(f, "123", true));
+    int pending = f->heart_seq;
+    assert(pending && pending != library_id && f->read_seq == library_id && !f->busy);
+    assert(!firefox_favorite(f, "456", false));
+    heart_reply(f, pending, "{\"ok\":true,\"id\":\"456\",\"on\":true}");
+    assert(!f->heart_seq && !f->state.favorite_seq && f->state.favorite_result == 1);
+    library_reply(f, library_id);
+    assert(loaded == 1 && !f->read_seq);
+    assert(firefox_favorite(f, "123", true));
+    pending = f->heart_seq;
+    ring_unwatch(r, HEART_CLOCK);
+    firefox_event(f, HEART_CLOCK, -ETIME, false);
+    heart_reply(f, pending, "{\"ok\":true,\"id\":\"123\",\"on\":true}");
+    assert(f->heart_seq && f->heart_seq != pending && f->heart_recheck && f->state.favorite_result == 1);
+    heart_reply(f, f->heart_seq, "{\"ok\":true,\"id\":\"123\",\"on\":false}");
+    assert(!f->heart_seq && !f->state.favorite_seq && f->state.favorite_result == 2);
+    int first = 0;
+    assert(firefox_library(f, 0, page, &first));
+    assert(f->step == REQUEST && f->busy && !f->read_seq);
+    int read = f->seq;
+    assert(firefox_favorite(f, "456", true));
+    pending = f->heart_seq;
+    assert(firefox_play(f, "123", .3));
+    assert(f->step == MEDIA && f->state.pending && f->read_seq == read && f->seq != read);
+    assert(pending && f->seq != pending);
+    heart_reply(f, pending, "{\"ok\":true,\"id\":\"456\",\"on\":true}");
+    assert(f->state.favorite_seq == 1 && f->state.favorite_result == 3 && f->state.favorite_on &&
+           !strcmp(f->state.favorite_id, "456") && !strcmp(f->song, "123") && f->busy);
+    receive(f, MEDIA, "{}");
+    int song_id = f->seq;
+    // The independent read finishes between the MEDIA and STATUS replies.
+    library_reply(f, read);
+    assert(f->busy && f->seq == song_id && !f->read_seq && first == 1 && f->state.pending);
+    library_reply(f, read); // late duplicates must not consume the transport response
+    assert(f->busy && first == 1);
+    int count = 0;
+    assert(firefox_library(f, 0, page, &count));
+    receive(f, STATUS, "{\"authorized\":true,\"serial\":1,\"phase\":\"loading\"}");
+    assert(f->step == STATUS && !f->busy && !count);
+    f->signals = true;
+    strcpy(f->observer, "sandbox");
+    strcpy(f->context, "root");
+    event(f, "retired", "root", "");
+    event(f, "sandbox", "popup", "");
+    event(f, "sandbox", "root", "not empty");
+    assert(!f->busy);
+    event(f, "sandbox", "root", "");
+    assert(f->busy && f->step == MEDIA);
+    receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true,\"duration\":200}");
+    receive(f, STATUS, "{\"authorized\":true,\"serial\":1,\"phase\":\"started\",\"catalogId\":\"123\"}");
+    assert(f->state.playing && f->step == MEDIA && f->read_seq && f->busy);
+    library_reply(f, f->read_seq);
+    firefox_idle_policy(f, false);
+    assert(count == 1 && f->state.playing && f->step == MEDIA);
+    receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true,\"duration\":200}");
+    event(f, "sandbox", "root", "");
+    event(f, "sandbox", "root", "");
+    assert(f->wake && f->step == STATUS && f->busy);
+    receive(f, STATUS, "{\"authorized\":true}");
+    assert(!f->wake && f->step == MEDIA && f->busy);
+    receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true,\"duration\":200}");
+    receive(f, STATUS, "{\"authorized\":true}");
+    int expired = 0;
+    assert(firefox_library(f, 50, no_page, &expired));
+    assert(f->read_seq && f->busy && f->step == MEDIA);
+    read = f->read_seq;
+    ring_unwatch(r, READ_CLOCK);
+    firefox_event(f, READ_CLOCK, -ETIME, false);
+    library_reply(f, read);
+    assert(expired == 1 && !f->read_seq && f->busy && f->step == MEDIA && f->state.playing);
+    // A click while a background status response is in flight must win.
+    f->warming = f->busy = true;
+    f->step = STATUS;
+    assert(firefox_play(f, "456", .3) && !f->warming);
+    receive(f, STATUS, "{\"authorized\":true}");
+    assert(f->step == MEDIA && f->sent_serial == 2 && !strcmp(f->song, "456"));
+    firefox_control(f, "toggle", 0);
+    assert(!f->state.pending && f->cancelling);
+    receive(f, MEDIA, "{}");
+    assert(f->step == CANCEL && !f->cancelling);
+    receive(f, CANCEL, "true");
+    assert(f->step == STANDBY && f->state.authorized && !f->song[0]);
+    assert(firefox_play(f, "456", .3));
+    receive(f, MEDIA, "{\"playing\":true,\"preview\":true}");
+    receive(f, STATUS, "{\"authorized\":true,\"serial\":4,\"phase\":\"started\",\"catalogId\":\"456\"}");
+    assert(!f->state.playing && !f->state.pending && strstr(f->state.message, "preview"));
+    firefox_free(f);
+    ring_close(r);
+    puts("Early start, region handoff, media signals, concurrent library reads and preview rejection "
+         "passed.");
+}

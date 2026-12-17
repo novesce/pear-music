@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#ifndef PEAR_APP_H
+#define PEAR_APP_H
+#include "pear.h"
+#include "ring.h"
+#include <stddef.h>
+#include <string.h>
+#include <limits.h>
+#include <sys/types.h>
+#define LEN(a) (sizeof(a) / sizeof((a)[0]))
+#define MIB (1024u * 1024u)
+enum event {
+    DISPLAY = 1,
+    SIGNAL,
+    FINISHED,
+    RETRY,
+    WRITABLE,
+    AUTOCLOSE,
+    CACHE_CHART,
+    CACHE_HISTORY,
+    MPV_READ,
+    MPV_PID,
+    MPV_WRITE,
+    MPV_EXIT,
+    PAUSE_EXPIRE,
+    TEST_END,
+    SLEEP_END,
+    READ_PREFS,
+    WRITE_PREFS,
+    NET_TIMER = 100,
+    NET_START = 110,
+    NET_END = 210,
+    FF_START = 1000,
+    FF_END = 2000
+};
+enum page {
+    TOP,
+    SEARCH,
+    LIBRARY,
+    HISTORY,
+    FAVORITES,
+    FILES,
+    RADIO,
+    QUEUE,
+    PLAYLISTS,
+    DISCOVER,
+    VIDEOS,
+    SMART,
+    PREFS_PAGE,
+    PAGES
+};
+enum repeat_mode { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
+enum action {
+    NO_ACTION,
+    TAB = 10,
+    ROW = 20,
+    PLAY,
+    PREV,
+    NEXT,
+    SEEK,
+    VOLUME,
+    STOP,
+    LOGIN,
+    QUIT,
+    FOCUS,
+    FIND,
+    GLASS,
+    MINIMIZE,
+    MAXIMIZE,
+    TITLEBAR,
+    REFRESH,
+    SELECT,
+    FAVORITE,
+    MORE,
+    SHUFFLE,
+    REPEAT,
+    ENQUEUE,
+    PLAY_NEXT,
+    DEQUEUE,
+    MOVE_UP,
+    MOVE_DOWN,
+    CLEAR_QUEUE,
+    TOOLS,
+    COMMANDS,
+    PREFERENCES,
+    TRACK_MENU,
+    MENU_CHOICE,
+    DISMISS,
+    PLAYLIST_LIST,
+    LIBRARY_LIST,
+    MARKET,
+    NAV_BACK,
+    NAV_NEXT,
+    COMMAND,
+    PANEL_BLOCK,
+    LYRICS_LINE,
+    FEATURE,
+    OPEN_PANEL,
+    SHOW_PLAYLIST,
+    PREF_ACTION,
+    PREF_SLIDER,
+    GAIN_SLIDER,
+    SAVE_COPY
+};
+struct hit {
+    int x, y, w, h;
+    enum action action;
+    int data;
+};
+enum library_view { ALL_ROWS, FAVORITE_ROWS, LOCATE_FAVORITES, FAVORITE_TRACKS, EDITABLE_ROWS };
+struct song {
+    char id[25], name[240], artist[192], album[192], art[768], collection[130];
+    const char *path;
+    int duration;
+    bool favorite, video, local_favorite;
+};
+enum { CAP = 200, ART = 20, COVER = 320, POSTER = 1200 };
+struct list {
+    struct song songs[CAP];
+    int n, first, selected;
+};
+struct art {
+    char url[768];
+    uint64_t serial;
+    bool pending, ready;
+    uint32_t pixels[COVER * COVER];
+};
+struct area {
+    void *base;
+    size_t size, used;
+};
+#include "local.h"
+struct app {
+    struct ring *ring;
+    struct folder *folder;
+    struct firefox *ff;
+    struct network *net;
+    struct graphics *ui;
+    struct motion *motion;
+    struct native_library *library_state;
+    struct controls *controls;
+    struct download *download;
+    struct output *output;
+    struct cast *cast;
+    struct studio *studio;
+    struct gecko *gecko;
+    struct plugins *plugins;
+    struct cider *cider;
+    struct apple_api *api;
+    struct room *room;
+    struct scrobble *scrobble;
+    bool mini, market_explicit;
+    struct lyrics *lyrics;
+    struct discord *discord;
+    bool presence;
+    struct area storage, frame;
+    char root[PATH_MAX], cache[PATH_MAX], market[3], query[256], status[200];
+    enum page page;
+    struct list tabs[PAGES];
+    struct song current, favorite_target;
+    struct art covers[ART];
+    // One high-resolution panorama, in a lazy allocation separate from the tile cache.
+    struct {
+        uint32_t *pixels;
+        char url[768];
+        unsigned size;
+        bool pending;
+    } poster;
+    uint64_t clock;
+    struct local local;
+    int queue_index, visible, glass;
+    bool shuffle, started;
+    enum repeat_mode repeat;
+    unsigned play_count;
+    uint16_t queue_order[CAP];
+    bool queued[CAP];
+    uint64_t random_state;
+    unsigned next_offset;
+    bool getting_library;
+    double position, duration, volume, speed;
+    int equalizer;
+    uint32_t accent;
+    int intensity, featured, roundness, tint, diffusion;
+    bool backdrop_changed;
+    bool hide_side, decorated;
+    char library_route[176], library_title[128];
+    unsigned library_kind;
+    unsigned library_scan;
+    bool library_incomplete;
+    bool dirty, progress_dirty, finished, playing, pending, typing, offline, have_song, native_test,
+        guest;
+    bool remote, load_chart, load_search, auto_advance;
+    unsigned generation;
+    struct hit hits[256];
+    int nhits;
+    void *chart, *library;
+    unsigned width, height, scale;
+    uint32_t *background, *overlay;
+    struct lens lenses[32];
+    unsigned count;
+};
+static inline bool apple_favorite(const struct app *a, const char *id) {
+    const struct list *list = &a->tabs[FAVORITES];
+    for (int i = 0; i < list->n; ++i)
+        if (list->songs[i].favorite && !strcmp(list->songs[i].id, id)) return true;
+    return false;
+}
+int ui_coord(const struct app *, int);
+struct area area_new(size_t bytes, bool private_data);
+void *take(struct area *, size_t bytes);
+void area_free(struct area *);
+void protect_assets(void);
+bool restrict_self(void);
+bool child_allow_only_music(void);
+void copy_text(char *dst, size_t cap, const char *text);
+#define COPY(to, s) copy_text((to), sizeof(to), (s))
+bool data_dirs(struct app *);
+bool start_net(struct app *);
+void net_event(struct app *, uint64_t, int, bool);
+void end_net(struct app *);
+bool fetch(struct app *, const char *url, int request, unsigned version);
+void received(struct app *, int request, unsigned version, const unsigned char *data, size_t len);
+void read_cache(struct app *);
+void cache_event(struct app *, uint64_t, int);
+void refresh(struct app *);
+void catalog_open(struct app *, const char *, const char *);
+bool catalog_expand(struct app *, int);
+struct art *cover(struct app *, const struct song *);
+const uint32_t *panorama(struct app *, const struct song *, int *size);
+bool song_id(const char *);
+void add_local(struct app *, const char *);
+void player_event(struct app *, uint64_t, int, bool);
+void player_favorite(struct app *, const char *, bool);
+bool player_flac(struct app *, const struct song *, int);
+void player_stop(struct app *);
+void player_finish(struct app *);
+void player_select(struct app *, int);
+void player_action(struct app *, enum action, double);
+bool ui_open(struct app *);
+void ui_close(struct app *);
+bool ui_resize(struct app *, unsigned, unsigned, unsigned);
+bool benchmark_discover(struct app *);
+void compose(struct app *);
+bool compose_progress(struct app *, int32_t region[4]);
+#endif

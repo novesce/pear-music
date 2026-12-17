@@ -1,0 +1,1408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Only Apple requests and the optional early start can launch Gecko. Never discover running
+// browser ports or read sign-in fields. Keep transport and navigation
+// ordered. One library read and one verified heart can overlap playback.
+#include "firefox.h"
+#include "app.h"
+#include "output.h"
+#include "sys.h"
+#include <curl/curl.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <linux/sched.h>
+#include <sys/socket.h>
+#include <math.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern const char js_MusicKit[], js_Session[], js_Favorite[], js_Transport[], js_HiddenMedia[];
+
+enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, READ_CLOCK, HEART_CLOCK, LAST_TAG };
+enum step {
+    IDLE,
+    OPENING,
+    CONNECTING,
+    SESSION,
+    TREE,
+    VIEWPORT,
+    GUARD,
+    SUBSCRIBE,
+    HOME,
+    KIT,
+    TRANSPORT,
+    OBSERVE,
+    MEDIA,
+    STATUS,
+    ACTION,
+    CANCEL,
+    REQUEST,
+    HEART,
+    STANDBY,
+    CLOSING
+};
+enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, FORMATS };
+struct firefox {
+    struct area storage;
+    struct ring *ring;
+    struct ff_state state;
+    char data[PATH_MAX], market[3], context[128], song[24];
+    bool windowed, video, login, verified, changed_store, station, audio, end, preview, blocked, keyed;
+    bool watching, timer, busy, restarting, guest, fresh, submitted;
+    bool warming, quick;
+    bool signals, wake, cancelling;
+    char observer[128];
+    int read_seq, heart_seq;
+    char heart_id[21];
+    bool heart_recheck;
+    int heart_wanted; // -1 reads the flag, 0 removes, 1 adds
+    char region[3];
+    int64_t store_by;
+    unsigned serial, sent_serial, offset;
+    double volume, seek, duration, position, speed;
+    char route[240], body[8000];
+    int64_t deadline, guest_since, play_by;
+    enum step step;
+    enum request request;
+    void (*done)(void *, json_t *);
+    void *opaque;
+    char favorite[21], action[12];
+
+    pid_t child;
+    int log, pidfd;
+    char line[1024];
+    size_t used, preparing;
+    CURL *ws;
+    CURLM *multi;
+    curl_socket_t fd;
+    int interest;
+    int seq;
+    size_t received, sent, len;
+    char tx[49152], rx[1024 * 1024];
+};
+
+static int64_t millis(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * INT64_C(1000) + t.tv_nsec / 1000000;
+}
+
+static const char *text(json_t *o, const char *key) {
+    const char *s = json_string_value(json_object_get(o, key));
+    return s ? s : "";
+}
+static bool yes(json_t *o, const char *key) { return json_is_true(json_object_get(o, key)); }
+static bool numeric(const char *id) {
+    return id && id[0] >= '1' && id[0] <= '9' && strlen(id) <= 20 && id[strspn(id, "0123456789")] == 0;
+}
+static bool country(const char *s) {
+    return s && strlen(s) == 2 && strspn(s, "abcdefghijklmnopqrstuvwxyz") == 2;
+}
+static void message(struct firefox *f, const char *s) {
+    if (f->warming) return;
+    snprintf(f->state.message, sizeof f->state.message, "%s", s);
+}
+static bool heart_waiting(const struct firefox *f) { return f->heart_id[0] && !f->heart_seq; }
+// Keep one immutable target from the click until Apple reads it back. A
+// timeout, navigation or tab failure must never replay a potential write.
+static void heart_done(struct firefox *f, json_t *value) {
+    if (!f->heart_id[0]) return;
+    if (f->heart_seq) ring_unwatch(f->ring, HEART_CLOCK);
+    f->heart_seq = 0;
+    struct ff_state *s = &f->state;
+    s->favorite_result++;
+    int status = (int)json_integer_value(json_object_get(value, "status"));
+    bool on = yes(value, "on");
+    if (yes(value, "ok") && !strcmp(text(value, "id"), f->heart_id) &&
+        json_is_boolean(json_object_get(value, "on")) && (f->heart_wanted < 0 || on == f->heart_wanted)) {
+        strcpy(s->favorite_id, f->heart_id);
+        s->favorite_on = on;
+        s->favorite_neutral = f->heart_wanted < 0 && yes(value, "neutral");
+        s->favorite_seq++;
+        if (f->heart_wanted >= 0)
+            message(f, on ? "Saved to Apple favorites" : "Removed from Apple favorites");
+    } else if (status == 401 || status == 403)
+        message(f, "Sign in to Apple Music again to update favorites.");
+    else if (status == 404)
+        message(f, "This song isn't available in your Apple Music region.");
+    else if (status == 429)
+        message(f, "Apple Music is busy. Try again later.");
+    else
+        message(f, "Apple Music couldn't confirm the favorite. Check Favorite Songs.");
+    f->heart_id[0] = 0;
+}
+static void cancel_read_timer(struct firefox *f) {
+    if (!f->read_seq) return;
+    ring_unwatch(f->ring, READ_CLOCK);
+    f->read_seq = 0;
+}
+static void complete(struct firefox *f, json_t *page) {
+    cancel_read_timer(f);
+    void (*cb)(void *, json_t *) = f->done;
+    void *arg = f->opaque;
+    f->request = NONE;
+    f->submitted = false;
+    f->done = NULL;
+    f->opaque = NULL;
+    if (cb) cb(arg, page);
+}
+
+static bool timeout_ms(struct firefox *f, unsigned ms) {
+    if (f->timer) ring_unwatch(f->ring, CLOCK);
+    f->timer = ring_timeout(f->ring, ms, CLOCK, false);
+    return f->timer;
+}
+static bool watch_io(struct firefox *f, int mask) {
+    if (f->watching) ring_unwatch(f->ring, IO);
+    f->watching = ring_watch(f->ring, f->fd, (unsigned)mask, IO, false);
+    return f->watching;
+}
+
+static void release_ws(struct firefox *f) {
+    if (f->heart_seq || f->step == HEART) heart_done(f, NULL);
+    cancel_read_timer(f);
+    f->signals = f->wake = f->cancelling = false;
+    f->observer[0] = 0;
+    if (f->watching) ring_unwatch(f->ring, IO);
+    if (f->timer) ring_unwatch(f->ring, CLOCK);
+    f->timer = f->watching = false;
+    if (f->multi && f->ws) curl_multi_remove_handle(f->multi, f->ws);
+    if (f->ws) curl_easy_cleanup(f->ws);
+    if (f->multi) curl_multi_cleanup(f->multi);
+    f->ws = NULL;
+    f->multi = NULL;
+    f->verified = f->busy = false;
+    f->received = f->sent = f->len = 0;
+    f->fd = -1;
+}
+
+static void child_signal(struct firefox *f, int sig) {
+    if (f->pidfd >= 0)
+        pear_syscall6(SYS_pidfd_send_signal, f->pidfd, sig, 0, 0, 0, 0);
+    else if (f->child > 0)
+        kill(f->child, sig); // An unreaped direct child still owns its pid.
+}
+
+static void drop(struct firefox *f, int fd) {
+    if (fd >= 0 && !ring_close_fd(f->ring, fd)) close(fd);
+}
+static void reap(struct firefox *f) {
+    if (!ring_reap(f->ring, f->child))
+        while (waitpid(f->child, NULL, 0) < 0 && errno == EINTR) {
+        }
+}
+
+static void finish_child(struct firefox *f) {
+    release_ws(f);
+    ring_unwatch(f->ring, CHILD);
+    ring_unwatch(f->ring, LOG);
+    drop(f, f->log);
+    drop(f, f->pidfd);
+    f->pidfd = f->log = -1;
+    f->child = 0;
+    f->fresh = false;
+    f->step = IDLE;
+    f->used = 0;
+}
+
+static void retire(struct firefox *f) {
+    // Ask the verified owner to flush the profile before releasing it.
+    if (f->verified && f->sent == f->len) {
+        static const char bye[] = "{\"id\":0,\"method\":\"browser.close\",\"params\":{}}";
+        size_t sent = 0;
+        if (curl_ws_send(f->ws, bye, sizeof bye - 1, &sent, 0, CURLWS_TEXT) != CURLE_OK ||
+            sent != sizeof bye - 1)
+            child_signal(f, SIGTERM);
+    } else
+        child_signal(f, SIGTERM);
+    release_ws(f);
+    f->step = CLOSING;
+    if (!timeout_ms(f, 3000)) child_signal(f, SIGKILL);
+}
+
+static void fail(struct firefox *f, const char *why) {
+    heart_done(f, NULL);
+    f->restarting = false;
+    f->state = (struct ff_state){.favorite_seq = f->state.favorite_seq,
+                                 .favorite_result = f->state.favorite_result};
+    f->song[0] = f->action[0] = 0;
+    message(f, why);
+    f->warming = false;
+    if (f->child && f->step != CLOSING) retire(f);
+    complete(f, NULL);
+}
+
+static bool private_directory(const char *dir) {
+    struct stat s;
+    return !lstat(dir, &s) && S_ISDIR(s.st_mode) && s.st_uid == getuid() && !(s.st_mode & 0022);
+}
+
+static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) {
+    if ((!f->warming && mkdir(f->data, 0700) && errno != EEXIST) || !private_directory(f->data))
+        return false;
+    bool nightly = true;
+    const char *override = getenv("PEAR_FIREFOX");
+    if (override && *override) {
+        if (*override != '/' || strlen(override) >= PATH_MAX) return false;
+        strcpy(exe, override);
+        nightly = strstr(override, "nightly") != NULL || strstr(override, "/gecko/") != NULL;
+    } else {
+        if (snprintf(exe, PATH_MAX, "%s/gecko/current/firefox", f->data) >= PATH_MAX) return false;
+        if (access(exe, X_OK)) {
+            if (!access("/usr/bin/firefox-nightly", X_OK))
+                strcpy(exe, "/usr/bin/firefox-nightly");
+            else if (!access("/opt/firefox-nightly/firefox", X_OK))
+                strcpy(exe, "/opt/firefox-nightly/firefox");
+            else {
+                nightly = false;
+                strcpy(exe,
+                       access("/usr/bin/firefox", X_OK) ? "/usr/bin/firefox-esr" : "/usr/bin/firefox");
+            }
+        }
+    }
+    if (access(exe, X_OK) ||
+        snprintf(path, PATH_MAX, "%s/%s", f->data, nightly ? "firefox-nightly" : "firefox") >= PATH_MAX)
+        return false;
+    if (f->warming) return private_directory(path);
+    if (mkdir(path, 0700)) return errno == EEXIST && private_directory(path);
+    // Only initialize a directory created by us. Never write over user.js.
+    char init[PATH_MAX];
+    if (snprintf(init, sizeof init, "%s/user.js", path) >= PATH_MAX) return false;
+    static const char prefs[] = "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n"
+                                "user_pref(\"browser.startup.page\", 0);\n"
+                                "user_pref(\"browser.aboutwelcome.enabled\", false);\n"
+                                "user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n"
+                                "user_pref(\"browser.newtabpage.enabled\", false);\n"
+                                "user_pref(\"browser.tabs.warnOnClose\", false);\n"
+                                "user_pref(\"media.hardwaremediakeys.enabled\", false);\n"
+                                "user_pref(\"media.eme.enabled\", true);\n"
+                                "user_pref(\"dom.ipc.processPrelaunch.enabled\", false);\n"
+                                "user_pref(\"browser.sessionhistory.max_total_viewers\", 0);\n"
+                                "user_pref(\"browser.cache.memory.capacity\", 8192);\n";
+    if (!ring_create_file(f->ring, init, prefs, sizeof prefs - 1, PREFS)) return false;
+    f->preparing = sizeof prefs - 1;
+    return true;
+}
+
+static bool spawn(struct firefox *f) {
+    char exe[PATH_MAX], path[PATH_MAX];
+    int p[2];
+    f->state.pending = !f->warming;
+    message(f, f->login ? "Opening Apple sign-in" : "Starting the Apple Music player…");
+    if (f->preparing) return true;
+    if (!profile(f, exe, path)) return false;
+    if (f->preparing) return true;
+    if (!f->login && *f->region) strcpy(f->market, f->region);
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, p)) return false;
+    struct clone_args options = {
+        .flags = CLONE_PIDFD, .pidfd = (uintptr_t)&f->pidfd, .exit_signal = SIGCHLD};
+    struct ring *ring = f->ring;
+    bool login = f->windowed;
+    pid_t parent = getpid();
+    long child = pear_syscall6(SYS_clone3, (long)&options, sizeof options, 0, 0, 0, 0);
+    if (!child) {
+        sigset_t empty;
+        sigemptyset(&empty);
+        if (sigprocmask(SIG_SETMASK, &empty, NULL) || prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) ||
+            getppid() != parent || chdir("/") || dup2(p[1], 2) < 0 || dup2(p[1], 1) < 0)
+            _exit(125);
+        ring_pin_worker(ring);
+        if (pear_syscall6(SYS_close_range, 3, UINT_MAX, 0, 0, 0, 0) < 0) _exit(125);
+        char *argv[] = {
+            exe, "--no-remote", "--new-instance", "--profile", path, "--remote-debugging-port",
+            "0", "--headless",  "about:blank",    NULL};
+        if (login) {
+            argv[7] = "about:blank";
+            argv[8] = NULL;
+        } else if (setenv("MOZ_HEADLESS_WIDTH", "640", 1) || setenv("MOZ_HEADLESS_HEIGHT", "480", 1)) {
+            _exit(125);
+        }
+        // Private musl driver overrides must not follow a glibc Firefox.
+        if (getenv("PEAR_PRIVATE_ICD")) {
+            unsetenv("VK_DRIVER_FILES");
+            unsetenv("VK_LOADER_LAYERS_DISABLE");
+            unsetenv("PEAR_PRIVATE_ICD");
+        }
+        if (!output_child()) _exit(125);
+        execv(exe, argv);
+        _exit(126);
+    }
+    drop(f, p[1]);
+    if (child < 0) {
+        drop(f, p[0]);
+        return false;
+    }
+    f->child = (pid_t)child;
+    f->log = p[0];
+    f->step = OPENING;
+    f->store_by = 0;
+    f->guest_since = 0;
+    if (f->pidfd < 0 || !ring_watch(f->ring, f->pidfd, POLLIN, CHILD, false)) {
+        child_signal(f, SIGKILL);
+        reap(f);
+        finish_child(f);
+        return false;
+    }
+    return ring_recv(f->ring, f->log, LOG) && timeout_ms(f, 15000);
+}
+
+static bool flush(struct firefox *f) {
+    while (f->sent < f->len) {
+        size_t sent = 0;
+        CURLcode rc = curl_ws_send(f->ws, f->tx + f->sent, f->len - f->sent, &sent, 0, CURLWS_TEXT);
+        if (rc == CURLE_AGAIN) return watch_io(f, POLLIN | POLLOUT);
+        if (rc != CURLE_OK || !sent) return false;
+        f->sent += sent;
+    }
+    return f->watching || watch_io(f, POLLIN);
+}
+
+// The socket has one writer. Keep the buffer until the whole frame is sent.
+static bool call(struct firefox *f, enum step step, const char *method, json_t *args) {
+    if (!args || f->busy) {
+        json_decref(args);
+        return false;
+    }
+    do {
+        f->seq = f->seq == INT_MAX ? 1 : f->seq + 1;
+    } while (f->seq == f->read_seq || f->seq == f->heart_seq);
+    json_t *request = json_pack("{s:i,s:s,s:o}", "id", f->seq, "method", method, "params", args);
+    if (!request) return false;
+    f->len = json_dumpb(request, f->tx, sizeof f->tx, JSON_COMPACT);
+    json_decref(request);
+    if (!f->len || f->len > sizeof f->tx) return false;
+    f->sent = 0;
+    f->step = step;
+    f->busy = true;
+    return timeout_ms(f, 15000) && flush(f);
+}
+
+static int socket_interest(CURL *easy, curl_socket_t fd, int mask, void *opaque, void *socket_data) {
+    (void)easy;
+    (void)socket_data;
+    struct firefox *f = opaque;
+    f->fd = fd;
+    f->interest = (mask == CURL_POLL_IN      ? POLLIN
+                   : mask == CURL_POLL_OUT   ? POLLOUT
+                   : mask == CURL_POLL_INOUT ? POLLIN | POLLOUT
+                                             : 0);
+    return 0;
+}
+
+static bool connect_step(struct firefox *f, int fd, int events) {
+    int running, remaining;
+    if (curl_multi_socket_action(f->multi, fd, events, &running) != CURLM_OK) return false;
+    if (running) return f->interest && watch_io(f, f->interest);
+    CURLMsg *m = curl_multi_info_read(f->multi, &remaining);
+    if (!m || m->msg != CURLMSG_DONE || m->data.result != CURLE_OK ||
+        curl_easy_getinfo(f->ws, CURLINFO_ACTIVESOCKET, &f->fd) != CURLE_OK || f->fd < 0)
+        return false;
+    return call(f, SESSION, "session.new", json_pack("{s:{}}", "capabilities"));
+}
+
+static bool connect_line(struct firefox *f) {
+    // Only accept a numeric loopback listener announced on our own child's
+    // pipe. Do not consult a port file, proxy, redirect or system profile.
+    static const char prefix[] = "WebDriver BiDi listening on ws://";
+    if (strncmp(f->line, prefix, sizeof prefix - 1)) return true;
+    const char *host = f->line + sizeof prefix - 1;
+    const char *port = !strncmp(host, "127.0.0.1:", 10) ? host + 10
+                       : !strncmp(host, "[::1]:", 6)    ? host + 6
+                                                        : NULL;
+    if (!port || !*port || strlen(port) > 5 || port[strspn(port, "0123456789")] || atoi(port) < 1 ||
+        atoi(port) > 65535)
+        return false;
+    char url[64];
+    snprintf(url, sizeof url, "ws://%.16s/session", host);
+    f->step = CONNECTING;
+    f->ws = curl_easy_init();
+    f->multi = curl_multi_init();
+    if (!f->ws || !f->multi || curl_easy_setopt(f->ws, CURLOPT_URL, url) ||
+        curl_easy_setopt(f->ws, CURLOPT_PROXY, "") || curl_easy_setopt(f->ws, CURLOPT_NOSIGNAL, 1L) ||
+        curl_easy_setopt(f->ws, CURLOPT_FOLLOWLOCATION, 0L) ||
+        curl_easy_setopt(f->ws, CURLOPT_CONNECT_ONLY, 2L) ||
+        curl_multi_setopt(f->multi, CURLMOPT_SOCKETFUNCTION, socket_interest) ||
+        curl_multi_setopt(f->multi, CURLMOPT_SOCKETDATA, f) || curl_multi_add_handle(f->multi, f->ws))
+        return false;
+    return connect_step(f, CURL_SOCKET_TIMEOUT, 0);
+}
+
+static bool parse_log(struct firefox *f, int n) {
+    const char *chunk = ring_data(f->ring);
+    if (n <= 0 || !chunk) return false;
+    for (int i = 0; i < n && f->step == OPENING; i++) {
+        if (chunk[i] == '\n') {
+            if (f->used < sizeof f->line) {
+                f->line[f->used] = 0;
+                if (!connect_line(f)) return false;
+            }
+            f->used = 0;
+        } else if (f->used < sizeof f->line)
+            f->line[f->used++] = chunk[i];
+    }
+    return true;
+}
+
+static bool home(struct firefox *f) {
+    if (f->read_seq) complete(f, NULL);
+    f->observer[0] = 0;
+    f->wake = false;
+    char url[64];
+    snprintf(url, sizeof url, "https://music.apple.com/%s/home", f->market);
+    f->state.authorized = false;
+    if (!f->login)
+        message(f, f->changed_store ? "Switching to your Apple Music region…" : "Loading Apple Music…");
+    f->guest_since = 0;
+    f->play_by = 0;
+    f->deadline = millis() + 30000;
+    return call(f, HOME, "browsingContext.navigate",
+                json_pack("{s:s,s:s,s:s}", "context", f->context, "url", url, "wait", "interactive"));
+}
+
+static bool eval(struct firefox *f, enum step step, const char *code, bool isolated) {
+    // Check on each invocation, even after redirects or a tab replacement.
+    char expr[24576];
+    int n =
+        snprintf(expr, sizeof expr,
+                 "(location.origin==='https://music.apple.com' && window===window.top && !window.opener)"
+                 "?Promise.resolve((\n%s\n)).then(value=>JSON.stringify(value)):null",
+                 code);
+    if (n < 0 || (size_t)n >= sizeof expr) return false;
+    json_t *target = isolated ? json_pack("{s:s,s:s}", "context", f->context, "sandbox", "Pear.Transport")
+                              : json_pack("{s:s}", "context", f->context);
+    if (!target) return false;
+    return call(f, step, "script.evaluate",
+                json_pack("{s:o,s:b,s:b,s:s}", "target", target, "awaitPromise", 1, "userActivation", 1,
+                          "expression", expr));
+}
+
+// The only input inserted into scripts is a validated id, an unsigned
+// decimal or a constant. Fixed point avoids LC_NUMERIC dependencies.
+static unsigned level(double v) { return (unsigned)(fmax(0, fmin(1, v)) * 1000000.0 + 0.5); }
+
+static bool media(struct firefox *f) {
+    f->wake = false;
+    char code[160], rate[32] = "null";
+    if (!f->station && !f->login && !f->video)
+        snprintf(rate, sizeof rate, "%u/1000", (unsigned)(f->speed * 1000));
+    snprintf(code, sizeof code, "globalThis.pear?.read(%u/1000000,%s,%s)", level(f->volume),
+             f->login && (f->fresh || (f->guest_since && millis() - f->guest_since >= 1800)) ? "true"
+                                                                                             : "false",
+             rate);
+    f->sent_serial = f->serial;
+    return eval(f, MEDIA, code, true);
+}
+
+// Port of MusicSurface.MediaChanged and MediaObserver.Install. Only a
+// zero-length signal crosses the channel. All state is still read from the
+// verified transport and MusicKit contexts, including after an event.
+#define MEDIA_CHANNEL "Pear.Media"
+static bool subscribe(struct firefox *f) {
+    if (f->login) return home(f);
+    return call(f, SUBSCRIBE, "session.subscribe",
+                json_pack("{s:[s],s:[s]}", "events", "script.message", "contexts", f->context));
+}
+static bool observe(struct firefox *f) {
+    if (!f->signals) return media(f);
+    static const char install[] =
+        "(notify)=>{"
+        "if(location.origin!=='https://music.apple.com'||window!==window.top||window.opener)return;"
+        "globalThis.pearMediaChanged=notify;"
+        "if(globalThis.pearObserving)return;globalThis.pearObserving=true;"
+        "let queued=false;const wake=e=>{"
+        "if(queued||!e.isTrusted||!(e.target instanceof HTMLMediaElement))return;"
+        "queued=true;queueMicrotask(()=>{queued=false;globalThis.pearMediaChanged('')})};"
+        "for(const name of ['play','playing','pause','ended','loadedmetadata','seeked'])"
+        "document.addEventListener(name,wake,true)}";
+    return call(f, OBSERVE, "script.callFunction",
+                json_pack("{s:{s:s,s:s},s:b,s:s,s:[{s:s,s:{s:s}}]}", "target", "context", f->context,
+                          "sandbox", "Pear.Transport", "awaitPromise", 0, "functionDeclaration", install,
+                          "arguments", "type", "channel", "value", "channel", MEDIA_CHANNEL));
+}
+
+static bool kit(struct firefox *f) {
+    char code[256];
+    const char *id = f->state.pending && f->state.authorized && !f->login ? f->song : "";
+    // Gecko startup, document readiness and queueing have separate bounds.
+    // Start the queue deadline on the first authorized selection only.
+    if (*id && !f->play_by) {
+        f->play_by = millis() + 30000;
+        message(f, f->station ? "Tuning in…" : "Buffering Apple Music…");
+    }
+    snprintf(code, sizeof code, "globalThis.pearKit ? (pearKit.read(%u,'%s',false,'%s') ?? false) : null",
+             f->serial, f->station ? "" : id, f->station ? id : "");
+    if (f->video)
+        snprintf(
+            code, sizeof code,
+            "globalThis.pearKit ? (pearKit.read(%u,'',false,'','%s',%u/1000000,%u/1000) ?? false) : null",
+            f->serial, id, level(f->volume), (unsigned)(f->speed * 1000));
+    // A background read has no selection. Include the current page region
+    // so that an Apple redirect never triggers a redundant second reload.
+    if (f->warming)
+        return eval(f, STATUS,
+                    "(()=>{const s=globalThis.pearKit?.read(0,'',false);"
+                    "if(s?.authorized)s.pageStore=globalThis.MusicKit?.getInstance?.()?.storefrontId;"
+                    "return s??false})()",
+                    false);
+    return eval(f, STATUS, code, false);
+}
+
+static bool tick(struct firefox *f);
+static bool standby(struct firefox *f);
+
+// FirefoxConnection.cs multiplexes BiDi replies by command ID. Bound the
+// native version to one library GET, a song heart and transport so a slow
+// Apple response cannot delay Play, Pause, Seek or the next song. The
+// shared transmit buffer is reusable only after the writer has drained it.
+static bool yield_read(struct firefox *f) {
+    if (!f->busy || f->sent != f->len) return true;
+    if (f->step == HEART) {
+        if (!ring_timeout(f->ring, 15000, HEART_CLOCK, false)) return false;
+        f->heart_seq = f->seq;
+        f->busy = false;
+        if (f->song[0] || (f->request != NONE && !f->read_seq)) return tick(f);
+        return standby(f);
+    }
+    if ((!f->song[0] && !heart_waiting(f)) || f->step != REQUEST ||
+        (f->request != SONGS && f->request != FORMATS))
+        return true;
+    if (!ring_timeout(f->ring, 15000, READ_CLOCK, false)) return true;
+    f->read_seq = f->seq;
+    f->busy = false;
+    return tick(f);
+}
+
+static bool request(struct firefox *f) {
+    char code[22600];
+    int n;
+    // A timeout or process restart must never repeat a non-idempotent POST.
+    if (f->request == PLAYLIST || f->request == APPEND) {
+        if (f->submitted) return false;
+        f->submitted = true;
+    }
+    if (f->request == SONGS && (!strcmp(f->route, "editable") || !strcmp(f->route, "favorite-playlists")))
+        n = snprintf(code, sizeof code, "%s('GET','/v1/me/library/playlists?limit=100&offset=%u%s')",
+                     js_Session, f->offset, !strcmp(f->route, "favorite-playlists") ? "&l=en-US" : "");
+    else if (f->request == SONGS)
+        n = snprintf(
+            code, sizeof code,
+            "%s('GET','/v1/me/library/%s?limit=50&offset=%u&include=catalog&extend=inFavorites')",
+            js_Session, f->route, f->offset);
+    else if (f->request == SAVE)
+        n = snprintf(code, sizeof code, "%s('POST','/v1/me/library?ids%%5B%s%%5D=%s')", js_Session,
+                     f->route, f->favorite);
+    else if (f->request == PLAYLIST)
+        n = snprintf(code, sizeof code, "%s('POST','/v1/me/library/playlists',%s)", js_Session, f->body);
+    else if (f->request == APPEND)
+        n = snprintf(code, sizeof code, "%s('POST','/v1/me/library/playlists/%s/tracks',%s)", js_Session,
+                     f->route, f->body);
+    else if (f->request == FORMATS)
+        n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs?ids=%s&extend=audioVariants')",
+                     js_Session, f->market, f->favorite);
+    else
+        return false;
+    if (n < 0 || (size_t)n >= sizeof code) return false;
+    return eval(f, REQUEST, code, false) && yield_read(f);
+}
+
+static bool send_heart(struct firefox *f) {
+    char code[12288];
+    const char *operation = f->heart_recheck || f->heart_wanted < 0 ? "null"
+                            : f->heart_wanted                       ? "true"
+                                                                    : "false";
+    int n = snprintf(code, sizeof code, "%s('%s',%s,'%s',%s)", js_Favorite, f->heart_id, operation,
+                     country(f->region) ? f->region : "", f->heart_wanted < 0 ? "true" : "false");
+    return n > 0 && (size_t)n < sizeof code && eval(f, HEART, code, false) && yield_read(f);
+}
+static bool tick(struct firefox *f) {
+    if (f->busy) return false;
+    if (f->cancelling) {
+        // Invalidate MusicKit's outstanding selection before pausing. Its
+        // pump also checks the serial after each await, so a late queue
+        // result cannot resume the cancelled song.
+        f->cancelling = false;
+        return eval(f, CANCEL,
+                    "(async()=>{const m=globalThis.MusicKit?.getInstance?.();"
+                    "if(!m?.isAuthorized||!globalThis.pearKit)return false;"
+                    "pearKit.cancel();await m.pause();return !m.isPlaying})()",
+                    false);
+    }
+    if (f->step == KIT) return eval(f, KIT, js_MusicKit, false);
+    if (f->action[0] && f->video) {
+        char video_cmd[120];
+        snprintf(video_cmd, sizeof video_cmd, "globalThis.pearKit?.videoControl('%s',%u/1000)", f->action,
+                 (unsigned)(f->seek * 1000));
+        f->action[0] = 0;
+        return eval(f, ACTION, video_cmd, false);
+    }
+    if (f->action[0]) {
+        if (f->station) {
+            f->action[0] = 0;
+            if (f->state.playing) return eval(f, ACTION, "globalThis.pearKit?.stopStation()", false);
+            // Live broadcasts cannot resume an expired media element.
+            f->serial++;
+            f->play_by = 0;
+            f->state.pending = true;
+            return media(f);
+        }
+        char code[196];
+        snprintf(code, sizeof code, "globalThis.pear?.control('%s',%u/1000,%u/1000)", f->action,
+                 (unsigned)(f->seek * 1000), (unsigned)(f->state.duration * 1000));
+        f->action[0] = 0;
+        return eval(f, ACTION, code, true);
+    }
+    if (f->state.authorized && !f->login && heart_waiting(f)) return send_heart(f);
+    // A paginated library callback can enqueue the next GET synchronously.
+    // Hand control back to the song first. Never cancel or replay writes.
+    if (f->state.authorized && f->request != NONE && !f->read_seq && !f->login &&
+        !((f->request == SONGS || f->request == FORMATS) && f->song[0] && f->state.pending))
+        return request(f);
+    return media(f);
+}
+
+static bool wake_media(struct firefox *f) {
+    if (!f->song[0] || f->step < KIT || f->step >= STANDBY) return true;
+    f->wake = true;
+    return f->busy ? yield_read(f) : tick(f);
+}
+
+static bool standby(struct firefox *f) {
+    f->warming = false;
+    f->state.pending = false;
+    f->step = STANDBY;
+    if (!timeout_ms(f, f->quick ? 120000 : 30000)) retire(f);
+    return true;
+}
+
+static bool check_session(struct firefox *f, json_t *status) {
+    int64_t now = millis();
+    bool was = f->state.authorized;
+    f->state.authorized = yes(status, "authorized");
+    if (f->state.authorized) {
+        f->guest_since = 0;
+        f->fresh = false;
+    }
+    if (!f->state.authorized) {
+        if (!f->guest_since) f->guest_since = now;
+        if (f->login) {
+            message(f, "Sign in on Apple's page in Firefox");
+            return timeout_ms(f, 700);
+        }
+        if (!(f->fresh && f->guest) && now - f->guest_since < 2000) return timeout_ms(f, 250);
+        fail(f, "Sign in to Apple Music first");
+        return true;
+    }
+    if (f->login) {
+        f->state.pending = false;
+        message(f, "Signed in to Apple Music");
+        retire(f);
+        return true;
+    }
+    const char *store = text(status, "storefront");
+    if (country(store)) strcpy(f->region, store);
+    if (!f->song[0]) {
+        f->state.pending = false;
+        if (heart_waiting(f)) return send_heart(f);
+        if (f->read_seq || f->heart_seq) return standby(f);
+        if (f->request != NONE) return request(f);
+        if (f->warming) {
+            // MusicKit already started the authorized region lookup. Don't
+            // hold a user request behind it or poll through the idle period.
+            if (!f->store_by) f->store_by = now + 2500;
+            if (!country(store) && now < f->store_by) return timeout_ms(f, 120);
+            const char *page = text(status, "pageStore");
+            if (!f->changed_store && country(store) && country(page) && strcmp(page, store)) {
+                strcpy(f->market, store);
+                f->changed_store = true;
+                f->store_by = 0;
+                return home(f);
+            }
+            return standby(f);
+        }
+        // A subsequent Play can reuse the hidden player after the queue
+        // ends, just as it can after a library read. Stop still releases it.
+        if (f->state.ended && !f->windowed && f->verified) return standby(f);
+        retire(f);
+        return true;
+    }
+    if (f->sent_serial != f->serial) return media(f);
+    // The immediately preceding isolated media read already set volume and
+    // speed for this serial. Start the queue without repeating that read.
+    if (!was) return kit(f);
+    if (f->video) {
+        json_t *video = json_object_get(status, "video");
+        f->audio = yes(video, "playing");
+        f->end = yes(video, "ended");
+        f->preview = yes(video, "preview");
+        f->keyed = yes(video, "protectedAudio");
+        f->position = json_number_value(json_object_get(video, "position"));
+        f->duration = json_number_value(json_object_get(video, "duration"));
+        if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
+        if (yes(video, "speedUnsupported")) message(f, "Video speed unavailable");
+    }
+    if (f->station) {
+        json_t *song = json_object_get(status, "radioSong");
+        COPY(f->state.radio_title, text(song, "title"));
+        COPY(f->state.radio_artist, text(song, "artist"));
+        COPY(f->state.radio_art, text(song, "artwork"));
+        const char *id = text(song, "id");
+        COPY(f->state.radio_id, numeric(id) ? id : "");
+    }
+    if (f->blocked) {
+        fail(f, "Apple Music blocked playback. Choose the song again.");
+        return true;
+    }
+    if (f->state.pending) {
+        const char *phase = json_integer_value(json_object_get(status, "serial")) == f->serial
+                                ? text(status, "phase")
+                                : "";
+        if (!strcmp(phase, "storefront")) {
+            const char *where = text(status, "storefront");
+            if (!country(where) || f->changed_store) {
+                fail(f, "Unable to match your subscription region");
+                return true;
+            }
+            f->changed_store = true;
+            strcpy(f->market, where);
+            return home(f);
+        }
+        if (!strcmp(phase, "failed") || !strcmp(phase, "storeError") ||
+            (f->play_by && now >= f->play_by)) {
+            fail(f, "Apple Music could not play this selection. Check your subscription and region.");
+            return true;
+        }
+        if (strcmp(phase, "started") || !f->audio) {
+            if (f->wake) return tick(f);
+            return timeout_ms(f, f->play_by && f->play_by - now > 28500 ? 60 : 150);
+        }
+        if (!f->station && strcmp(f->song, text(status, "catalogId"))) {
+            fail(f, "Apple Music selected another song");
+            return true;
+        }
+        f->end = false;
+        f->state.pending = false;
+        message(f, f->station ? "Apple Music Radio" : "Apple Music");
+    }
+    if (f->audio && !f->station && (f->preview || !f->keyed)) {
+        fail(f, "Only a preview is available. Check your Apple Music subscription.");
+        return true;
+    }
+    f->state.playing = f->audio;
+    f->state.position = f->position;
+    double len = f->duration;
+    if (!len && f->keyed) len = json_number_value(json_object_get(status, "songDuration"));
+    f->state.duration = len > 0 && len < 1000000 ? len : 0;
+    if (f->end && !f->audio && !f->station) {
+        f->state.ended = true;
+        f->song[0] = 0;
+        message(f, "Track ended");
+    }
+    if (heart_waiting(f) || (f->request != NONE && !f->read_seq) || f->action[0]) return tick(f);
+    // Keep the same MusicKit session for the desktop queue's next item.
+    // With no successor the next read sees no selection and releases Gecko.
+    if (f->state.ended) return timeout_ms(f, 1500);
+    if (f->wake) return tick(f);
+    // Match the desktop fallback when an ended event is missed.
+    double remaining = f->state.duration - f->state.position;
+    if (f->audio && !f->station && f->state.duration > 0 && remaining >= 0 && remaining < 1.2)
+        return timeout_ms(f, 80);
+    return timeout_ms(f, f->audio ? 500 : 5000);
+}
+
+static bool evaluated(struct firefox *f, json_t *value) {
+    if (f->cancelling) return tick(f);
+    if (f->step == CANCEL) {
+        if (!json_is_true(value)) return false;
+        if (heart_waiting(f) || f->song[0] || (f->request != NONE && !f->read_seq)) return tick(f);
+        return standby(f);
+    }
+    if (!value || json_is_null(value)) {
+        // Login may reload the home page. Reattach only after the trusted
+        // origin check above. Never reissue a write across a document change.
+        if (f->step == REQUEST) {
+            message(f, "The Apple Music request could not be confirmed");
+            complete(f, NULL);
+        }
+        if (millis() >= f->deadline && !f->login) return false;
+        f->step = KIT;
+        return timeout_ms(f, 300);
+    }
+    switch (f->step) {
+    case KIT:
+        return json_is_true(value) && eval(f, TRANSPORT, js_Transport, true);
+    case TRANSPORT:
+        return json_is_true(value) && observe(f);
+    case MEDIA:
+        if (!json_is_object(value)) return false;
+        if (f->sent_serial != f->serial) return media(f);
+        f->guest = !strcmp(text(value, "status"), "guest");
+        if (f->guest && !f->guest_since) f->guest_since = millis();
+        if (f->login && !strcmp(text(value, "status"), "dialog"))
+            message(f, "Apple sign-in is open in Firefox");
+        f->audio = yes(value, "playing");
+        f->end = yes(value, "ended");
+        f->preview = yes(value, "preview");
+        f->keyed = yes(value, "protectedAudio");
+        f->blocked = yes(value, "blocked");
+        f->duration = json_number_value(json_object_get(value, "duration"));
+        f->position = json_number_value(json_object_get(value, "position"));
+        if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
+        return kit(f);
+    case STATUS:
+        if (json_is_false(value)) {
+            // Widevine initialization may outlive the signed-out page. A
+            // stable visible Sign In button can refuse a request, never
+            // authorize one. Let restored sessions settle before failing.
+            // A profile created for this exact child cannot be restoring an
+            // existing account. Never shorten the grace on a reused profile.
+            int64_t now = millis();
+            if (f->guest && !f->login && !f->state.authorized &&
+                (f->fresh || now - f->guest_since > 6000)) {
+                fail(f, "Sign in to Apple Music first");
+                return true;
+            }
+            return (f->login || now < f->deadline) &&
+                   timeout_ms(f, !f->guest && f->deadline - now > 28000 ? 100 : 300);
+        }
+        return json_is_object(value) && check_session(f, value);
+    case ACTION:
+        if (!json_is_true(value)) message(f, "Apple Music is not ready");
+        return media(f);
+    case REQUEST: {
+        bool ok = yes(value, "ok");
+        if (!ok)
+            message(f, "Apple Music could not complete this request");
+        else if (f->request == SONGS)
+            message(f, "Apple Music library");
+        else if (f->request == SAVE)
+            message(f, "Saved to Apple Music library");
+        else if (f->request == PLAYLIST)
+            message(f, "Private Apple playlist created");
+        else if (f->request == APPEND)
+            message(f, "Songs added to Apple playlist");
+        else if (f->request == FORMATS)
+            message(f, "Apple Music catalog formats");
+        json_t *page = ok ? json_object_get(value, "data") : NULL;
+        f->state.pending = f->state.pending && f->song[0];
+        complete(f, page);
+        if (f->busy || f->step == CLOSING) return true;
+        if (heart_waiting(f) || f->heart_seq || f->request != NONE || f->song[0]) return tick(f);
+        // Browsing library -> album -> track should reuse one already
+        // authenticated, hidden process. Sleep on a single one-shot timer.
+        if (ok && f->verified && f->state.authorized && !f->windowed && !f->login) return standby(f);
+        retire(f);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+static json_t *script_value(json_t *r) {
+    json_t *result = json_object_get(r, "result");
+    if (strcmp(text(r, "type"), "success") || strcmp(text(result, "type"), "string")) return NULL;
+    return json_loads(text(result, "value"), JSON_DECODE_ANY | JSON_REJECT_DUPLICATES, NULL);
+}
+static bool media_event(struct firefox *f, json_t *params) {
+    json_t *source = json_object_get(params, "source");
+    json_t *data = json_object_get(params, "data");
+    json_t *value = json_object_get(data, "value");
+    if (!f->verified || !f->signals || !f->observer[0] ||
+        strcmp(text(params, "channel"), MEDIA_CHANNEL) || strcmp(text(source, "context"), f->context) ||
+        strcmp(text(source, "realm"), f->observer) || strcmp(text(data, "type"), "string") ||
+        !json_is_string(value) || json_string_length(value))
+        return true;
+    return wake_media(f);
+}
+
+// A lost mutation reply can still mean Apple accepted the change. Send a
+// single independent catalog read, without reissuing the original action.
+static bool heart_timeout(struct firefox *f) {
+    f->heart_seq = 0;
+    if (!f->heart_recheck && f->heart_wanted >= 0 && f->verified && f->state.authorized && !f->login) {
+        f->heart_recheck = true;
+        message(f, "Checking Apple favorites…");
+        return f->busy ? yield_read(f) : tick(f);
+    }
+    heart_done(f, NULL);
+    return true;
+}
+static bool reply(struct firefox *f, json_t *message_in) {
+    if (!strcmp(text(message_in, "type"), "event") &&
+        !strcmp(text(message_in, "method"), "script.message"))
+        return media_event(f, json_object_get(message_in, "params"));
+    json_t *r = json_object_get(message_in, "result");
+    json_int_t id = json_integer_value(json_object_get(message_in, "id"));
+    bool success = !strcmp(text(message_in, "type"), "success") && json_is_object(r);
+    if (f->heart_seq && id == f->heart_seq) {
+        json_t *value = success && f->state.authorized ? script_value(r) : NULL;
+        if (!value || json_integer_value(json_object_get(value, "status")) == 409 ||
+            !strcmp(text(value, "reason"), "uncertain")) {
+            ring_unwatch(f->ring, HEART_CLOCK);
+            json_decref(value);
+            return heart_timeout(f);
+        }
+        heart_done(f, value);
+        json_decref(value);
+        return true;
+    }
+    if (f->read_seq && id == f->read_seq) {
+        // A late, invalid or failed library response must never overwrite
+        // the foreground command, song selection, playback timer or state.
+        json_t *value = success && f->state.authorized ? script_value(r) : NULL;
+        complete(f, yes(value, "ok") ? json_object_get(value, "data") : NULL);
+        json_decref(value);
+        return true;
+    }
+    if (!f->busy || id != f->seq) return true;
+    f->busy = false;
+    if (!success && f->step != VIEWPORT && f->step != SUBSCRIBE && f->step != OBSERVE) return false;
+    switch (f->step) {
+    case SESSION: {
+        json_t *caps = json_object_get(r, "capabilities");
+        json_t *headless = json_object_get(caps, "moz:headless");
+        if (strcmp(text(caps, "browserName"), "firefox") ||
+            json_integer_value(json_object_get(caps, "moz:processID")) != f->child ||
+            !json_is_boolean(headless) || json_is_true(headless) == f->windowed)
+            return false;
+        f->verified = true;
+        return call(f, TREE, "browsingContext.getTree", json_pack("{s:i}", "maxDepth", 0));
+    }
+    case TREE: {
+        json_t *tabs = json_object_get(r, "contexts");
+        json_t *tab;
+        size_t i;
+        json_array_foreach(tabs, i, tab) {
+            const char *ctx = text(tab, "context");
+            if (strcmp(text(tab, "url"), "about:blank") || !ctx[0] || strlen(ctx) >= sizeof f->context ||
+                !json_is_null(json_object_get(tab, "parent")) ||
+                !json_is_null(json_object_get(tab, "originalOpener")))
+                continue;
+            strcpy(f->context, ctx);
+            if (f->windowed) return subscribe(f);
+            return call(
+                f, VIEWPORT, "browsingContext.setViewport",
+                json_pack("{s:s,s:{s:i,s:i}}", "context", ctx, "viewport", "width", 160, "height", 120));
+        }
+        return false;
+    }
+    case VIEWPORT:
+        return call(
+            f, GUARD, "script.addPreloadScript",
+            json_pack("{s:[s],s:s}", "contexts", f->context, "functionDeclaration", js_HiddenMedia));
+    case GUARD:
+        return subscribe(f);
+    case SUBSCRIBE:
+        f->signals = success;
+        return home(f);
+    case HOME:
+        if (!f->login) message(f, "Checking your Apple Music session…");
+        return !strncmp(text(r, "url"), "https://music.apple.com/", 24) &&
+               eval(f, KIT, js_MusicKit, false);
+    case OBSERVE: {
+        const char *realm = text(r, "realm");
+        f->observer[0] = 0;
+        if (success && !strcmp(text(r, "type"), "success") && *realm &&
+            strlen(realm) < sizeof f->observer)
+            strcpy(f->observer, realm);
+        return media(f);
+    }
+    default: {
+        json_t *value = script_value(r);
+        bool ok = evaluated(f, value);
+        json_decref(value);
+        return ok;
+    }
+    }
+}
+
+static bool socket_event(struct firefox *f, int mask) {
+    if (mask & (POLLNVAL | POLLERR)) return false;
+    if (f->step == CONNECTING) {
+        int flags = ((mask & POLLIN) ? CURL_CSELECT_IN : 0) | ((mask & POLLOUT) ? CURL_CSELECT_OUT : 0);
+        return connect_step(f, f->fd, flags);
+    }
+    if (f->sent < f->len && (!flush(f) || !yield_read(f))) return false;
+    if (!(mask & POLLIN)) return !(mask & POLLHUP);
+    while (f->ws) {
+        size_t n = 0;
+        const struct curl_ws_frame *frame;
+        if (f->received >= sizeof f->rx) return false;
+        CURLcode rc = curl_ws_recv(f->ws, f->rx + f->received, sizeof f->rx - f->received, &n, &frame);
+        if (rc == CURLE_AGAIN) break;
+        if (rc != CURLE_OK || !frame || (frame->flags & (CURLWS_CLOSE | CURLWS_BINARY))) return false;
+        if (!(frame->flags & CURLWS_TEXT)) continue;
+        f->received += n;
+        if (frame->bytesleft || (frame->flags & CURLWS_CONT)) continue;
+        json_t *json = json_loadb(f->rx, f->received, JSON_REJECT_DUPLICATES, NULL);
+        f->received = 0;
+        bool ok = json_is_object(json) && reply(f, json);
+        json_decref(json);
+        if (!ok) return false;
+    }
+    return !f->ws || f->watching || watch_io(f, POLLIN);
+}
+
+static void child_exit(struct firefox *f) {
+    bool expected = f->step == CLOSING;
+    reap(f);
+    finish_child(f);
+    if (!expected)
+        fail(f, "Firefox closed. Check that no other Pear session is using this profile.");
+    else if (f->restarting) {
+        f->restarting = false;
+        if (!spawn(f)) fail(f, "Could not restart the Apple Music player");
+    }
+}
+
+void firefox_event(struct firefox *f, uint64_t tag, int res, bool more) {
+    if (!f || tag < CHILD || tag >= LAST_TAG) return;
+    if (tag == HEART_CLOCK) {
+        if (f->heart_seq && !heart_timeout(f)) fail(f, "Could not verify Apple favorites.");
+        return;
+    }
+    if (tag == READ_CLOCK) {
+        if (f->read_seq) {
+            f->read_seq = 0;
+            complete(f, NULL);
+        }
+        return;
+    }
+    if (tag == PREFS) {
+        size_t expected = f->preparing;
+        f->preparing = 0;
+        if (expected && f->state.pending) {
+            f->fresh = res == (int)expected;
+            if (!f->fresh || !spawn(f)) {
+                f->fresh = false;
+                fail(f, "Could not initialize the private Firefox profile");
+            }
+        }
+        return;
+    }
+    if (!f->child) return;
+    if (tag == CHILD) {
+        child_exit(f);
+        return;
+    }
+    if (f->step == CLOSING) {
+        if (tag == CLOCK) {
+            f->timer = false;
+            child_signal(f, SIGKILL);
+        }
+        return;
+    }
+    bool ok = false;
+    if (tag == CLOCK) {
+        f->timer = false;
+        if (res == -ETIME && f->step == STANDBY) {
+            retire(f);
+            return;
+        }
+        ok = res == -ETIME && f->step >= KIT && !f->busy && tick(f);
+    } else if (tag == LOG) {
+        ok = parse_log(f, res);
+        if (ok && !more) ok = ring_recv(f->ring, f->log, LOG);
+    } else if (tag == IO) {
+        f->watching = false;
+        ok = res >= 0 && socket_event(f, res);
+    }
+    if (!ok)
+        fail(f, f->verified
+                    ? "Apple Music did not respond. Please retry."
+                    : "Could not start Firefox. Check the runtime and close any other Pear session.");
+}
+
+struct firefox *firefox_new(struct ring *ring, const char *data_root, const char *market) {
+    if (!ring || !data_root || *data_root != '/' || strlen(data_root) >= PATH_MAX - 64) return NULL;
+    struct area storage = area_new(sizeof(struct firefox), true);
+    struct firefox *f = take(&storage, sizeof *f);
+    if (!f) {
+        area_free(&storage);
+        return NULL;
+    }
+    f->storage = storage;
+    f->ring = ring;
+    f->pidfd = f->log = f->fd = -1;
+    strcpy(f->data, data_root);
+    strcpy(f->market, country(market) ? market : "us");
+    f->volume = .7;
+    return f;
+}
+
+static bool ensure(struct firefox *f, bool login) {
+    if (f->warming) {
+        f->warming = false;
+        if (f->request != NONE && !f->song[0]) f->state.pending = true;
+    }
+    // Do not let a library refresh replace the visible sign-in process.
+    // Authentication stays in Firefox until the user finishes or cancels.
+    if (!login && f->request != NONE && f->login && f->state.pending) {
+        message(f, "Finish signing in to Apple Music first");
+        complete(f, NULL);
+        return false;
+    }
+    bool windowed = login || (f->video && f->song[0]);
+    bool replace = f->login != login || f->windowed != windowed;
+    f->windowed = windowed;
+    f->login = login;
+    if (f->step == IDLE) {
+        if (spawn(f)) return true;
+        fail(f, "Firefox is unavailable or the profile directory is not private");
+        return false;
+    }
+    if (replace || f->step == CLOSING) {
+        f->state.pending = true;
+        f->restarting = true;
+        if (f->step != CLOSING) retire(f);
+    } else if (f->step >= KIT) {
+        if (f->step == STANDBY) f->deadline = millis() + 30000;
+        if (!(f->busy ? yield_read(f) : tick(f))) {
+            fail(f, "Could not contact Apple Music");
+            return false;
+        }
+    }
+    return true;
+}
+
+const char *firefox_region(const struct firefox *f) { return f ? f->region : ""; }
+
+bool firefox_prepare(struct firefox *f) {
+    if (!f || !f->quick || f->step != IDLE || f->preparing || f->song[0] || f->request != NONE ||
+        f->state.pending)
+        return false;
+    f->warming = true;
+    f->changed_store = f->windowed = f->login = f->video = f->station = false;
+    f->state = (struct ff_state){.favorite_seq = f->state.favorite_seq,
+                                 .favorite_result = f->state.favorite_result};
+    if (spawn(f)) return true;
+    fail(f, "");
+    return false;
+}
+
+void firefox_idle_policy(struct firefox *f, bool quick) {
+    if (!f) return;
+    f->quick = quick;
+    if (!quick && !f->heart_id[0] && (f->warming || f->step == STANDBY)) fail(f, "");
+}
+
+static bool play_kind(struct firefox *f, const char *id, double volume, bool video) {
+    if (!f || !id || !isfinite(volume)) return false;
+    bool station = !strncmp(id, "ra.", 3);
+    if (!numeric(station ? id + 3 : id)) return false;
+    if (f->login && f->state.pending) {
+        message(f, "Finish signing in to Apple Music first");
+        return false;
+    }
+    f->warming = false;
+    f->state = (struct ff_state){.pending = true,
+                                 .favorite_seq = f->state.favorite_seq,
+                                 .favorite_result = f->state.favorite_result,
+                                 .authorized = f->state.authorized};
+    message(f, station ? "Tuning in" : "Loading song");
+    f->station = station;
+    f->video = video;
+    if (f->speed == 0) f->speed = 1;
+    f->serial++;
+    f->play_by = 0;
+    f->changed_store = false;
+    f->guest_since = 0;
+    f->volume = fmin(1, fmax(0, volume));
+    f->action[0] = 0;
+    strcpy(f->song, id);
+    return ensure(f, false);
+}
+
+bool firefox_video(struct firefox *f, const char *id, double volume) {
+    return numeric(id) && play_kind(f, id, volume, true);
+}
+bool firefox_play(struct firefox *f, const char *id, double volume) {
+    return play_kind(f, id, volume, false);
+}
+bool firefox_login(struct firefox *f) {
+    if (!f || f->request != NONE || f->heart_id[0]) return false;
+    f->song[0] = f->action[0] = 0;
+    f->state = (struct ff_state){.pending = true,
+                                 .favorite_seq = f->state.favorite_seq,
+                                 .favorite_result = f->state.favorite_result};
+    f->serial++;
+    return ensure(f, true);
+}
+
+void firefox_control(struct firefox *f, const char *command, double value) {
+    if (!f || !command || !isfinite(value)) return;
+    bool cancel =
+        f->state.pending && f->song[0] && (!strcmp(command, "pause") || !strcmp(command, "toggle"));
+    // Pause during buffering used to destroy the authenticated player,
+    // forcing a full Firefox relaunch on the next click. Keep the verified
+    // audio session only if we can positively confirm cancellation.
+    if (cancel && f->verified && f->state.authorized && !f->windowed && !f->station &&
+        (f->step == MEDIA || f->step == STATUS || f->step == ACTION)) {
+        f->cancelling = true;
+        f->song[0] = f->action[0] = 0;
+        f->state.pending = false;
+        f->serial++;
+        message(f, "Paused");
+        if (!f->busy && !tick(f)) fail(f, "");
+        return;
+    }
+    if (!strcmp(command, "stop") || cancel) {
+        fail(f, "");
+        return;
+    }
+    if (!strcmp(command, "speed") && value >= .5 && value <= 2)
+        f->speed = value;
+    else if (!strcmp(command, "volume"))
+        f->volume = fmax(0, fmin(value, 1));
+    else if (!strcmp(command, "seek")) {
+        if (!f->song[0] || f->station || value < 0 || value >= 1000000) return;
+        f->seek = value;
+        strcpy(f->action, "seek");
+    } else if (!strcmp(command, "toggle") || !strcmp(command, "pause")) {
+        if (!f->song[0] || (f->state.playing == false && !strcmp(command, "pause"))) return;
+        f->seek = 0;
+        strcpy(f->action, command);
+    } else
+        return;
+    if (!wake_media(f)) fail(f, "Apple Music disconnected");
+}
+
+bool firefox_library(struct firefox *f, unsigned offset, void (*done)(void *, json_t *), void *opaque) {
+    return firefox_collection(f, "songs", offset, done, opaque);
+}
+
+static bool collection_route(const char *route) {
+    if (!route) return false;
+    static const char *const roots[] = {"songs",     "albums",   "artists",
+                                        "playlists", "editable", "favorite-playlists"};
+    for (size_t i = 0; i < LEN(roots); i++)
+        if (!strcmp(route, roots[i])) return true;
+    const char *s;
+    const char *suffix = "/tracks";
+    if (!strncmp(route, "albums/l.", 9))
+        s = route + 9;
+    else if (!strncmp(route, "artists/r.", 10)) {
+        s = route + 10;
+        suffix = "/albums";
+    } else if (!strncmp(route, "playlists/p.", 12))
+        s = route + 12;
+    else
+        return false;
+    size_t n = strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+    return n && n <= 126 && !strcmp(s + n, suffix);
+}
+
+bool firefox_collection(struct firefox *f, const char *route, unsigned offset,
+                        void (*done)(void *, json_t *), void *opaque) {
+    if (!f || !done || offset > INT_MAX || f->request != NONE || !collection_route(route)) return false;
+    strcpy(f->route, route);
+    f->request = SONGS;
+    f->done = done;
+    f->opaque = opaque;
+    f->offset = offset;
+    return ensure(f, false);
+}
+bool firefox_variants(struct firefox *f, const char *id, void (*done)(void *, json_t *), void *opaque) {
+    if (!f || !done || f->request != NONE || !numeric(id)) return false;
+    strcpy(f->favorite, id);
+    f->request = FORMATS;
+    f->done = done;
+    f->opaque = opaque;
+    return ensure(f, false);
+}
+bool firefox_save(struct firefox *f, const char *id, bool video) {
+    if (!f || f->request != NONE || !numeric(id)) return false;
+    strcpy(f->route, video ? "music-videos" : "songs");
+    strcpy(f->favorite, id);
+    f->request = SAVE;
+    return ensure(f, false);
+}
+// Construct a private playlist from validated catalog IDs. Quote the complete
+// request as a JSON string literal before embedding it in the trusted script.
+static bool playlist_write(struct firefox *f, const char *name, const char *playlist_id, json_t *songs) {
+    if (!f || f->request != NONE || !json_array_size(songs) || json_array_size(songs) > 100) return false;
+    json_t *rows = json_array(), *id;
+    if (!rows) return false;
+    size_t i;
+    json_array_foreach(songs, i, id) {
+        const char *s = json_string_value(id);
+        if (!s || !numeric(s) || strlen(s) != json_string_length(id) ||
+            json_array_append_new(rows, json_pack("{s:s,s:s}", "type", "songs", "id", s))) {
+            json_decref(rows);
+            return false;
+        }
+    }
+    json_t *body = playlist_id ? json_pack("{s:o}", "data", rows)
+                               : json_pack("{s:{s:s,s:b},s:{s:{s:o}}}", "attributes", "name", name,
+                                           "isPublic", 0, "relationships", "tracks", "data", rows);
+    if (!body) return false;
+    char *raw = json_dumps(body, JSON_COMPACT);
+    json_decref(body);
+    if (!raw) return false;
+    json_t *str = json_string(raw);
+    free(raw);
+    if (!str) return false;
+    size_t n = json_dumpb(str, f->body, sizeof f->body, JSON_ENCODE_ANY | JSON_ENSURE_ASCII);
+    json_decref(str);
+    if (!n || n >= sizeof f->body) return false;
+    f->body[n] = 0;
+    if (playlist_id) strcpy(f->route, playlist_id);
+    f->request = playlist_id ? APPEND : PLAYLIST;
+    f->submitted = false;
+    return ensure(f, false);
+}
+bool firefox_playlist(struct firefox *f, const char *name, json_t *songs) {
+    return name && *name && strlen(name) <= 120 && playlist_write(f, name, NULL, songs);
+}
+bool firefox_playlist_add(struct firefox *f, const char *id, json_t *songs) {
+    // Never accept catalog playlist IDs, URLs or query strings.
+    if (!id || strncmp(id, "p.", 2) || !id[2] || strlen(id) > 128 ||
+        id[2 + strspn(id + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")])
+        return false;
+    return playlist_write(f, NULL, id, songs);
+}
+
+static bool heart_start(struct firefox *f, const char *id, int desired) {
+    if (!f || !numeric(id) || f->heart_id[0] || (f->login && f->state.pending)) return false;
+    strcpy(f->heart_id, id);
+    f->heart_wanted = desired;
+    f->heart_recheck = false;
+    if (ensure(f, false)) return true;
+    heart_done(f, NULL);
+    return false;
+}
+bool firefox_favorite(struct firefox *f, const char *id, bool on) { return heart_start(f, id, on); }
+bool firefox_check_favorite(struct firefox *f, const char *id) { return heart_start(f, id, -1); }
+const struct ff_state *firefox_state(struct firefox *f) { return f ? &f->state : NULL; }
+
+void firefox_free(struct firefox *f) {
+    if (!f) return;
+    if (f->child) {
+        if (f->step != CLOSING) retire(f);
+        // A separate shutdown ring never consumes unrelated UI completions.
+        struct ring *r = ring_open(false);
+        uint64_t tag = 0;
+        int result;
+        bool more;
+        if (!r || !ring_watch(r, f->pidfd, POLLIN, CHILD, false) ||
+            !ring_timeout(r, 3000, CLOCK, false) || ring_next(r, &tag, &result, &more, true) != 1 ||
+            tag != CHILD || result < 0)
+            child_signal(f, SIGKILL);
+        ring_close(r);
+        reap(f);
+        finish_child(f);
+    }
+    struct area storage = f->storage;
+    area_free(&storage);
+}
+
+pid_t firefox_pid(struct firefox *f) { return f ? f->child : 0; }
