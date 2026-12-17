@@ -3,6 +3,7 @@
 // A timeline protects staging reuse even if the application drops a sync_file.
 #define _DEFAULT_SOURCE 1
 #define VK_USE_PLATFORM_WAYLAND_KHR 1
+#include "raster.h"
 #include <vulkan/vulkan.h>
 #include <stdio.h>
 #include <string.h>
@@ -775,14 +776,27 @@ static bool make_chain(struct pear_gpu *g,unsigned w,unsigned h)
     // Always request premultiplied presentation if offered so the window
     // opacity slider never forces swapchain rebuilds while dragging.
     g->premultiplied=(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)!=0;
+    // Frame callbacks already pace every draw. FIFO makes the driver throttle
+    // again on top of them, which on Mesa's Wayland WSI held each frame back
+    // by several refreshes. MAILBOX presents on the next compositor repaint
+    // and never tears; a third image lets it accept a frame at any time.
+    VkPresentModeKHR modes[16], mode=VK_PRESENT_MODE_FIFO_KHR;
+    uint32_t mode_count=LEN(modes);
+    VkResult listed=vkGetPhysicalDeviceSurfacePresentModesKHR(g->physical,g->surface,&mode_count,modes);
+    if (listed==VK_SUCCESS || listed==VK_INCOMPLETE)
+        for (uint32_t m=0;m<mode_count;m++) if (modes[m]==VK_PRESENT_MODE_MAILBOX_KHR) mode=modes[m];
+    uint32_t images=caps.minImageCount;
+    if (mode==VK_PRESENT_MODE_MAILBOX_KHR && images<3) images=3;
+    if (caps.maxImageCount && images>caps.maxImageCount) images=caps.maxImageCount;
+    if (images>MAX_SWAP) images=MAX_SWAP;
     VkSwapchainCreateInfoKHR sc = { INIT(SWAPCHAIN_CREATE_INFO_KHR),
-        .surface=g->surface,.minImageCount=caps.minImageCount,
+        .surface=g->surface,.minImageCount=images,
         .imageFormat=formats[i].format, .imageColorSpace=formats[i].colorSpace,
         .imageExtent=g->viewport, .imageArrayLayers=1,
         .imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT, .preTransform=caps.currentTransform,
         .compositeAlpha=g->premultiplied ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR :
             caps.supportedCompositeAlpha & (0u-caps.supportedCompositeAlpha),
-        .presentMode=VK_PRESENT_MODE_FIFO_KHR,.clipped=VK_TRUE };
+        .presentMode=mode,.clipped=VK_TRUE };
     CHECK(vkCreateSwapchainKHR(g->dev,&sc,NULL,&g->chain));
     g->views=MAX_SWAP;
     CHECK(vkGetSwapchainImagesKHR(g->dev,g->chain,&g->views,g->swap));
@@ -853,7 +867,8 @@ static VkBufferImageCopy stage_ui(struct pear_gpu *g, const uint32_t *overlay,
     }
     unsigned char *dst=(unsigned char *)g->staging.mapped + g->plane;
     size_t row=(size_t)copy.imageExtent.width*sizeof *overlay;
-    if (size.width==copy.imageExtent.width) memcpy(dst,overlay,row*copy.imageExtent.height);
+    // Staging memory is write-combined: several cores fill it faster.
+    if (size.width==copy.imageExtent.width) raster_copy(dst,overlay,row*copy.imageExtent.height);
     else for (size_t y=0;y<copy.imageExtent.height;y++)
         memcpy(dst+y*row,overlay+y*size.width,row);
     return copy;
@@ -1067,7 +1082,7 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     unsigned char *dst = g->staging.mapped;
     VkExtent3D size=g->textures[OUT].extent;
     size_t bytes=(size_t)size.width*size.height*4;
-    if (background) memcpy(dst,background,bytes);
+    if (background) raster_copy(dst,background,bytes);
     VkBufferImageCopy ui=stage_ui(g,overlay,background ? NULL : region);
     if (count) stage_lenses(dst+g->lens_offset,size,lenses,count);
 

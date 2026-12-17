@@ -138,7 +138,7 @@ struct app {
     struct network *net;
     struct graphics *ui;
     struct motion *motion;
-    struct scroll_motion *scroller;
+    struct scroll_motion *scroller, *sheet_scroller;
     struct native_library *library_state;
     struct controls *controls;
     struct download *download;

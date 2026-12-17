@@ -4,6 +4,7 @@
 #include "discord.h"
 #include "studio.h"
 #include "firefox.h"
+#include "scroll.h"
 #include <strings.h>
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
@@ -222,7 +223,8 @@ void preferences_scroll(struct app *a, int delta) {
     struct preferences *p = &a->controls->view;
     int next = clamp(p->scroll + delta, 0, p->maximum);
     if (p->scroll == next) return;
-    p->scroll = next;
+    // Keys glide like the wheel. Preferences scroll in single pixels.
+    if (a->page != PREFS_PAGE || !scroll_glide_to(a, next, scroll_clock())) p->scroll = next;
     a->dirty = true;
 }
 void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {

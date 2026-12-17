@@ -5,8 +5,9 @@
 
 static struct controls controls;
 static struct motion motion;
-static struct scroll_motion pan;
-static struct app app = {.controls = &controls, .motion = &motion, .scroller = &pan};
+static struct scroll_motion pan, menu;
+static struct app app = {.controls = &controls, .motion = &motion, .scroller = &pan,
+                         .sheet_scroller = &menu};
 
 static int paint(uint64_t t) {
     motion_begin(&motion, t, app.page, controls.sheet, controls.view.reduce_motion, false);
@@ -36,6 +37,84 @@ static void wheel(unsigned hz) {
     assert(one > 60 && one < two && two < 180);
     scroll_pixels(&app, -180, true, 1340);
     assert(paint(1350) < two && paint(1940) == 0 && !motion.next);
+}
+
+// Menus such as Commands and Music tools scroll their rows like pages. The
+// wheel and touchpad move the view; the keyboard highlight stays where it is.
+static int menu_paint(uint64_t t, int count) {
+    motion_begin(&motion, t, app.page, controls.sheet, false, false);
+    return sheet_offset(&app, count, 8, 48);
+}
+
+static void menus(void) {
+    motion = (struct motion){0};
+    controls = (struct controls){.sheet = ACTIONS, .count = 30};
+    assert(menu_paint(3000, 30) == 0);
+    sheet_scroll(&app, 30, false, 3001);
+    assert(menu_paint(3002, 30) == 30 && controls.cursor == 0 && controls.top == 0);
+    sheet_scroll(&app, 48, true, 3010);
+    int mid = menu_paint(3020, 30);
+    assert(mid > 30 && mid < 78 && motion.next && controls.cursor == 0);
+    assert(menu_paint(3400, 30) == 78 && controls.top == 1 && !motion.next);
+    sheet_scroll(&app, 8192, false, 3410);
+    assert(menu_paint(3420, 30) == 22 * 48 && controls.top == 22 && controls.cursor == 0);
+    // Arrow keys after a pause glide back to the highlight instead of jumping.
+    controls.cursor = controls.top = 1;
+    assert(menu_paint(5000, 30) == 22 * 48 && motion.next);
+    int back = menu_paint(5016, 30);
+    assert(back < 22 * 48 && back > 48);
+    assert(menu_paint(5600, 30) == 48 && !motion.next);
+    // A highlight a pixel scroll left half hidden comes fully into view.
+    sheet_scroll(&app, 20, false, 5610);
+    assert(menu_paint(5611, 30) == 68);
+    controls.cursor = 2;
+    assert(menu_paint(5620, 30) == 68);
+    controls.cursor = 1;
+    menu_paint(5630, 30);
+    assert(menu_paint(6200, 30) == 48 && controls.top == 1);
+    // New results and reopened menus start at the top.
+    controls.count = controls.top = controls.cursor = 0;
+    assert(menu_paint(6210, 12) == 0);
+    sheet_scroll(&app, 96, false, 6220);
+    assert(menu_paint(6221, 12) == 96);
+    controls.sheet = HIDDEN;
+    sheet_closed(&app);
+    controls.sheet = ACTIONS;
+    controls.top = controls.cursor = 0;
+    assert(menu_paint(6300, 12) == 0 && !motion.next);
+    // Short menus do not scroll at all.
+    sheet_scroll(&app, 200, true, 6310);
+    assert(menu_paint(6311, 5) == 0 && !motion.next);
+    controls = (struct controls){0};
+}
+
+// A list growing while it scrolls keeps its pixel position and glide.
+static int grown(uint64_t t, int limit) {
+    motion_begin(&motion, t, app.page, controls.sheet, false, false);
+    return scroll_offset(&app, limit, 60, 60);
+}
+
+static void growth(void) {
+    motion = (struct motion){0};
+    pan = (struct scroll_motion){0};
+    app.page = TOP;
+    app.tabs[TOP].first = 0;
+    assert(grown(7000, 600) == 0);
+    scroll_pixels(&app, 95, false, 7001);
+    assert(grown(7002, 900) == 95 && app.tabs[TOP].first == 1);
+    scroll_pixels(&app, 60, true, 7010);
+    int mid = grown(7020, 1200);
+    assert(mid > 95 && mid < 155 && motion.next);
+    assert(grown(7500, 1500) == 155 && app.tabs[TOP].first == 2 && !motion.next);
+    // Arrow keys glide to a row instead of teleporting, even after a pause.
+    assert(scroll_glide_to(&app, 4, 9000) && app.tabs[TOP].first == 4);
+    assert(grown(9000, 1500) == 155 && motion.next);
+    int glide = grown(9016, 1500);
+    assert(glide > 155 && glide < 240 && grown(9600, 1500) == 240 && !motion.next);
+    assert(!scroll_glide_to(&app, 4, 9610)); // already there
+    controls.view.reduce_motion = true;
+    assert(!scroll_glide_to(&app, 1, 9620) && app.tabs[TOP].first == 4);
+    controls.view.reduce_motion = false;
 }
 
 static float sample(struct motion *m, struct glide *g, uint64_t t, float target) {
@@ -126,6 +205,8 @@ int main(void) {
     motion_begin(&motion, 2640, TOP, WORDS, false, false);
     int between = motion_list(&motion, 96, 48);
     assert(between > 48 && between < 96 && motion_list(&motion, 960, 48) == 960);
-    puts("Springs, time bar scrubbing, pixel scrolling, reversal, limits, lyrics, variable refresh "
-         "and reduced motion passed.");
+    menus();
+    growth();
+    puts("Springs, time bar scrubbing, pixel scrolling, reversal, limits, lyrics, variable refresh, "
+         "menu scrolling, growing lists and reduced motion passed.");
 }

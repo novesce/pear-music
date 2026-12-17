@@ -3,6 +3,9 @@
 #include "controls.h"
 #include "motion.h"
 #include "frame_clock.h"
+#include "raster.h"
+#include <sched.h>
+#include "frame_stats.h"
 #include "scroll.h"
 #include <time.h>
 #include "library.h"
@@ -67,7 +70,7 @@ struct view {
     uint32_t enter_serial, cursor_shape, manager_name;
     bool inside, legacy_axis;
     struct scroll_input scroll;
-    struct scroll_motion scroller;
+    struct scroll_motion scroller, sheet_scroller;
     struct frame_clock frame_time;
     struct motion motion;
     struct hit fader;
@@ -87,7 +90,8 @@ struct view {
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
     unsigned probe_frames;
-    bool scroll_probe;
+    bool scroll_probe, bench;
+    struct frame_stats *stats;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
 };
@@ -411,12 +415,13 @@ static void axis_frame(void *d, struct wl_pointer *p) {
             // v4 has no frame, source or detent information. Treat ten
             // surface units as one notch and retain fractional movements.
             unit = (f.ticks ? 120 : wl_fixed_from_int(10)) * SCROLL_DEFAULT;
-            int increment = menu ? 1 : a->page == PREFS_PAGE ? 26 : c->view.compact ? 48 : 60;
+            // One notch moves one row of the list under the pointer.
+            int increment = menu ? 48 : a->page == PREFS_PAGE ? 26 : c->view.compact ? 48 : 60;
             amount = (f.ticks ? f.ticks : f.distance) * speed * increment;
         } else {
             // Touchpad distance is in surface units, already independent of
             // monitor scale. Apply UI zoom before rounding to pixels or rows.
-            unit = wl_fixed_from_int(menu ? 48 : 1) * 100;
+            unit = wl_fixed_from_int(1) * 100;
             int limit = wl_fixed_from_int(8192);
             int raw = f.distance < -limit ? -limit : f.distance > limit ? limit : (int)f.distance;
             amount = (int64_t)ui_coord(a, raw) * speed;
@@ -434,7 +439,7 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         if (steps) {
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
             if (menu)
-                move_choice(a, by);
+                sheet_scroll(a, by, wheel, motion_ms());
             else
                 scroll_pixels(a, by, wheel, motion_ms());
         }
@@ -556,12 +561,15 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     } else if (sym == XKB_KEY_Up || sym == XKB_KEY_Down) {
         if (sym == XKB_KEY_Up && l->selected > 0) l->selected--;
         if (sym == XKB_KEY_Down && l->selected + 1 < l->n) l->selected++;
+        int first = l->first;
         if (a->page == DISCOVER && l->selected < 5) {
             a->featured = l->selected;
-            l->first = 0;
+            first = 0;
         }
-        if (l->selected < l->first) l->first = l->selected;
-        if (l->selected >= l->first + a->visible) l->first = l->selected - a->visible + 1;
+        if (l->selected < first) first = l->selected;
+        if (l->selected >= first + a->visible) first = l->selected - a->visible + 1;
+        // Glide to keep the selection in view, as a wheel notch would.
+        if (first != l->first && !scroll_glide_to(a, first, motion_ms())) l->first = first;
     } else if (sym == XKB_KEY_Return) {
         if (!cloud_pick(a, l->selected) && !catalog_expand(a, l->selected)) player_select(a, l->selected);
     } else if (sym == XKB_KEY_Menu || (sym == XKB_KEY_F10 && (mods & 2)))
@@ -722,8 +730,14 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     if (cb == v->frame) {
         frame_tick(&v->frame_time, id, motion_ms());
         v->frame = NULL;
+        if (v->stats) v->stats->callback = stats_ns();
         if (v->scroll_probe && v->frames == 1)
             scroll_pixels(v->a, 78, true, v->frame_time.mapped);
+        // PEAR_BENCH_SCROLL: glide between the ends of the page for the
+        // whole smoke run, so PEAR_FRAME_STATS has animation to measure.
+        struct scroll_motion *s = &v->scroller;
+        if (v->bench && v->frames > 1 && s->limit > 0 && s->position == s->target)
+            scroll_pixels(v->a, s->target ? -s->target : s->limit, true, v->frame_time.mapped);
         return;
     }
     v->sync = NULL;
@@ -754,6 +768,19 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     wl_surface_commit(v->surface);
     v->resize = true;
 }
+// Memory bandwidth, not core count, bounds the fills raster helpers take on.
+// One helper per two logical CPUs, at most four, saturates it.
+static unsigned raster_helpers(void) {
+    const char *forced = getenv("PEAR_RASTER_THREADS");
+    if (forced) {
+        int n = atoi(forced);
+        return n < 0 ? 0 : n > 8 ? 8 : (unsigned)n;
+    }
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof set, &set)) return 0;
+    int n = CPU_COUNT(&set) / 2;
+    return n > 4 ? 4 : (unsigned)n;
+}
 static bool present(struct view *v) {
     struct app *a = v->a;
     // The compositor throttles animation via wl_surface_frame. A visual-only
@@ -768,6 +795,12 @@ static bool present(struct view *v) {
         if (v->direct) gpu_direct(true);
         ring_pin_worker(a->ring);
         v->gpu = gpu_open(v->display, v->surface, v->device);
+        // Still on the worker CPUs, so raster helpers inherit that mask and
+        // stay off the UI's core. The UI thread and helpers ask the kernel
+        // for a CFS boost just below PipeWire's; KWin's real-time thread and
+        // audio still come first, and children start again at nice 0.
+        if (!getenv("PEAR_NO_BOOST")) raster_priority(-10);
+        raster_start(raster_helpers());
         ring_pin_ui(a->ring);
         if (!v->gpu) return false;
     }
@@ -795,15 +828,23 @@ static bool present(struct view *v) {
         wl_surface_set_buffer_scale(v->surface, (int)sc);
         v->resize = v->uploaded = false;
     }
+    uint64_t start = v->stats ? stats_ns() : 0;
+    if (v->stats && v->stats->callback) {
+        stats_add(v->stats, STAT_DISPATCH, start - v->stats->callback);
+        v->stats->callback = 0;
+    }
     int32_t damage[4];
     bool partial = v->uploaded && !a->dirty && !animate && compose_progress(a, damage);
     if (!partial) {
+        raster_warm();
         motion_begin(a->motion, frame_sample(&v->frame_time, motion_ms()), a->page, a->controls->sheet,
                      a->controls->view.reduce_motion, !v->uploaded);
         compose(a);
         hover(v);
         update_pointer(v);
     }
+    uint64_t composed = v->stats ? stats_ns() : 0;
+    if (v->stats && !partial) stats_add(v->stats, STAT_COMPOSE, composed - start);
     v->frame = wl_surface_frame(v->surface);
     wl_callback_add_listener(v->frame, &wake, v);
     gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
@@ -811,6 +852,7 @@ static bool present(struct view *v) {
     prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
     int fd = gpu_draw_region(v->gpu, (v->uploaded && !a->backdrop_changed) ? NULL : a->background,
                              a->overlay, a->lenses, a->count, partial ? damage : NULL);
+    if (v->stats && fd == -4) v->stats->skipped++;
     if (fd < -1) {
         wl_callback_destroy(v->frame);
         v->frame = NULL;
@@ -823,6 +865,15 @@ static bool present(struct view *v) {
     a->backdrop_changed = false;
     v->uploaded = true;
     v->frames++;
+    if (v->stats) {
+        struct frame_stats *st = v->stats;
+        st->submitted = stats_ns();
+        stats_add(st, STAT_DRAW, st->submitted - composed);
+        if (animate && st->animating) stats_add(st, STAT_INTERVAL, start - st->last_present);
+        st->last_present = start;
+        st->animating = animate;
+        st->presented++;
+    }
     if (v->scroll_probe && v->scroller.position > 0 && v->scroller.position < 78)
         v->probe_frames++;
     a->dirty = a->progress_dirty = false;
@@ -837,6 +888,7 @@ static void dispose(struct view *v) {
     if (v->sync_file >= 0) close(v->sync_file);
     if (v->frame) wl_callback_destroy(v->frame);
     if (v->sync) wl_callback_destroy(v->sync);
+    raster_stop();
     if (v->gpu) gpu_close(v->gpu);
     gpu_globals_close();
     if (v->keyboard) wl_keyboard_release(v->keyboard);
@@ -920,6 +972,7 @@ static bool run(struct view *v) {
     struct app *a = v->a;
     a->motion = &v->motion;
     a->scroller = &v->scroller;
+    a->sheet_scroller = &v->sheet_scroller;
     v->display = wl_display_connect(NULL);
     if (!v->display) {
         fprintf(stderr, "A Wayland session is required\n");
@@ -974,6 +1027,7 @@ static bool run(struct view *v) {
         }
         wl_display_cancel_read(v->display);
         if (tag == FINISHED) {
+            if (v->stats) stats_add(v->stats, STAT_GPU, stats_ns() - v->stats->submitted);
             if (!ring_close_fd(a->ring, v->sync_file)) close(v->sync_file);
             v->sync_file = -1;
             if (res < 0) return false;
@@ -1038,6 +1092,7 @@ static bool check_scroll(struct app *a) {
     p->scroll_speed = SCROLL_DEFAULT;
     p->scroll = 0;
     a->scroller = &v.scroller;
+    a->sheet_scroller = &v.sheet_scroller;
     a->motion = &v.motion;
     motion_begin(a->motion, 1000, PREFS_PAGE, HIDDEN, false, false);
     compose(a);
@@ -1102,7 +1157,7 @@ static bool check_scroll(struct app *a) {
     axis(&v, NULL, 0, vert, wl_fixed_from_int(10));
     axis_frame(&v, NULL);
     if (a->tabs[TOP].first != 3) return false;
-    a->scroller = NULL;
+    a->scroller = a->sheet_scroller = NULL;
     a->motion = NULL;
     p->scroll_speed = SCROLL_DEFAULT;
     a->tabs[TOP].n = total;
@@ -1194,6 +1249,29 @@ static bool check_motion(struct app *a, uint32_t *saved) {
     return moved && !m.next && !memcmp(saved, a->overlay, bytes);
 }
 
+// Raster helpers split rows across cores. Not one pixel may change.
+static bool check_parallel(struct app *a) {
+    static const enum page pages[] = {TOP, DISCOVER, PREFS_PAGE};
+    size_t n = (size_t)a->width * a->height;
+    uint32_t *serial = malloc(n * sizeof *serial);
+    if (!serial) return false;
+    bool same = true;
+    for (unsigned i = 0; i < 2 * LEN(pages) && same; i++) {
+        a->page = pages[i % LEN(pages)];
+        open_menu(a, i < LEN(pages) ? HIDDEN : ACTIONS);
+        compose(a);
+        memcpy(serial, a->overlay, n * sizeof *serial);
+        if (!raster_start(3)) break; // no threads, nothing to compare
+        compose(a);
+        raster_stop();
+        same = !memcmp(serial, a->overlay, n * sizeof *serial);
+        if (!same) fprintf(stderr, "Parallel raster differs on page %d, sheet %d\n", a->page, a->controls->sheet);
+    }
+    open_menu(a, HIDDEN);
+    a->page = TOP;
+    free(serial);
+    return same;
+}
 static bool check_progress(struct app *a) {
     a->duration = 601;
     for (unsigned sc = 1; sc <= 2; sc++) {
@@ -1383,9 +1461,13 @@ static bool offscreen(struct view *v, bool picture) {
         fprintf(stderr, "Motion or progress damage did not match a full redraw\n");
         return false;
     }
+    if (!check_parallel(a)) {
+        fprintf(stderr, "Raster helpers drew different pixels from one thread\n");
+        return false;
+    }
     fprintf(stderr, "Native checks passed. CPU packing, catalog validation, native views and command "
                     "menus, wheel and touchpad scrolling, glass controls at three "
-                    "scales, plain controls, motion and 1x/2x progress damage.\n");
+                    "scales, plain controls, motion, 1x/2x progress damage and parallel raster.\n");
     return true;
 }
 static void usage(void) {
@@ -1471,6 +1553,14 @@ int main(int argc, char **argv) {
         }
     }
     if (a->tabs[FILES].n || folder) a->page = FILES;
+    if (getenv("PEAR_FRAME_STATS")) v.stats = calloc(1, sizeof *v.stats);
+    const char *bench = smoke ? getenv("PEAR_BENCH_SCROLL") : NULL;
+    if (bench) {
+        // PEAR_BENCH_SCROLL=discover measures the home page; anything else
+        // measures Preferences, which offline smoke runs can always fill.
+        v.bench = true;
+        if (strcmp(bench, "discover")) startup = CMD_SETTINGS;
+    }
     if (smoke && getenv("PEAR_TEST_SCROLL")) {
         v.scroll_probe = true;
         startup = CMD_SETTINGS;
@@ -1539,7 +1629,10 @@ int main(int argc, char **argv) {
         }
         if (folder) folder_open(a, folder);
     }
-    if (smoke && !ring_timeout(a->ring, 3000, AUTOCLOSE, false)) goto out;
+    const char *smoke_ms = getenv("PEAR_SMOKE_MS");
+    int linger = smoke_ms ? atoi(smoke_ms) : 0;
+    if (smoke && !ring_timeout(a->ring, linger > 0 && linger <= 60000 ? linger : 3000, AUTOCLOSE, false))
+        goto out;
     code = run(&v) ? 0 : 1;
     if (v.scroll_probe) {
         fprintf(stderr, "Scroll test drew %u intermediate frames, stopped at %.1f px\n",
@@ -1547,7 +1640,9 @@ int main(int argc, char **argv) {
         if (!v.probe_frames || v.scroller.position != 78 || v.motion.next) code = 1;
     }
     if (smoke) fprintf(stderr, "Wayland smoke test drew %u frames\n", v.frames);
+    stats_print(v.stats, a->width, a->height);
 out:
+    free(v.stats);
 #ifdef PEAR_DBUS
     if (v.media) media_free(v.media);
 #endif

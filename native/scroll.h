@@ -2,6 +2,7 @@
 #pragma once
 #include "controls.h"
 #include "motion.h"
+#include <time.h>
 
 // Keep the model in song indices, but paint and hit-test the same pixel offset.
 // A Discover header has a different height from a song. Zero means no header.
@@ -10,6 +11,7 @@ struct scroll_motion {
     int limit, header, stride, model, target;
     double position, velocity;
     uint64_t at;
+    int sheet, count, cursor; // menus only: which sheet, its rows and highlight
 };
 
 static inline int *scroll_model(struct app *a) {
@@ -50,6 +52,16 @@ static inline int scroll_offset(struct app *a, int limit, int header, int stride
     int model = *scroll_model(a);
     int px = scroll_origin(model, header, stride, limit);
     if (!s || !a->motion) return px;
+    if (s->page == a->page && s->model == model && s->header == header && s->stride == stride &&
+        s->limit != limit) {
+        // Rows streaming in or a section opening only moves the end. Keep the
+        // pixel target and any glide instead of snapping to a row boundary.
+        s->limit = limit;
+        if (s->target > limit) s->target = limit;
+        if (s->position > limit) s->position = limit;
+        int fits = s->target < header ? 0 : 1 + (s->target - header) / stride;
+        if (fits != model) s->model = *scroll_model(a) = model = fits;
+    }
     if (s->page != a->page || s->model != model || s->header != header ||
         s->stride != stride || s->limit != limit) {
         *s = (struct scroll_motion){.page = a->page, .model = model, .stride = stride,
@@ -65,12 +77,10 @@ static inline int scroll_offset(struct app *a, int limit, int header, int stride
     return (int)lround(s->position);
 }
 
-static inline void scroll_pixels(struct app *a, int by, bool wheel, uint64_t now) {
-    struct scroll_motion *s = a->scroller;
-    if (!s || s->page != a->page || !s->stride || a->mini) return;
-    int *model = scroll_model(a);
-    if (s->model != *model) return; // Wait for a pending layout after navigation.
-    bool immediate = !wheel || a->controls->view.reduce_motion;
+// Move a scroller's target by pixels and keep its row model in step. The
+// glide continues from where it is drawn now; reversing it stops dead.
+static inline void scroll_move(struct scroll_motion *s, struct motion *m, int *model, int by,
+                               bool immediate, uint64_t now) {
     int target = s->target + by;
     target = target < 0 ? 0 : target > s->limit ? s->limit : target;
     if (target == s->target) return;
@@ -82,5 +92,89 @@ static inline void scroll_pixels(struct app *a, int by, bool wheel, uint64_t now
     s->model = *model = target < s->header ? 0 : 1 + (target - s->header) / s->stride;
     // No extra timer, audio notification or browser poll. The next Wayland
     // callback presents all input accepted while the GPU was busy.
-    a->motion->next = true;
+    if (m) m->next = true;
+}
+
+static inline void scroll_pixels(struct app *a, int by, bool wheel, uint64_t now) {
+    struct scroll_motion *s = a->scroller;
+    if (!s || s->page != a->page || !s->stride || a->mini) return;
+    int *model = scroll_model(a);
+    if (s->model != *model) return; // Wait for a pending layout after navigation.
+    scroll_move(s, a->motion, model, by, !wheel || a->controls->view.reduce_motion, now);
+}
+
+// Monotonic milliseconds, the clock input and frame times share.
+static inline uint64_t scroll_clock(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+// Arrow keys, Page Up/Down and Home/End glide to a new row model the way a
+// wheel notch does. False means the caller should set the model directly:
+// no laid-out scroller for this page yet, reduced motion, or nothing moves.
+static inline bool scroll_glide_to(struct app *a, int model, uint64_t now) {
+    struct scroll_motion *s = a->scroller;
+    int *current = scroll_model(a);
+    if (!s || !a->motion || a->mini || s->page != a->page || s->model != *current || !s->stride ||
+        a->controls->view.reduce_motion || a->controls->sheet != HIDDEN)
+        return false;
+    int px = scroll_origin(model, s->header, s->stride, s->limit);
+    if (px == s->target) return false;
+    scroll_move(s, a->motion, current, px - s->target, false, now);
+    return true;
+}
+
+// Menus (Commands, Music tools, shortcuts, outputs and the other sheets)
+// scroll their rows in pixels like pages do. Scrolling moves the view, not
+// the keyboard highlight. Arrow keys still move the highlight, and the view
+// glides to keep it visible. A sheet opened afresh starts at its top.
+static inline int sheet_offset(struct app *a, int count, int shown, int row) {
+    struct scroll_motion *s = a->sheet_scroller;
+    struct controls *c = a->controls;
+    int limit = count > shown ? (count - shown) * row : 0;
+    int top = c->top < 0 ? 0 : c->top;
+    int px = top * row > limit ? limit : top * row;
+    if (!s || !a->motion) return px;
+    if (s->sheet != (int)c->sheet || s->count != count || s->stride != row || s->limit != limit) {
+        *s = (struct scroll_motion){.page = a->page, .sheet = (int)c->sheet, .count = count,
+                                    .cursor = c->cursor, .stride = row, .header = row,
+                                    .limit = limit, .model = top, .target = px, .position = px};
+    } else if (s->model != top || s->cursor != c->cursor) {
+        // The highlight moved. Glide to the row the keys asked for, and to
+        // the whole highlighted row if a pixel scroll left it partly hidden.
+        int target = s->model != top ? px : s->target;
+        int above = c->cursor * row, below = above + row - shown * row;
+        if (s->cursor != c->cursor && target > above) target = above;
+        if (s->cursor != c->cursor && target < below) target = below;
+        target = target < 0 ? 0 : target > limit ? limit : target;
+        if (s->position == s->target) {
+            s->velocity = 0;
+            s->at = a->motion->now; // a glide from rest starts now, not at the last input
+        }
+        s->cursor = c->cursor;
+        s->target = target;
+        s->model = c->top = target / row;
+    }
+    if (a->controls->view.reduce_motion) {
+        s->position = s->target;
+        s->velocity = 0;
+    } else if (s->position != s->target) {
+        scroll_advance(s, a->motion->now);
+        if (s->position != s->target) a->motion->next = true;
+    }
+    return (int)lround(s->position);
+}
+
+// Forget the menu position once no sheet is showing.
+static inline void sheet_closed(struct app *a) {
+    if (a->sheet_scroller) a->sheet_scroller->sheet = HIDDEN;
+}
+
+static inline void sheet_scroll(struct app *a, int by, bool wheel, uint64_t now) {
+    struct scroll_motion *s = a->sheet_scroller;
+    struct controls *c = a->controls;
+    if (!s || c->sheet == HIDDEN || s->sheet != (int)c->sheet || !s->stride) return;
+    if (s->model != c->top) return; // The highlight moved; wait for the next layout.
+    scroll_move(s, a->motion, &c->top, by, !wheel || c->view.reduce_motion, now);
 }

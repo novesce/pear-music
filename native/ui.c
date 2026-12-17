@@ -19,11 +19,33 @@
 #include <stdlib.h>
 extern const unsigned char pear_font[], pear_font_end[], pear_logo[], pear_logo_end[];
 extern const unsigned char pear_icons[], pear_icons_end[];
+// Rasterize each glyph once per face, size and weight. Rendering outlines
+// with FreeType for every character of every frame used most of the frame
+// budget, so text now blends cached coverage. The cache is bounded and
+// simply starts over when full.
+enum { GLYPH_SLOTS = 8192, GLYPH_BYTES = 8 << 20, MAX_OPS = 8192 };
+struct glyph {
+    uint64_t key; // 0 marks an empty slot
+    int16_t left, top, advance;
+    uint16_t width, rows;
+    uint8_t face; // 0 Google Sans, 1 Thai, 2 CJK fallback
+    bool missing;
+    uint32_t offset;
+};
+struct glyph_cache {
+    unsigned used;
+    size_t bytes;
+    struct glyph slots[GLYPH_SLOTS];
+    unsigned char pixels[GLYPH_BYTES];
+};
 struct graphics {
     int clip_top, clip_bottom;
     FT_Library ft;
     FT_Face face, fallback[2];
     bool tried[2];
+    struct glyph_cache *glyphs;
+    struct op *ops;
+    int nops, ops_lo, ops_hi;
     uint32_t icons[ICON_COUNT * 72 * 72];
     uint32_t last_accent, last_background;
     int intensity;
@@ -41,9 +63,11 @@ struct graphics {
         struct hit hits[8];
     } spot;
 };
+static struct op *ops_new(void);
 bool ui_open(struct app *a) {
     struct graphics *g = a->ui = take(&a->storage, sizeof(*g));
-    if (!g || FT_Init_FreeType(&g->ft) ||
+    if (!g || !(g->glyphs = calloc(1, sizeof *g->glyphs)) ||
+        !(g->ops = ops_new()) || FT_Init_FreeType(&g->ft) ||
         FT_New_Memory_Face(g->ft, pear_font, (long)((uintptr_t)pear_font_end - (uintptr_t)pear_font), 0,
                            &g->face))
         return false;
@@ -71,6 +95,10 @@ void ui_close(struct app *a) {
         if (a->ui->fallback[i]) FT_Done_Face(a->ui->fallback[i]);
     if (a->ui->face) FT_Done_Face(a->ui->face);
     if (a->ui->ft) FT_Done_FreeType(a->ui->ft);
+    free(a->ui->glyphs);
+    a->ui->glyphs = NULL;
+    free(a->ui->ops);
+    a->ui->ops = NULL;
 }
 static int clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 #define RGBA(r, g, b, a)                                                                                 \
@@ -204,19 +232,8 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
 }
 // Rasterize only text and icon coverage into the staging atlas. All full-window
 // filtering, lens shading and final blending run on the GPU.
-static inline void over(uint32_t *p, uint32_t color, int coverage) {
-    unsigned alpha = ((color >> 24) * coverage + 127) / 255;
-    if (!alpha) return;
-    if (alpha == 255) {
-        *p = color;
-        return;
-    }
-    unsigned d = *p, k = 255 - alpha;
-    unsigned rb = ((color & 0xff00ff) * alpha + (d & 0xff00ff) * k + 0x800080);
-    rb = ((rb + ((rb >> 8) & 0xff00ff)) >> 8) & 0x00ff00ff;
-    unsigned g = (((color >> 8) & 255) * alpha + ((d >> 8) & 255) * k + 127) / 255;
-    *p = rb | (g << 8) | ((alpha + ((d >> 24) * k + 127) / 255) << 24);
-}
+#include "blend.h"
+#include "raster.h"
 // Use multiple taps for shrinking the app icon and cover thumbnails.
 // Avoid recomputing the source image when all target samples coincide.
 static inline uint32_t mean(uint32_t x, uint32_t y) { return (x & y) + (((x ^ y) & 0xfefefefeu) >> 1); }
@@ -225,6 +242,142 @@ static uint32_t thumbnail(const uint32_t *pixels, int size, int i, int j, int w,
     int y0 = (4 * j + 1) * size / (4 * h), y1 = (4 * j + 3) * size / (4 * h);
     return mean(mean(pixels[y0 * size + x0], pixels[y0 * size + x1]),
                 mean(pixels[y1 * size + x0], pixels[y1 * size + x1]));
+}
+// Drawing records row jobs and replays them band by band. A band of overlay
+// rows stays in cache while every job that touches it runs, in recorded
+// order, so each pixel sees exactly the operations immediate drawing gave
+// it. Bands run across raster helpers. Anything that reads the overlay or
+// frees what jobs point at flushes first.
+enum { BAND_ROWS = 32, OP_CTX = 96 };
+struct op {
+    raster_fn *fn;
+    int base, rows; // job row 0 is overlay row base
+    _Alignas(16) unsigned char ctx[OP_CTX];
+};
+static struct op *ops_new(void) { return calloc(MAX_OPS, sizeof(struct op)); }
+struct replay {
+    const struct op *ops;
+    int count, lo, hi;
+};
+static void replay_bands(void *ctx, int first, int end) {
+    const struct replay *r = ctx;
+    for (int b = first; b < end; b++) {
+        int lo = r->lo + b * BAND_ROWS, hi = lo + BAND_ROWS < r->hi ? lo + BAND_ROWS : r->hi;
+        for (int i = 0; i < r->count; i++) {
+            const struct op *o = r->ops + i;
+            int from = lo - o->base, to = hi - o->base;
+            if (from < 0) from = 0;
+            if (to > o->rows) to = o->rows;
+            if (from < to) o->fn((void *)o->ctx, from, to);
+        }
+    }
+}
+static void ops_flush(struct app *a) {
+    struct graphics *g = a->ui;
+    if (!g->nops) return;
+    struct replay r = {g->ops, g->nops, g->ops_lo, g->ops_hi};
+    int bands = (r.hi - r.lo + BAND_ROWS - 1) / BAND_ROWS;
+    raster_rows(replay_bands, &r, bands, (size_t)BAND_ROWS * a->width * sizeof *a->overlay);
+    g->nops = 0;
+}
+static void record(struct app *a, raster_fn *fn, const void *ctx, size_t size, int base, int rows) {
+    struct graphics *g = a->ui;
+    if (rows <= 0 || size > OP_CTX) return;
+    if (g->nops == MAX_OPS) ops_flush(a);
+    int lo = base < 0 ? 0 : base, hi = base + rows > (int)a->height ? (int)a->height : base + rows;
+    if (lo >= hi) return;
+    if (!g->nops || lo < g->ops_lo) g->ops_lo = lo;
+    if (!g->nops || hi > g->ops_hi) g->ops_hi = hi;
+    struct op *o = &g->ops[g->nops++];
+    o->fn = fn;
+    o->base = base;
+    o->rows = rows;
+    memcpy(o->ctx, ctx, size);
+}
+// Set a rectangle of rows to one value: clearing, and the flat deck strip.
+struct set_job {
+    uint32_t *overlay;
+    size_t pitch;
+    int x0, x1, first;
+    uint32_t value;
+};
+static void set_rows(void *ctx, int from, int to) {
+    const struct set_job *s = ctx;
+    for (int j = s->first + from; j < s->first + to; j++) {
+        uint32_t *row = s->overlay + (size_t)j * s->pitch;
+        if (!s->value)
+            memset(row + s->x0, 0, (size_t)(s->x1 - s->x0) * sizeof *row);
+        else
+            for (int i = s->x0; i < s->x1; i++)
+                row[i] = s->value;
+    }
+}
+static void fill_rect(struct app *a, int x0, int y0, int x1, int y1, uint32_t value) {
+    if (x0 >= x1 || y0 >= y1) return;
+    struct set_job s = {a->overlay, a->width, x0, x1, y0, value};
+    record(a, set_rows, &s, sizeof s, y0, y1 - y0);
+}
+// Blend an 8-bit coverage mask, a cached glyph or icon, in one colour.
+struct mask_job {
+    uint32_t *overlay;
+    const unsigned char *bits;
+    size_t pitch;
+    int x, y, width, i0, i1, first;
+    uint32_t color;
+};
+static void mask_rows(void *ctx, int from, int to) {
+    const struct mask_job *m = ctx;
+    for (int j = m->first + from; j < m->first + to; j++) {
+        uint32_t *row = m->overlay + (size_t)(m->y + j) * m->pitch + m->x;
+        const unsigned char *src = m->bits + (size_t)j * m->width;
+        for (int i = m->i0; i < m->i1; i++)
+            if (src[i]) over(&row[i], m->color, src[i]);
+    }
+}
+struct tile_job {
+    uint32_t *origin; // the tile's top-left pixel
+    const uint32_t *img;
+    size_t pitch;
+    int w, h, radius, low, high, line, size, first;
+    uint32_t color, border;
+    bool replace;
+};
+// Rows are independent, so large tiles split across raster helpers.
+static void tile_rows(void *ctx, int from, int to) {
+    const struct tile_job *t = ctx;
+    const int w = t->w, h = t->h, radius = t->radius, low = t->low, high = t->high;
+    for (int j = t->first + from; j < t->first + to; j++) {
+        int dy = j < radius ? radius - j - 1 : j >= h - radius ? j - h + radius : 0;
+        float inset = dy ? radius - sqrtf(radius * radius - (dy + .5f) * (dy + .5f)) : 0;
+        int cut = (int)inset, fade = (int)(255 * (1 - (inset - cut)));
+        int x0 = cut > low ? cut : low, x1 = w - cut < high ? w - cut : high;
+        uint32_t *row = t->origin + (size_t)j * t->pitch;
+        if (!t->img && !t->border) {
+            // Interior pixels have full coverage: fill the run in one pass and
+            // keep the exact per-pixel blend for the two antialiased ends.
+            int s0 = x0, s1 = x1;
+            for (int i = s0; i < s1 && (i == cut || i == w - cut - 1); i = ++s0) {
+                if (t->replace && fade == 255) row[i] = 0;
+                over(&row[i], t->color, fade);
+            }
+            while (s1 > s0 && (s1 - 1 == cut || s1 - 1 == w - cut - 1)) {
+                s1--;
+                if (t->replace && fade == 255) row[s1] = 0;
+                over(&row[s1], t->color, fade);
+            }
+            if (s1 > s0) over_span(row + s0, (size_t)(s1 - s0), t->color, t->replace);
+            continue;
+        }
+        for (int i = x0; i < x1; i++) {
+            uint32_t c = t->img ? thumbnail(t->img, t->size, i, j, w, h) : t->color;
+            if (t->border &&
+                (i < cut + t->line || i >= w - cut - t->line || j < t->line || j >= h - t->line))
+                c = t->border;
+            int coverage = (i == cut || i == w - cut - 1) ? fade : 255;
+            if (t->replace && coverage == 255) row[i] = 0;
+            over(&row[i], c, coverage);
+        }
+    }
 }
 static void tile_layer(struct app *a, int x, int y, int w, int h, int radius, uint32_t color,
                        const uint32_t *img, int size, uint32_t border, bool replace) {
@@ -241,27 +394,46 @@ static void tile_layer(struct app *a, int x, int y, int w, int h, int radius, ui
     if (w <= 0 || h <= 0) return;
     int low = clamp(-x, 0, w), high = clamp(W - x, 0, w);
     if (low >= high) return;
-    int line = border ? pixels(a, 1) : 0;
-    for (int j = clamp(top - y, 0, h); j < clamp(H - y, 0, h); j++) {
-        int dy = j < radius ? radius - j - 1 : j >= h - radius ? j - h + radius : 0;
-        float inset = dy ? radius - sqrtf(radius * radius - (dy + .5f) * (dy + .5f)) : 0;
-        int cut = (int)inset, fade = (int)(255 * (1 - (inset - cut)));
-        int x0 = cut > low ? cut : low, x1 = w - cut < high ? w - cut : high;
-        for (int i = x0; i < x1; i++) {
-            uint32_t c = img ? thumbnail(img, size, i, j, w, h) : color;
-            if (border && (i < cut + line || i >= w - cut - line || j < line || j >= h - line))
-                c = border;
-            uint32_t *dst = a->overlay + (size_t)(y + j) * W + x + i;
-            int coverage = (i == cut || i == w - cut - 1) ? fade : 255;
-            if (replace && coverage == 255) *dst = 0;
-            over(dst, c, coverage);
-        }
-    }
+    if (!img && !border && !replace && !(color >> 24)) return; // fully transparent
+    int first = clamp(top - y, 0, h), end = clamp(H - y, 0, h);
+    struct tile_job t = {.origin = a->overlay + (ptrdiff_t)y * W + x, .img = img, .pitch = (size_t)W,
+                         .w = w, .h = h, .radius = radius, .low = low, .high = high,
+                         .line = border ? pixels(a, 1) : 0, .size = size, .first = first,
+                         .color = color, .border = border, .replace = replace};
+    record(a, tile_rows, &t, sizeof t, y + first, end - first);
 }
 #define tile(...) tile_layer(__VA_ARGS__, false)
 #define box(a, x, y, w, h, r, c) tile(a, x, y, w, h, r, c, NULL, 0, 0)
 // Fine rim light for foreground controls. Only the perimeter is visited. The
 // two arcs use concentric radii so the light stays thin around the corners.
+struct glint_job {
+    uint32_t *origin;
+    size_t pitch;
+    int w, h, start;
+    float radius, line, inner, peak;
+};
+static void glint_rows(void *ctx, int from, int to) {
+    const struct glint_job *g = ctx;
+    const int w = g->w, h = g->h;
+    const float radius = g->radius, line = g->line, inner = g->inner, peak = g->peak;
+    for (int j = g->start + from; j < g->start + to; j++) {
+        float dy = (j < h / 2 ? j : h - j - 1) + .5f;
+        float arc = fmaxf(0, radius - dy);
+        float outer = radius - sqrtf(radius * radius - arc * arc);
+        float mid = w * .5f;
+        float inset = dy < line ? mid : radius - sqrtf(fmaxf(0, inner * inner - arc * arc));
+        float t = (j + .5f) / h;
+        float l = peak * (.24f + .76f * (1 - t) * (1 - t));
+        float right = peak * (.17f + .53f * t * t);
+        uint32_t *row = g->origin + (size_t)j * g->pitch;
+        for (int i = (int)outer; i < inset; i++) {
+            float weight = fminf(i + 1.f, inset) - fmaxf(i, outer);
+            float blend = (i + .5f) / w;
+            over(row + i, 0xffffffffu, (int)(weight * lerp(l, right, blend)));
+            over(row + w - i - 1, 0xffffffffu, (int)(weight * lerp(right, l, blend)));
+        }
+    }
+}
 static void glint(struct app *a, int x, int y, int w, int h, int r, int brightness) {
     if (!a->glass || !a->intensity || w <= 0 || h <= 0) return;
     int left = pixels(a, x), top = pixels(a, y);
@@ -274,25 +446,9 @@ static void glint(struct app *a, int x, int y, int w, int h, int r, int brightne
     if (start >= end || left < 0 || left + w > (int)a->width) return;
     float radius = clamp(pixels(a, r), 0, (w < h ? w : h) / 2);
     float line = fmaxf(.7f, .0065f * a->scale * zoom(a));
-    float inner = fmaxf(radius - line, 0);
-    float peak = brightness * a->intensity * .01f;
-    for (int j = start; j < end; j++) {
-        float dy = (j < h / 2 ? j : h - j - 1) + .5f;
-        float arc = fmaxf(0, radius - dy);
-        float outer = radius - sqrtf(radius * radius - arc * arc);
-        float mid = w * .5f;
-        float inset = dy < line ? mid : radius - sqrtf(fmaxf(0, inner * inner - arc * arc));
-        float t = (j + .5f) / h;
-        float l = peak * (.24f + .76f * (1 - t) * (1 - t));
-        float right = peak * (.17f + .53f * t * t);
-        uint32_t *row = a->overlay + (size_t)(top + j) * a->width + left;
-        for (int i = (int)outer; i < inset; i++) {
-            float weight = fminf(i + 1.f, inset) - fmaxf(i, outer);
-            float blend = (i + .5f) / w;
-            over(row + i, 0xffffffffu, (int)(weight * lerp(l, right, blend)));
-            over(row + w - i - 1, 0xffffffffu, (int)(weight * lerp(right, l, blend)));
-        }
-    }
+    struct glint_job g = {a->overlay + (ptrdiff_t)top * a->width + left, a->width, w, h, start,
+                          radius, line, fmaxf(radius - line, 0), brightness * a->intensity * .01f};
+    record(a, glint_rows, &g, sizeof g, top + start, end - start);
 }
 static void knob(struct app *a, int x, int y, int size, uint32_t color) {
     int r = size / 2;
@@ -315,54 +471,122 @@ static unsigned codepoint(const char **p) {
     *p = (const char *)s;
     return ch;
 }
+static uint64_t glyph_key(unsigned c, int size, bool bold, unsigned face, bool hinted) {
+    return 1ull << 63 | (uint64_t)face << 40 | (uint64_t)hinted << 39 | (uint64_t)bold << 38 |
+           (uint64_t)(size & 0xffff) << 22 | (c & 0x3fffff);
+}
+static struct glyph *glyph_slot(struct glyph_cache *c, uint64_t key) {
+    unsigned i = (unsigned)((key * 0x9e3779b97f4a7c15ull) >> 51) & (GLYPH_SLOTS - 1);
+    while (c->slots[i].key && c->slots[i].key != key)
+        i = (i + 1) & (GLYPH_SLOTS - 1);
+    return &c->slots[i];
+}
+static void glyph_reset(struct glyph_cache *c) {
+    memset(c->slots, 0, sizeof c->slots);
+    c->used = 0;
+    c->bytes = 0;
+}
+// Find or rasterize one glyph. face < 0 picks Google Sans or a fallback by
+// coverage, unhinted; the ellipsis asks for a given face with hinting, as
+// before. NULL means FreeType failed and the caller should stop drawing.
+static const struct glyph *glyph(struct app *a, unsigned c, int size, bool bold, int face) {
+    struct graphics *g = a->ui;
+    struct glyph_cache *cache = g->glyphs;
+    bool hinted = face >= 0;
+    uint64_t key = glyph_key(c, size, bold, face < 0 ? 3 : (unsigned)face, hinted);
+    struct glyph *e = glyph_slot(cache, key);
+    if (e->key) return e;
+    FT_Face f = g->face;
+    int id = 0;
+    if (face >= 0) {
+        id = face;
+        if (id) f = g->fallback[id - 1];
+    } else if (c >= 128 && !FT_Get_Char_Index(f, c)) {
+        int index = c >= 0x0e00 && c <= 0x0e7f ? 0 : 1;
+        if (!g->tried[index]) {
+            static const char *paths[] = {"/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+                                          "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"};
+            g->tried[index] = true;
+            FT_New_Face(g->ft, paths[index], 0, &g->fallback[index]);
+        }
+        if (g->fallback[index]) {
+            f = g->fallback[index];
+            id = index + 1;
+        }
+    }
+    if (!f) return NULL;
+    if (f != g->face)
+        FT_Set_Pixel_Sizes(f, 0, size);
+    else if (g->font != size) {
+        if (FT_Set_Pixel_Sizes(f, 0, size)) return NULL;
+        g->font = size;
+    }
+    if (cache->used >= GLYPH_SLOTS * 3 / 4) {
+        ops_flush(a);
+        glyph_reset(cache);
+        e = glyph_slot(cache, key);
+    }
+    struct glyph made = {.key = key, .face = (uint8_t)id};
+    if (FT_Load_Char(f, c, hinted ? FT_LOAD_DEFAULT : FT_LOAD_DEFAULT | FT_LOAD_NO_HINTING)) {
+        made.missing = true;
+    } else {
+        FT_GlyphSlot slot = f->glyph;
+        if (bold) FT_GlyphSlot_Embolden(slot);
+        made.advance = (int16_t)((slot->advance.x + 32) / 64);
+        if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL)) return NULL;
+        FT_Bitmap *b = &slot->bitmap;
+        size_t need = (size_t)b->width * b->rows;
+        if (b->width > UINT16_MAX || b->rows > UINT16_MAX || need > GLYPH_BYTES) return NULL;
+        if (cache->bytes + need > GLYPH_BYTES) {
+            ops_flush(a);
+            glyph_reset(cache);
+            e = glyph_slot(cache, key);
+        }
+        made.left = (int16_t)slot->bitmap_left;
+        made.top = (int16_t)slot->bitmap_top;
+        made.width = (uint16_t)b->width;
+        made.rows = (uint16_t)b->rows;
+        made.offset = (uint32_t)cache->bytes;
+        for (unsigned j = 0; j < b->rows; j++)
+            for (unsigned i = 0; i < b->width; i++)
+                cache->pixels[cache->bytes + (size_t)j * b->width + i] = b->buffer[j * b->pitch + i];
+        cache->bytes += need;
+    }
+    *e = made;
+    cache->used++;
+    return e;
+}
 static int text(struct app *a, int x, int baseline, int width, int px, uint32_t color, const char *string,
                 bool bold) {
     struct graphics *g = a->ui;
-    FT_Face f = g->face;
     if (g->clip_bottom && (baseline + px < g->clip_top || baseline - px > g->clip_bottom)) return 0;
     int font_size = pixels(a, px), pixelbase = pixels(a, baseline);
     int top = pixels(a, g->clip_top),
         bottom = g->clip_bottom ? pixels(a, g->clip_bottom) : (int)a->height;
-    if (g->font != font_size) {
-        if (FT_Set_Pixel_Sizes(f, 0, font_size)) return 0;
-        g->font = font_size;
-    }
+    if (bottom > (int)a->height) bottom = (int)a->height;
     int left = pixels(a, x), end = pixels(a, x + width);
     int pen = left;
     while (*string && pen < end) {
         unsigned c = codepoint(&string);
         if (c < 32) continue;
-        f = g->face;
-        if (c >= 128 && !FT_Get_Char_Index(f, c)) {
-            int index = c >= 0x0e00 && c <= 0x0e7f ? 0 : 1;
-            if (!g->tried[index]) {
-                static const char *paths[] = {"/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
-                                              "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"};
-                g->tried[index] = true;
-                FT_New_Face(g->ft, paths[index], 0, &g->fallback[index]);
-            }
-            if (g->fallback[index]) {
-                f = g->fallback[index];
-                FT_Set_Pixel_Sizes(f, 0, font_size);
-            }
-        }
-        if (FT_Load_Char(f, c, FT_LOAD_DEFAULT | FT_LOAD_NO_HINTING)) continue;
-        FT_GlyphSlot slot = f->glyph;
-        if (bold) FT_GlyphSlot_Embolden(slot);
-        int advance = (int)((slot->advance.x + 32) / 64);
+        const struct glyph *gl = glyph(a, c, font_size, bold, -1);
+        if (!gl) break;
+        if (gl->missing) continue;
+        int advance = gl->advance;
         bool ellipsis = pen + advance + (int)(*string ? font_size * .7f : 0) > end;
-        if (ellipsis && FT_Load_Char(f, 0x2026, FT_LOAD_DEFAULT)) break;
-        if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL)) break;
-        FT_Bitmap *b = &slot->bitmap;
-        int x0 = pen + slot->bitmap_left, y0 = pixelbase - slot->bitmap_top;
-        for (unsigned j = 0; j < b->rows; j++) {
-            int yy = y0 + (int)j;
-            if (yy < top || yy >= bottom || (unsigned)yy >= a->height) continue;
-            for (unsigned i = 0; i < b->width; i++) {
-                int xx = x0 + (int)i;
-                if ((unsigned)xx < a->width && xx < end)
-                    over(&a->overlay[(size_t)yy * a->width + xx], color, b->buffer[j * b->pitch + i]);
-            }
+        if (ellipsis) {
+            gl = glyph(a, 0x2026, font_size, false, gl->face);
+            if (!gl || gl->missing) break;
+        }
+        int x0 = pen + gl->left, y0 = pixelbase - gl->top;
+        int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
+        int right = end < (int)a->width ? end : (int)a->width;
+        if (x0 + i1 > right) i1 = right - x0;
+        int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
+        if (i0 < i1 && j0 < j1) {
+            struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
+                                 gl->width, i0, i1, j0, color};
+            record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
         }
         if (ellipsis) break;
         pen += advance;
@@ -518,13 +742,40 @@ bool compose_progress(struct app *a, int32_t region[4]) {
     pear_expand(region, box_px, 2 * sc);
     uint32_t fill = 0;
     over(&fill, panel_fill(a, PLAYER_FILL), 255);
-    for (int j = region[1]; j < region[3]; j++) {
-        uint32_t *row = a->overlay + (size_t)j * a->width;
-        for (int i = region[0]; i < region[2]; i++)
-            row[i] = fill;
-    }
+    fill_rect(a, region[0], region[1], region[2], region[3], fill);
     timeline(a, x, y);
+    ops_flush(a);
     return true;
+}
+// Icons are cached as coverage at each drawn size, next to the glyphs.
+static const struct glyph *icon_mask(struct app *a, enum icon_id id, int n) {
+    struct glyph_cache *cache = a->ui->glyphs;
+    uint64_t key = glyph_key(id, n, false, 4, false);
+    struct glyph *e = glyph_slot(cache, key);
+    if (e->key) return e;
+    size_t need = (size_t)n * n;
+    if (n <= 0 || n > UINT16_MAX || need > GLYPH_BYTES) return NULL;
+    if (cache->used >= GLYPH_SLOTS * 3 / 4 || cache->bytes + need > GLYPH_BYTES) {
+        ops_flush(a);
+        glyph_reset(cache);
+        e = glyph_slot(cache, key);
+    }
+    unsigned char *dst = cache->pixels + cache->bytes;
+    for (int j = 0; j < n; j++)
+        for (int i = 0; i < n; i++) {
+            unsigned sum = 0;
+            for (int dy = 1; dy < 4; dy += 2)
+                for (int dx = 1; dx < 4; dx += 2) {
+                    int sx = (4 * i + dx) * 18 / n, sy = (4 * j + dy) * 18 / n;
+                    sum += a->ui->icons[sy * 72 * ICON_COUNT + id * 72 + sx] >> 24;
+                }
+            dst[(size_t)j * n + i] = (unsigned char)((sum + 2) / 4);
+        }
+    *e = (struct glyph){.key = key, .width = (uint16_t)n, .rows = (uint16_t)n,
+                        .advance = (int16_t)n, .offset = (uint32_t)cache->bytes};
+    cache->bytes += need;
+    cache->used++;
+    return e;
 }
 static void icon(struct app *a, int x, int y, int size, enum icon_id id, uint32_t color) {
     int n = pixels(a, size);
@@ -536,16 +787,11 @@ static void icon(struct app *a, int x, int y, int size, enum icon_id id, uint32_
         hi = clamp(pixels(a, a->ui->clip_bottom) - y, 0, n);
     }
     if (x < 0 || y < 0 || x + n > (int)a->width || y + n > (int)a->height || id >= ICON_COUNT) return;
-    for (int j = lo; j < hi; j++)
-        for (int i = 0; i < n; i++) {
-            unsigned sum = 0;
-            for (int dy = 1; dy < 4; dy += 2)
-                for (int dx = 1; dx < 4; dx += 2) {
-                    int sx = (4 * i + dx) * 18 / n, sy = (4 * j + dy) * 18 / n;
-                    sum += a->ui->icons[sy * 72 * ICON_COUNT + id * 72 + sx] >> 24;
-                }
-            over(&a->overlay[(y + j) * a->width + x + i], color, (sum + 2) / 4);
-        }
+    if (lo >= hi || !(color >> 24)) return;
+    const struct glyph *gl = icon_mask(a, id, n);
+    if (!gl) return;
+    struct mask_job m = {a->overlay, a->ui->glyphs->pixels + gl->offset, a->width, x, y, n, 0, n, lo, color};
+    record(a, mask_rows, &m, sizeof m, y + lo, hi - lo);
 }
 // Hit targets stay full size even as a pressed glyph compresses.
 static float feedback(struct app *a, enum action op, int arg, int x, int y, int w, int h, int radius) {
@@ -748,15 +994,18 @@ static void header(struct app *a, int w, int h) {
     side(a, bottom + gap, gap, ICON_COMMAND, "Commands", COMMANDS, 0, false);
     side(a, bottom + gap * 2, gap, ICON_SETTINGS, "Preferences", PREFERENCES, 0, a->page == PREFS_PAGE);
 }
-static void hero(struct app *a, int x, int w, int h, int offset, const struct song *s) {
-    int edge;
-    const uint32_t *im = panorama(a, s, &edge);
-    int left = pixels(a, x), top = pixels(a, 78 - offset);
-    int W = clamp(pixels(a, w), 0, (int)a->width - left);
-    int H = pixels(a, h), R = pixels(a, 22);
-    int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
-    int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
-    for (int j = start; j < end; j++) {
+struct hero_job {
+    struct app *a;
+    const uint32_t *im;
+    int edge, left, top, W, H, R, first;
+    uint32_t accent;
+};
+static void hero_rows(void *ctx, int from, int to) {
+    const struct hero_job *job = ctx;
+    struct app *a = job->a;
+    const uint32_t *im = job->im;
+    const int edge = job->edge, left = job->left, top = job->top, W = job->W, H = job->H, R = job->R;
+    for (int j = job->first + from; j < job->first + to; j++) {
         int dy = j < R ? R - j : j >= H - R ? j - H + R + 1 : 0;
         int cut = dy ? R - (int)sqrtf(R * R - dy * dy) : 0;
         float v = (float)j / H;
@@ -793,11 +1042,22 @@ static void hero(struct app *a, int x, int w, int h, int offset, const struct so
             for (int n = 0; n < 4; n++)
                 if (i >= lo[n] && i < hi[n]) {
                     weight[n] = (int)lerp(bands[n][4], bands[n][5], u);
-                    over(&pixel, LIME, weight[n]);
+                    over(&pixel, job->accent, weight[n]);
                 }
             a->overlay[(size_t)(top + j) * a->width + left + i] = pixel;
         }
     }
+}
+static void hero(struct app *a, int x, int w, int h, int offset, const struct song *s) {
+    int edge;
+    const uint32_t *im = panorama(a, s, &edge);
+    int left = pixels(a, x), top = pixels(a, 78 - offset);
+    int W = clamp(pixels(a, w), 0, (int)a->width - left);
+    int H = pixels(a, h), R = pixels(a, 22);
+    int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
+    int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
+    struct hero_job job = {a, im, edge, left, top, W, H, R, start, LIME};
+    record(a, hero_rows, &job, sizeof job, top + start, end - start);
 }
 static void draw_rows(struct app *a, int x, int end, int start, int first, int count) {
     const struct list *l = &a->tabs[a->page];
@@ -893,6 +1153,7 @@ static void slide_banner(struct app *a, int x, int end, int offset) {
     struct graphics *g = a->ui;
     int delta = (offset - g->spot.offset) * (int)a->scale;
     if (!delta) return;
+    ops_flush(a); // moves pixels drawn so far
     int rows = (g->spot.height - offset) * (int)a->scale;
     int pitch = a->width;
     size_t bytes = (size_t)(end - x) * a->scale * sizeof *a->overlay;
@@ -1017,6 +1278,7 @@ static void sheet(struct app *a, int w, int h) {
     float shade = a->motion ? a->motion->shade : c->sheet != HIDDEN;
     int dim = (int)lroundf(shade * (a->glass ? 153 : 172));
     if (c->sheet == HIDDEN) {
+        sheet_closed(a);
         if (dim) box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
         return;
     }
@@ -1105,8 +1367,9 @@ static void sheet(struct app *a, int w, int h) {
     int cue = words ? lyrics_current(a) : -1;
     int length = words ? lyrics_count(a) : c->count;
     int limit = length > shown ? length - shown : 0;
-    int first = clamp(words ? cue - shown / 2 : c->top, 0, limit);
-    int offset = clamp(motion_list(a->motion, first * 48, 48), 0, limit * 48);
+    int offset = words ? clamp(motion_list(a->motion, clamp(cue - shown / 2, 0, limit) * 48, 48), 0,
+                               limit * 48)
+                       : sheet_offset(a, length, shown, 48);
     a->ui->clip_top = y + head;
     a->ui->clip_bottom = y + head + shown * 48;
     for (int n = offset / 48; n < length && n * 48 < offset + shown * 48; n++) {
@@ -1239,17 +1502,15 @@ static void clear_overlay(struct app *a) {
         const size_t pitch = a->width, top = 78 * a->scale;
         size_t bottom = top + (g->spot.height - g->spot.offset) * a->scale;
         size_t left = g->spot.left * a->scale, right = (a->width / a->scale - 30) * a->scale;
-        memset(a->overlay, 0, top * pitch * sizeof *a->overlay);
-        for (size_t j = top; j < bottom; j++) {
-            uint32_t *row = a->overlay + j * pitch;
-            memset(row, 0, left * sizeof *row);
-            memset(row + right, 0, (pitch - right) * sizeof *row);
-        }
-        memset(a->overlay + bottom * pitch, 0, (a->height - bottom) * pitch * sizeof *a->overlay);
+        fill_rect(a, 0, 0, (int)pitch, (int)top, 0);
+        fill_rect(a, 0, (int)top, (int)left, (int)bottom, 0);
+        fill_rect(a, (int)right, (int)top, (int)pitch, (int)bottom, 0);
+        fill_rect(a, 0, (int)bottom, (int)pitch, (int)a->height, 0);
         return;
     }
     g->spot.height = 0;
-    memset(a->overlay, 0, (size_t)a->width * a->height * sizeof *a->overlay);
+    // Each band clears its rows in cache just before the jobs drawing on them.
+    fill_rect(a, 0, 0, (int)a->width, (int)a->height, 0);
 }
 #include "preferences_view.h"
 void compose(struct app *a) {
@@ -1281,6 +1542,7 @@ void compose(struct app *a) {
     }
     deck(a, w, h);
     sheet(a, w, h);
+    ops_flush(a);
     if (a->controls->sheet != HIDDEN || (a->motion && a->motion->shade)) a->ui->spot.height = 0;
 }
 
