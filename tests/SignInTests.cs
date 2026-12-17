@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using PearMusic;
 
@@ -27,6 +28,7 @@ internal static class SignInTests
         }
         PlayerFlow().GetAwaiter().GetResult();
         LibraryFlow().GetAwaiter().GetResult();
+        IdleFlow().GetAwaiter().GetResult();
         VideoFlow().GetAwaiter().GetResult();
     }
 
@@ -52,7 +54,7 @@ internal static class SignInTests
 
     // Test only the managed orchestration here. The Node tests run the actual
     // scripts against simulated page controls, media elements and MusicKit.
-    private sealed class Page : IMusicSurface
+    private sealed class Page : IMusicSurface, ISuspendableMusicSurface
     {
         public bool IsOpen { get; private set; }
         public bool Interactive { get; private set; }
@@ -66,14 +68,21 @@ internal static class SignInTests
         public bool RejectSpeed;
         public int Starts, SignIns;
         public readonly List<string> Pages = [];
-        public readonly List<string> Requests = [];
-        public TaskCompletionSource<JsonNode?>? Delayed;
+        public readonly ConcurrentQueue<string> Requests = new();
+        public TaskCompletionSource<JsonNode?>? Delayed, Authorization;
+        public bool CheckingAuthorization;
         public event Action? DocumentChanged;
 
         public void Disconnect()
         {
             Playing = VideoPlaying = VideoLoaded = IsOpen = Visible = false;
             DocumentChanged?.Invoke();
+        }
+
+        public Task SuspendAsync()
+        {
+            IsOpen = false;
+            return Task.CompletedTask;
         }
 
         public Task Navigate(string url, bool interactive)
@@ -92,9 +101,11 @@ internal static class SignInTests
         {
             if (!isolated && script.LastIndexOf("(...[", StringComparison.Ordinal) is var start && start >= 0)
             {
+                Check(script.StartsWith("globalThis.pearKit?.request(") && script.Length < 1024,
+                    "small library call without resending the session adapter");
                 var args = JsonNode.Parse(script[(start + 4)..^1])!.AsArray();
+                Requests.Enqueue((string)args[1]!);
                 Check((string?)args[0] == "GET" && args[2] == null, "read-only player request");
-                Requests.Add((string)args[1]!);
                 if (Delayed != null) return Delayed.Task;
                 return Value(JsonNode.Parse("""{"ok":true,"data":{"data":[{"id":"th"}]}}"""));
             }
@@ -120,6 +131,11 @@ internal static class SignInTests
             }
             if (!isolated && script.StartsWith("globalThis.pearKit?.read("))
             {
+                if (Authorization is { } held)
+                {
+                    CheckingAuthorization = true;
+                    return held.Task;
+                }
                 var args = JsonNode.Parse("[" + script.Split('(')[1][..^1] + "]")!.AsArray();
                 var phase = "idle";
                 if (args.Count == 7)
@@ -222,6 +238,70 @@ internal static class SignInTests
         Check((await late)["error"] != null && player.LibraryConnection(null) == null, "ignore results after a disconnect");
         Check((await session.Library(0, false, "albums", "", CancellationToken.None))["error"] != null &&
             page.Requests.Count == 2, "no further requests from a previous session");
+    }
+
+    private static async Task Until(Func<bool> ready)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        while (!ready()) await Task.Delay(20, cts.Token);
+    }
+
+    private static async Task IdleFlow()
+    {
+        const int idle = 200;
+        var page = new Page { Authorized = true };
+        await using var player = new ApplePlayer(page, idleMilliseconds: idle) { Market = "us" };
+        await player.EnsurePlayer();
+        await Until(() => player.Authorized);
+        var session = player.LibraryConnection(null) ?? throw new Exception("Missing library connection");
+        await Until(() => !page.IsOpen);
+        Check(player.Authorized && player.LibraryConnection(null) == session,
+            "sleep retains the library without a running browser");
+
+        // Hold the first authorization check so a canceled mutation cannot
+        // slip through during a wake shared by two collection requests.
+        using var cancel = new CancellationTokenSource();
+        page.Authorization = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.Delayed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var songs = session.Library(0, false, "songs", "", default);
+        var albums = session.Library(0, false, "albums", "", default);
+        var write = session.AddToPlaylist("p.test", ["123"], cancel.Token);
+        await Until(() => page.CheckingAuthorization);
+        cancel.Cancel();
+        bool sentEarly = !page.Requests.IsEmpty;
+        page.Authorization.SetResult(new JsonObject { ["authorized"] = true });
+        page.Authorization = null;
+        try { await write.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OperationCanceledException) { }
+        await Until(() => page.Requests.Count >= 2);
+        await Task.Delay(3 * idle);
+        Check(!sentEarly && write.IsCanceled && page.Requests.Count == 2 &&
+            page.IsOpen && page.Modes.SequenceEqual([false, false]), "one wake, no early dispatch or sleep during requests");
+        page.Delayed.SetResult(JsonNode.Parse("""{"ok":true,"data":{"data":[]}}"""));
+        var replies = await Task.WhenAll(songs, albums).WaitAsync(TimeSpan.FromSeconds(5));
+        Check(replies.All(r => r["error"] == null) && player.LibraryConnection(null) == session,
+            "concurrent reads resume on the original library connection");
+        await Until(() => !page.IsOpen);
+
+        await player.PlayTrack(CatalogLink.Track("123", []));
+        await Until(() => player.Playing);
+        await player.Pause();
+        await Task.Delay(3 * idle);
+        Check(page.IsOpen && !page.Interactive && !player.Playing && page.Starts == 1 && player.Track.Count != 0,
+            "a track wakes the hidden player and pause keeps the selection ready");
+        await player.Stop();
+        await Until(() => !page.IsOpen);
+
+        page.Authorized = false;
+        var expired = await session.Library(0, false, "songs", "", default).WaitAsync(TimeSpan.FromSeconds(7));
+        Check(expired["error"] != null && page.Requests.Count == 2 && player.LibraryConnection(null) == null,
+            "expired authorization on wake invalidates the cached library before dispatch");
+        await Until(() => !page.IsOpen);
+        Check(!player.Authorized && page.SignIns == 0, "a guest can sleep without opening sign-in");
+        await player.Browse("https://music.apple.com/us/radio");
+        await Until(() => !player.Checking);
+        await Task.Delay(3 * idle);
+        Check(page.IsOpen && page.Visible && page.Interactive, "explicitly opened windows stay open");
     }
 
     private static async Task PlayerFlow()
@@ -337,11 +417,6 @@ internal static class SignInTests
         var login = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         player.LoginRequired += () => login.TrySetResult();
         var timeout = TimeSpan.FromSeconds(7);
-        async Task Until(Func<bool> ready)
-        {
-            using var cts = new CancellationTokenSource(timeout);
-            while (!ready()) await Task.Delay(20, cts.Token);
-        }
         await player.PlayTrack(CatalogLink.Video("456", "th", []));
         await login.Task.WaitAsync(timeout);
         Check(page.Visible && !page.VideoLoaded && !player.Preview, "no guest video previews");

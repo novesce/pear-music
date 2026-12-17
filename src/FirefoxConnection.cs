@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.WebSockets;
@@ -16,6 +17,7 @@ internal sealed class FirefoxConnection : IAsyncDisposable
     private bool verified;
     private readonly ClientWebSocket socket = new();
     private readonly SemaphoreSlim writer = new(1);
+    private readonly CommandBuffer command = new();
     private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonObject>> pending = new();
     private int sequence;
     private Task? reader;
@@ -87,51 +89,131 @@ internal sealed class FirefoxConnection : IAsyncDisposable
         throw new IOException("Close any other Pear Firefox windows and retry.");
     }
 
+    private const int InitialSize = 8192, MaxRetained = 65536, MaxMessage = 8 * 1024 * 1024;
+
+    // The send semaphore owns the encoded bytes through completion of SendAsync.
+    // Never share a writable buffer with another command or with the receiver.
+    internal sealed class CommandBuffer
+    {
+        private ArrayBufferWriter<byte> bytes = new(InitialSize);
+        private readonly Utf8JsonWriter json;
+        private static readonly object Empty = new { };
+
+        internal CommandBuffer() => json = new(bytes);
+
+        internal ReadOnlyMemory<byte> Encode(int id, string method, object? args)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("id"u8, id);
+            json.WriteString("method"u8, method);
+            json.WritePropertyName("params"u8);
+            JsonSerializer.Serialize(json, args ?? Empty);
+            json.WriteEndObject();
+            json.Flush();
+            return bytes.WrittenMemory;
+        }
+
+        internal void Clear()
+        {
+            // Commit any partial output from a failed serializer before wiping it.
+            if (json.BytesPending != 0) json.Flush();
+            bytes.Clear();
+            if (bytes.Capacity > MaxRetained) bytes = new(InitialSize);
+            json.Reset(bytes);
+        }
+    }
+
     internal async Task<JsonObject> Call(string method, object? args = null)
     {
         if (!Running) throw new IOException("Firefox player closed.");
         int id = Interlocked.Increment(ref sequence);
-        var data = JsonSerializer.SerializeToUtf8Bytes(new { id, method, @params = args ?? new { } });
         var response = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = response;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
             await writer.WaitAsync(timeout.Token).ConfigureAwait(false);
-            try { await socket.SendAsync(data.AsMemory(), WebSocketMessageType.Text, true, timeout.Token).ConfigureAwait(false); }
-            finally { writer.Release(); }
+            try
+            {
+                var data = command.Encode(id, method, args);
+                await socket.SendAsync(data, WebSocketMessageType.Text, true, timeout.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                command.Clear();
+                writer.Release();
+            }
             return await response.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
         }
         finally { pending.TryRemove(id, out _); }
     }
 
+    internal sealed class MessageBuffer
+    {
+        private byte[] bytes = new byte[InitialSize];
+        private int used;
+        internal Memory<byte> Remaining => bytes.AsMemory(used);
+
+        internal JsonElement? Append(int count, bool complete)
+        {
+            used += count;
+            if (used > MaxMessage) throw new IOException("Firefox player message too large.");
+            if (complete)
+            {
+                // Parse owns a copy. Replies and posted UI events can outlive
+                // both the next ReceiveAsync and the entire connection.
+                var result = JsonElement.Parse(bytes.AsSpan(0, used));
+                Clear();
+                return result;
+            }
+            if (used == bytes.Length)
+            {
+                // Leave room to distinguish an empty final frame at exactly
+                // the limit from an oversized continuation.
+                var larger = new byte[used >= MaxMessage / 2 ? MaxMessage + 1 : used * 2];
+                bytes.CopyTo(larger, 0);
+                bytes.AsSpan().Clear();
+                bytes = larger;
+            }
+            return null;
+        }
+
+        internal void Clear()
+        {
+            bytes.AsSpan(0, used).Clear();
+            used = 0;
+            if (bytes.Length > MaxRetained) bytes = new byte[InitialSize];
+        }
+    }
+
     private async Task Read()
     {
+        var message = new MessageBuffer();
         try
         {
-            using var message = new MemoryStream();
-            byte[] buffer = new byte[32768];
             while (socket.State == WebSocketState.Open)
             {
-                var part = await socket.ReceiveAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false);
-                if (part.MessageType != WebSocketMessageType.Text || message.Length + part.Count > 8 * 1024 * 1024) break;
-                message.Write(buffer, 0, part.Count);
-                if (!part.EndOfMessage) continue;
-                var json = JsonNode.Parse(message.GetBuffer().AsSpan(0, (int)message.Length))!.AsObject();
-                message.SetLength(0);
-                if (json["id"] is JsonValue id && pending.TryRemove((int)id, out var reply))
+                var part = await socket.ReceiveAsync(message.Remaining, CancellationToken.None).ConfigureAwait(false);
+                if (part.MessageType != WebSocketMessageType.Text) break;
+                if (message.Append(part.Count, part.EndOfMessage) is not { } json) continue;
+                if (json.TryGetProperty("id"u8, out var id) && id.ValueKind == JsonValueKind.Number &&
+                    id.TryGetInt32(out var key) && pending.TryGetValue(key, out var reply))
                 {
-                    if ((string?)json["type"] == "success") reply.TrySetResult(json["result"]!.AsObject());
+                    if (json.TryGetProperty("type"u8, out var type) && type.ValueEquals("success"u8) &&
+                        json.TryGetProperty("result"u8, out var result) && result.ValueKind == JsonValueKind.Object)
+                        reply.TrySetResult(JsonObject.Create(result)!);
                     else reply.TrySetException(new IOException("Firefox could not complete the player operation."));
                 }
-                else if (json["method"] is JsonValue method && json["params"] is JsonObject args)
-                    Message?.Invoke((string)method!, args);
+                else if (json.TryGetProperty("method"u8, out var method) && method.ValueKind == JsonValueKind.String &&
+                         json.TryGetProperty("params"u8, out var args) && args.ValueKind == JsonValueKind.Object)
+                    Message?.Invoke(method.GetString()!, JsonObject.Create(args)!);
             }
         }
         catch (Exception e) when (e is WebSocketException or IOException or OperationCanceledException
             or InvalidOperationException or JsonException) { }
         finally
         {
+            message.Clear();
             socket.Abort();
             foreach (var call in pending.Values) call.TrySetException(new IOException("Firefox player closed."));
             Message?.Invoke("Disconnected", new());

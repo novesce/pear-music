@@ -75,6 +75,40 @@ internal static class GlassParity
         Console.WriteLine($"Glass parity on {gl.Renderer} over {tested.Count} looks and {frames} frames. " +
                           $"{differences}/{pixels} pixels differ, max channel error {worst}.");
         if (differences > 0) throw new InvalidOperationException("Glass output differs from the Rust reference.");
+        CheckPanelBuffers(gl);
+    }
+
+    private static void CheckPanelBuffers(GlassDevice gl)
+    {
+        // Never let native glReadPixels write outside a caller-owned span.
+        uint target = gl.Texture(2, 2);
+        try
+        {
+            gl.Read(target, stackalloc float[15]);
+            throw new Exception("Glass readback accepted a short destination.");
+        }
+        catch (ArgumentException) { }
+        finally { gl.Delete(target); }
+
+        // Measure the same two panes as the desktop after warming the JIT and
+        // shader cache. The displayed rasters must survive their render jobs.
+        var field = LiquidGlass.Backdrop(413, 286, 0xff112233, 0xffbeef, null, .7f);
+        var renderer = new LiquidGlass(413, 286, field);
+        var rail = new LiquidGlass.Surface(222, 835, 28, new(4, 26), new(59, 223), 0xff111111, .7f, false);
+        var dock = new LiquidGlass.Surface(1520, 115, 35, new(4, 252), new(405, 30), 0xff191919,
+            .7f, false, GlassRole.Dock);
+        var expected = renderer.Render(rail, device: gl);
+        _ = renderer.Render(dock, device: gl);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var sidebar = renderer.Render(rail, device: gl);
+        var player = renderer.Render(dock, device: gl);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        long output = (sidebar.Length + player.Length) * sizeof(uint);
+        if (!expected.AsSpan().SequenceEqual(sidebar) || ReferenceEquals(expected, sidebar))
+            throw new Exception("A later panel overwrote a retained glass bitmap.");
+        Console.WriteLine($"Glass pair allocated {allocated} managed bytes, including {output} bytes of output.");
+        if (allocated > output + 64 * 1024)
+            throw new Exception("Excess managed allocations during glass rendering.");
     }
 
     private static uint[] ReadRaster(BinaryReader reader, int pixels)

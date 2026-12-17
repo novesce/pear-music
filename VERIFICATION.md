@@ -83,8 +83,11 @@ These tests use a simulated subscription session.
 
 The optional Firefox check requires network access and uses a temporary
 profile. It loads the Apple Music home page, checks that the notification
-channel is isolated from the page, and triggers a media event with a silent
-canvas stream. It leaves the signed-in profile alone and plays no song.
+channel is isolated from the page, and checks the embedded library adapter.
+A canvas video stream must stay blocked while a muted Web Audio stream
+plays and delivers an event. The test suspends and relaunches Firefox,
+then verifies that the new audio tab still blocks video. It leaves the
+signed-in profile alone and plays no song.
 
 ```bash
 PEAR_TEST_FIREFOX=1 dotnet run --project tests/Tests.csproj -c Release -- --check-surfaces
@@ -94,6 +97,12 @@ To check a subscription separately, start a song in Pear and press
 **Ctrl+I**. Look for Firefox under **Engine**. Check that playback
 continues past the preview, try a pause and a seek, then switch tracks
 twice. A guest check alone cannot verify subscription playback.
+
+The managed suite also simulates overlapping library reads, a canceled
+write during a cold restart, expired authorization and paused playback.
+It checks that only an idle hidden window closes, and that waking it
+does not submit requests before a fresh authorization check. See the
+[performance audit](docs/PERFORMANCE.md) for the measurement procedure.
 
 ## Song switching
 

@@ -23,20 +23,45 @@ internal static class PlayerSurfaceTests
         var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         player.MediaChanged += () => wake.TrySetResult();
         await player.Navigate("https://music.apple.com/us/home", false);
+        Check((bool?)await player.Evaluate(ApplePlayer.Kit) == true &&
+            (bool?)await player.Evaluate("typeof globalThis.pearKit.request === 'function'") == true,
+            "attach the validated library adapter once per document");
         Check((bool?)await player.Evaluate("Promise.resolve(window === window.top)") == true, "real async bridge");
         Check((bool?)await player.Evaluate("typeof globalThis.pearMediaChanged === 'undefined'") == true, "main world isolation");
         Check((bool?)await player.Evaluate("""
-            (() => {
-                if (typeof globalThis.pearMediaChanged !== 'function') return false;
+            (async () => {
                 const video = document.createElement('video');
                 document.documentElement.appendChild(video);
-                const canvas = document.createElement('canvas');
-                canvas.getContext('2d').fillRect(0, 0, 10, 10);
-                video.srcObject = canvas.captureStream(1);
-                return true;
+                video.src = 'data:video/mp4,';
+                video.autoplay = true;
+                video.srcObject = document.createElement('canvas').captureStream(1);
+                video.load();
+                await video.play();
+                return video.paused && !video.src && !video.srcObject && !video.currentSrc &&
+                    video.readyState === 0 && video.preload === 'none' && !video.autoplay;
             })()
-            """, true) == true, "real transport binding");
+            """) == true, "video guard runs in the headless page before playback");
+        Check((bool?)await player.Evaluate("typeof globalThis.pearMediaChanged === 'function'", true) == true,
+            "real transport binding");
+        // A muted, silent audio stream must still start and signal through
+        // the transport world when headless video is suppressed.
+        Check((bool?)await player.Evaluate("""
+            (async () => {
+                const audio = document.createElement('audio');
+                document.documentElement.appendChild(audio);
+                const context = new AudioContext();
+                audio.muted = true;
+                audio.srcObject = context.createMediaStreamDestination().stream;
+                await audio.play();
+                return !audio.paused && audio.readyState > 0;
+            })()
+            """) == true, "hidden audio is playable");
         await wake.Task.WaitAsync(TimeSpan.FromSeconds(8));
-        Console.WriteLine("Firefox passed the isolated media event check.");
+        await player.SuspendAsync();
+        Check(!player.IsOpen, "idle Firefox released");
+        await player.Navigate("https://music.apple.com/us/home", false);
+        Check((bool?)await player.Evaluate("!!HTMLVideoElement.prototype[Symbol.for('Pear.HiddenMedia')]") == true,
+            "new hidden session keeps video disabled");
+        Console.WriteLine("Firefox passed hidden video, isolated audio, suspend and restart checks.");
     }
 }

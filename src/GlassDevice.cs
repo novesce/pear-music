@@ -353,12 +353,19 @@ internal sealed unsafe class GlassDevice : IDisposable
 
     internal float[] Read(uint target, int level = 0)
     {
-        var (w, h) = Target(target, level);
+        var (w, h) = Describe(target).Size(level);
         float[] rgba = GC.AllocateUninitializedArray<float>(w * h * 4);
+        Read(target, rgba, level);
+        return rgba;
+    }
+
+    internal void Read(uint target, Span<float> rgba, int level = 0)
+    {
+        var (w, h) = Target(target, level);
+        if (rgba.Length != w * h * 4) throw new ArgumentException("RGBA dimensions differ.", nameof(rgba));
         fixed (float* data = rgba)
             glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, data);
         Check();
-        return rgba;
     }
 
     public void Dispose()

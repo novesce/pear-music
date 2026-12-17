@@ -343,6 +343,21 @@ Playback and media keys stay in Pear. Sign-in and video playback use a
 visible Apple window. Opening your library, favorites or radio can start
 the player in the background. Browsing public charts and searching do not.
 
+### Background resource use
+
+The hidden player blocks video playback and skips remote artwork and fonts
+inside its Apple Music tab. Pear displays covers itself. Choosing a music
+video opens a regular player window where video works normally.
+
+After 45 seconds with no track selected or library requests in progress,
+Pear closes the hidden Firefox process. Your library stays on screen.
+The next request or song restarts Firefox and checks the sign-in again,
+which can take a few seconds. **Pause** keeps the selected track ready to
+resume. **Stop** clears the track and lets the player close when idle.
+Sign-in windows and other Firefox profiles are unaffected.
+
+See the [performance audit and measurements](docs/PERFORMANCE.md).
+
 ### Account and playback help
 
 Full songs require an active Apple Music subscription, an authorized

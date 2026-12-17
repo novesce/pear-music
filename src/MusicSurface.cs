@@ -1,13 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace PearMusic;
 
-internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, IMediaEvents
+internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, IMediaEvents, ISuspendableMusicSurface
 {
     private readonly SemaphoreSlim navigation = new(1);
     private FirefoxConnection? connection;
     private string? tab;
+    private ScriptWorld? page, transport;
+
+    // Each tab has two independent script worlds. Cache only their state
+    // reads. Never cache a command containing a private library request.
+    private sealed class ScriptWorld(string context, bool isolated)
+    {
+        internal object Target { get; } = isolated ? new { context, sandbox = "Pear.Transport" } : new { context };
+        private string? lastRead;
+        private object? lastCall;
+
+        internal object Evaluation(string script)
+        {
+            if (lastCall != null && ReferenceEquals(script, lastRead)) return lastCall;
+            var call = new
+            {
+                target = Target, awaitPromise = true, userActivation = true,
+                expression = "(location.origin === 'https://music.apple.com' && window === window.top) ? Promise.resolve((\n" +
+                             script + "\n)).then(value => JSON.stringify(value)) : null"
+            };
+            if (script.StartsWith(isolated ? "globalThis.pear?.read(" : "globalThis.pearKit?.read(", StringComparison.Ordinal))
+            {
+                lastRead = script;
+                return lastCall = JsonSerializer.SerializeToElement(call);
+            }
+            return call;
+        }
+    }
     private bool musicPage, disposed;
     public bool Interactive { get; private set; }
     private int document;
@@ -139,6 +167,18 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         var blank = tree["contexts"]!.AsArray().OfType<JsonObject>().FirstOrDefault(t =>
             (string?)t["url"] == "about:blank" && t["originalOpener"] == null && t["parent"] == null);
         tab = (string?)blank?["context"] ?? throw new IOException("Couldn’t open the Firefox player tab.");
+        page = new(tab, false);
+        transport = new(tab, true);
+        if (!interactive)
+        {
+            // Install before navigation, including storefront redirects. Only
+            // this private, audio-only tab receives the video guard.
+            await c.Call("script.addPreloadScript", new
+            {
+                contexts = new[] { tab },
+                functionDeclaration = ApplePlayer.Script("HiddenMedia")
+            });
+        }
         await c.Call("session.subscribe", new
         {
             events = new[] { "browsingContext.navigationCommitted", "browsingContext.contextDestroyed" },
@@ -170,10 +210,9 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
     {
         if (!IsOpen || !musicPage || disposed) return null;
         int before = document;
-        var target = new JsonObject { ["context"] = tab };
+        var world = (isolated ? transport : page)!;
         if (isolated)
         {
-            target["sandbox"] = "Pear.Transport";
             if (signals && !observing)
             {
                 observing = true;
@@ -181,7 +220,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
                 {
                     var result = await connection!.Call("script.callFunction", new
                     {
-                        target, awaitPromise = false,
+                        target = world.Target, awaitPromise = false,
                         functionDeclaration = "(notify) => { if (location.origin !== 'https://music.apple.com' || window !== window.top) return; " +
                             "globalThis.pearMediaChanged = notify;\n" + MediaObserver.Install + "\n}",
                         arguments = new[] { new { type = "channel", value = new { channel = Channel } } }
@@ -193,12 +232,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
             }
         }
         if (before != document || !IsOpen || disposed) return null;
-        var response = await connection!.Call("script.evaluate", new
-        {
-            target, awaitPromise = true, userActivation = true,
-            expression = "(location.origin === 'https://music.apple.com' && window === window.top) ? Promise.resolve((\n" +
-                         script + "\n)).then(value => JSON.stringify(value)) : null"
-        });
+        var response = await connection!.Call("script.evaluate", world.Evaluation(script));
         if (before != document || !musicPage || disposed || (string?)response["type"] != "success" ||
             (string?)response["result"]?["type"] != "string") return null;
         return JsonNode.Parse((string)response["result"]!["value"]!);
@@ -215,6 +249,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         var old = connection;
         connection = null;
         tab = null;
+        page = transport = null;
         observerRealm = null;
         observing = signals = musicPage = false;
         document++;
@@ -228,6 +263,13 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         await Task.Yield();
         await navigation.WaitAsync();
         try { if (source == connection) await Close(); }
+        finally { navigation.Release(); }
+    }
+
+    public async Task SuspendAsync()
+    {
+        await navigation.WaitAsync();
+        try { if (!disposed && !Interactive) await Close(); }
         finally { navigation.Release(); }
     }
 

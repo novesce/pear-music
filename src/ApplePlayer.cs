@@ -12,6 +12,11 @@ internal interface IMediaEvents
     event Action? MediaChanged;
 }
 
+internal interface ISuspendableMusicSurface
+{
+    Task SuspendAsync();
+}
+
 internal interface IMusicSurface : IAsyncDisposable
 {
     bool IsOpen { get; }
@@ -26,10 +31,12 @@ internal interface IMusicSurface : IAsyncDisposable
 // form, session and protected audio stay inside Apple's page in MusicSurface.
 internal sealed class ApplePlayer : IAsyncDisposable
 {
-    private static readonly string Kit = Script("MusicKit");
+    // Bind the route validator once per document. Library reads and writes
+    // then send just the three arguments. No credentials leave MusicKit.
+    internal static readonly string Kit = Script("MusicKit") +
+        "\n&& ((globalThis.pearKit.request = (\n" + Script("Session") + "\n)), true)";
     private static readonly string Transport = Script("Transport");
-    private static readonly string Session = Script("Session");
-    private static string Script(string name)
+    internal static string Script(string name)
     {
         var type = typeof(ApplePlayer);
         using var input = type.Assembly.GetManifestResourceStream($"{type.Namespace}.src.Apple.{name}.js")
@@ -48,6 +55,11 @@ internal sealed class ApplePlayer : IAsyncDisposable
     private bool pending, resumeAfterLogin, changedStore;
     private int document, serial, preparing;
     private long checkBy, loginBy, playBy, grace, lastRead;
+    private readonly int idleMilliseconds;
+    private long idleSince;
+    private int libraryCalls;
+    private bool suspended;
+    private TaskCompletionSource<bool>? restoring;
     private double volume = 0.7, speed = 1;
     private bool speedWarning, endArmed;
     private static long Now => Environment.TickCount64;
@@ -101,8 +113,9 @@ internal sealed class ApplePlayer : IAsyncDisposable
     public event Action? Changed, Finished, LoginRequired;
     public event Action<string>? Issue;
 
-    internal ApplePlayer(IMusicSurface surface)
+    internal ApplePlayer(IMusicSurface surface, int idleMilliseconds = 45000)
     {
+        this.idleMilliseconds = Math.Max(1, idleMilliseconds);
         this.surface = surface;
         surface.DocumentChanged += DocumentChanged;
         if (surface is IMediaEvents events) events.MediaChanged += Wake;
@@ -144,12 +157,24 @@ internal sealed class ApplePlayer : IAsyncDisposable
         else ResetDocument();
     }
 
+    private void CompleteRestore(bool authorized)
+    {
+        var waiter = restoring;
+        restoring = null;
+        waiter?.TrySetResult(authorized);
+    }
+
     private void ResetDocument()
     {
         if (!active || lifetime.IsCancellationRequested) return;
         document++;
+        // Only our own first navigation after a deliberate sleep may keep
+        // the cached library. A later reload or disconnect invalidates it.
+        if (restoring != null && (!navigating && !surface.IsOpen || checkedSession))
+            CompleteRestore(false);
         bool hadAccount = Authorized;
-        Authorized = false;
+        if (restoring == null) Authorized = false;
+        idleSince = 0;
         endArmed = attached = checkedSession = Playing = Preview = ProtectedAudio = false;
         RadioSong = null;
         VideoWidth = VideoHeight = 0;
@@ -171,7 +196,12 @@ internal sealed class ApplePlayer : IAsyncDisposable
             if (ensure && active && surface.IsOpen &&
                 (interactive == null || interactive == surface.Interactive)) return;
             navigating = active = true;
-            Authorized = false;
+            CompleteRestore(false);
+            if (suspended && ensure && Authorized && interactive != true)
+                restoring = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            else Authorized = false;
+            suspended = false;
+            checkedSession = false;
             Duration = Position = 0;
             SessionError = "";
             ResetDocument();
@@ -197,38 +227,80 @@ internal sealed class ApplePlayer : IAsyncDisposable
 
     public Task EnsurePlayer() => Open(Home, ensure: true);
 
-    // A personal API connection has priority. Otherwise, bind library work to
-    // this signed-in document. Never carry old account state across a reload.
+    // Keep the library view during a deliberate sleep. Its cached sign-in
+    // alone cannot authorize a request or queue a song in a new document.
+    private bool CanSleep => surface is ISuspendableMusicSurface && active && !navigating &&
+        surface.IsOpen && !surface.Interactive && attached && checkedSession && !Checking &&
+        !SigningIn && !loginWindow && !resumeAfterLogin && !pending && !Playing && Track.Count == 0 &&
+        libraryCalls == 0 && restoring == null && !lifetime.IsCancellationRequested;
+
+    private async Task SleepIfIdle()
+    {
+        if (!CanSleep) { idleSince = 0; return; }
+        if (idleSince == 0) idleSince = Now;
+        if (Now - idleSince < idleMilliseconds || !navigation.Wait(0)) return;
+        try
+        {
+            if (!CanSleep) return;
+            // Mark the document stale before releasing its process. The next
+            // Open waits for the same navigation lock before reusing the profile.
+            active = attached = false;
+            suspended = true;
+            document++;
+            await ((ISuspendableMusicSurface)surface).SuspendAsync();
+        }
+        catch (Exception)
+        {
+            Fail("Couldn’t close the idle Apple Music player. Reconnect to try again.");
+        }
+        finally { navigation.Release(); }
+    }
+
+    private async Task<JsonObject> LibraryRequest(AppleApi session, HttpMethod method, string path,
+        string? body, CancellationToken token)
+    {
+        bool SameAccount() => !lifetime.IsCancellationRequested && Authorized && librarySession == session;
+        bool Ready() => SameAccount() && active && !navigating && surface.IsOpen && restoring == null;
+        token.ThrowIfCancellationRequested();
+        if (!SameAccount()) throw new IOException("Reconnect Apple Music to load your library.");
+        Interlocked.Increment(ref libraryCalls);
+        idleSince = 0;
+        try
+        {
+            if (suspended) await EnsurePlayer().WaitAsync(token);
+            if (restoring is { } restore && !await restore.Task.WaitAsync(TimeSpan.FromSeconds(32), token))
+                throw new IOException("Reconnect Apple Music to load your library.");
+            token.ThrowIfCancellationRequested();
+            if (!Ready()) throw new IOException("Reconnect Apple Music to load your library.");
+            int before = document;
+            string args = JsonSerializer.Serialize(new[] { method.Method, path, body });
+            var result = await surface.Evaluate("globalThis.pearKit?.request(..." + args + ")")
+                .WaitAsync(TimeSpan.FromSeconds(16), token);
+            token.ThrowIfCancellationRequested();
+            if (before != document || !Ready() || result is not JsonObject reply || reply["ok"] is not JsonValue ok ||
+                !ok.TryGetValue<bool>(out var accepted) || !accepted || reply["data"] is not JsonObject data)
+                throw new IOException("Apple Music couldn’t complete the request. Check your player sign-in.");
+            return data;
+        }
+        catch (Exception e) when (e is not IOException)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new IOException("The Apple Music player did not respond.");
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref libraryCalls) == 0 && Track.Count == 0) Wake();
+        }
+    }
+
+    // A personal API connection takes priority over the player.
     private AppleApi? librarySession;
     internal AppleApi? LibraryConnection(AppleApi? direct)
     {
         if (direct?.Personal == true || !Authorized || lifetime.IsCancellationRequested) return direct;
         if (librarySession != null) return librarySession;
         AppleApi? session = null;
-        session = new AppleApi(async (method, path, body, token) =>
-        {
-            bool Current() => !lifetime.IsCancellationRequested && Authorized && active &&
-                !navigating && surface.IsOpen && librarySession == session;
-            token.ThrowIfCancellationRequested();
-            if (!Current()) throw new IOException("Reconnect Apple Music to load your library.");
-            string args = JsonSerializer.Serialize(new[] { method.Method, path, body });
-            JsonNode? result;
-            try
-            {
-                result = await surface.Evaluate(Session + "(..." + args + ")")
-                    .WaitAsync(TimeSpan.FromSeconds(16), token);
-            }
-            catch (Exception)
-            {
-                token.ThrowIfCancellationRequested();
-                throw new IOException("The Apple Music player did not respond.");
-            }
-            token.ThrowIfCancellationRequested();
-            if (!Current() || result is not JsonObject reply || reply["ok"] is not JsonValue ok ||
-                !ok.TryGetValue<bool>(out var accepted) || !accepted || reply["data"] is not JsonObject data)
-                throw new IOException("Apple Music couldn’t complete the request. Check your player sign-in.");
-            return data;
-        });
+        session = new AppleApi((method, path, body, token) => LibraryRequest(session!, method, path, body, token));
         return librarySession = session;
     }
     public async Task Browse(string url)
@@ -400,6 +472,8 @@ internal sealed class ApplePlayer : IAsyncDisposable
         if (lifetime.IsCancellationRequested) return;
         serial++;
         document++;
+        suspended = false;
+        CompleteRestore(false);
         active = attached = loginWindow = requestedLogin = pending = resumeAfterLogin = Playing = Authorized = false;
         Position = Duration = 0;
         VideoWidth = VideoHeight = 0;
@@ -439,6 +513,7 @@ internal sealed class ApplePlayer : IAsyncDisposable
                         // Navigating or refreshing a player replaces the document and
                         // both script contexts. Wait for the next document to settle.
                         catch (Exception) { attached = false; }
+                        await SleepIfIdle();
                     }
                 }
                 // React promptly at a song boundary. Keep idle and normal
@@ -446,11 +521,43 @@ internal sealed class ApplePlayer : IAsyncDisposable
                 var delay = !active ? Timeout.Infinite :
                     pending && Authorized && Now < playBy - 28500 ? 60 :
                     Playing && !IsStation && Duration > 0 && Duration - Position is >= 0 and < 1.2 ? 80 :
-                    Checking || pending || requestedLogin ? 300 : Playing || SigningIn ? 500 : 1500;
+                    Checking || pending || requestedLogin || restoring != null ? 300 :
+                    Playing || SigningIn ? 500 : surface.Interactive ? 1500 : 5000;
+                if (active && idleSince != 0)
+                    delay = (int)Math.Clamp(idleMilliseconds - (Now - idleSince), 1, delay);
                 await wake.WaitAsync(delay, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    // Most polls have identical inputs. Keep one command per script world,
+    // including the serial so a repeated song still starts a new selection.
+    private readonly record struct TransportRead(double Volume, double? Rate, bool Click);
+    private readonly record struct KitRead(int Serial, string Id, string Station, bool Previews,
+        bool Video, double Volume, double Rate);
+    private TransportRead previousTransport;
+    private KitRead previousKit;
+    private string? transportRead, kitRead;
+
+    private string TransportCommand(TransportRead input)
+    {
+        if (transportRead != null && previousTransport == input) return transportRead;
+        previousTransport = input;
+        var rate = input.Rate is { } speed ? Number(speed) : "null";
+        return transportRead = $"globalThis.pear?.read({Number(input.Volume)},{Bool(input.Click)},{rate})";
+    }
+
+    private string KitCommand(KitRead input)
+    {
+        if (kitRead != null && previousKit == input) return kitRead;
+        previousKit = input;
+        var id = JsonSerializer.Serialize(input.Id);
+        var args = input.Video
+            ? $"\"\",false,\"\",{id},{Number(input.Volume)},{Number(input.Rate)}"
+            : $"{id},{Bool(input.Previews)}" +
+                (input.Station.Length > 0 ? "," + JsonSerializer.Serialize(input.Station) : "");
+        return kitRead = $"globalThis.pearKit?.read({input.Serial},{args})";
     }
 
     private async Task ReadPlayer()
@@ -467,29 +574,28 @@ internal sealed class ApplePlayer : IAsyncDisposable
 
         bool click = requestedLogin && !Authorized && !Checking;
         double requestedSpeed = speed;
-        var rate = Number(requestedSpeed);
-        var audioRate = !IsStation && !IsVideo && Track.Count != 0 ? rate : "null";
-        var info = await surface.Evaluate($"globalThis.pear?.read({Number(volume)},{Bool(click)},{audioRate})", true);
+        double? rate = !IsStation && !IsVideo && Track.Count != 0 ? requestedSpeed : null;
+        var info = await surface.Evaluate(TransportCommand(new(volume, rate, click)), true);
         if (Stale()) return;
         if (info is not JsonObject media) { attached = false; return; }
         AccountStatus = Text(media["status"]);
         if (AccountStatus == "dialog") requestedLogin = false;
         bool previews = AllowPreviews && !IsStation && !IsVideo;
         bool ready = Authorized || previews || (!Checking && AccountStatus == "guest");
-        bool queue = pending && preparing != selection && !SigningIn && ready;
+        bool queue = pending && restoring == null && preparing != selection && !SigningIn && ready;
         var id = queue ? Track["id"]?.ToString() ?? "" : "";
-        var args = IsVideo
-            ? $"\"\",false,\"\",{JsonSerializer.Serialize(id)},{Number(volume)},{rate}"
-            : $"{JsonSerializer.Serialize(id)},{Bool(previews)}" +
-                (queue && IsStation ? "," + JsonSerializer.Serialize(Text(Track["stationId"])) : "");
-        var kit = await surface.Evaluate($"globalThis.pearKit?.read({selection},{args})");
+        var station = queue && IsStation ? Text(Track["stationId"]) : "";
+        var kit = await surface.Evaluate(KitCommand(new(selection, id, station, previews, IsVideo, volume, requestedSpeed)));
         if (Stale() || kit is not JsonObject status) return;
         lastRead = Now;
-        Authorized = (bool?)status["authorized"] == true;
+        bool authorized = (bool?)status["authorized"] == true;
         // A restored player can briefly report guest status. Avoid opening
         // a second sign-in sheet or trying a sample during that interval.
-        if (!checkedSession && !Authorized) grace = Now + 1800;
+        if (!checkedSession && !authorized) grace = Now + 1800;
         checkedSession = true;
+        if (restoring != null && !authorized && Now < grace) return;
+        Authorized = authorized;
+        CompleteRestore(authorized);
         if (Authorized)
         {
             requestedLogin = false;
@@ -643,6 +749,7 @@ internal sealed class ApplePlayer : IAsyncDisposable
         surface.DocumentChanged -= DocumentChanged;
         if (surface is IMediaEvents events) events.MediaChanged -= Wake;
         lifetime.Cancel();
+        CompleteRestore(false);
         await surface.DisposeAsync();
         if (poller != null) await poller;
         lifetime.Dispose();

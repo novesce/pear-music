@@ -119,16 +119,16 @@ internal sealed class LiquidGlass
     private uint[] RenderPanel(GlassDevice device, Surface face, CancellationToken stop)
     {
         int w = face.Width, h = face.Height;
-        var input = GC.AllocateUninitializedArray<uint>(w * h);
+        var pixels = GC.AllocateUninitializedArray<uint>(w * h);
         var step = face.Extent / new Vector2(w, h);
         for (int y = 0; y < h; y++)
         {
             stop.ThrowIfCancellationRequested();
             for (int x = 0; x < w; x++)
-                input[y * w + x] = Pack(Read(sharp, face.Origin + new Vector2(x + .5f, y + .5f) * step));
+                pixels[y * w + x] = Pack(Read(sharp, face.Origin + new Vector2(x + .5f, y + .5f) * step));
         }
 
-        var pixels = GlassPipeline.Render(device, w, h, face.Radius, face.Role, face.Light, input, stop, face.Look, face.Diffusion);
+        GlassPipeline.RenderInPlace(device, w, h, face.Radius, face.Role, face.Light, pixels, stop, face.Look, face.Diffusion);
         // Avalonia clips the brush to its border. At full intensity the
         // composed Rust-equivalent pixels reach the brush unchanged.
         if (face.Strength < 1 || face.TintAmount > 0)
