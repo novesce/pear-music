@@ -51,7 +51,6 @@ internal sealed partial class MainWindow
 
     private void InitGlass()
     {
-        RenderOptions.SetBitmapInterpolationMode(glassScene, BitmapInterpolationMode.HighQuality);
         glassDelay.Tick += (_, _) => { glassDelay.Stop(); RenderGlass(); };
         foreach (var border in new[] { frame, footer, rail })
             border.SizeChanged += (_, _) => RefreshGlass();
@@ -131,6 +130,7 @@ internal sealed partial class MainWindow
             image = new Bitmap(PixelFormat.Bgra8888, AlphaFormat.Unpremul, (nint)ptr,
                 new PixelSize(w, h), new Vector(96, 96), w * 4);
         surfaces.TryGetValue(target, out var old);
+        RenderOptions.SetBitmapInterpolationMode(target, BitmapInterpolationMode.HighQuality);
         target.Background = new ImageBrush(image)
         {
             Stretch = Stretch.Fill,
@@ -162,8 +162,13 @@ internal sealed partial class MainWindow
                 if (!target.IsEffectivelyVisible || target.Bounds.Width < 2 || target.Bounds.Height < 2 ||
                     target.TranslatePoint(new Point(), frame) is not { } origin) return;
                 var size = target.Bounds.Size;
-                double density = Math.Min(1.25, Math.Min(3072 / Math.Max(size.Width, size.Height),
-                    Math.Sqrt(720000 / (size.Width * size.Height))));
+                // Keep fine highlights near display resolution on HiDPI
+                // dialogs. The always-visible rail and player stay small.
+                bool dialog = role == GlassRole.Popover;
+                double desired = dialog ? Math.Max(1.25, RenderScaling * scale) : 1.25;
+                int budget = dialog ? 1_600_000 : 720_000;
+                double density = Math.Min(desired, Math.Min(3072 / Math.Max(size.Width, size.Height),
+                    Math.Sqrt(budget / (size.Width * size.Height))));
                 int pw = Math.Max(2, (int)(size.Width * density)), ph = Math.Max(2, (int)(size.Height * density));
                 double radius = Math.Min(target.CornerRadius.TopLeft, Math.Min(size.Width, size.Height) / 2);
                 panels.Add((target, new(pw, ph, (float)(radius * density),
@@ -200,12 +205,15 @@ internal sealed partial class MainWindow
                 {
                     var field = LiquidGlass.Backdrop(w, h, background, accent, art, strength);
                     var backdrop = new LiquidGlass(w, h, field);
+                    LiquidGlass? dialog = null;
                     List<uint[]> Draw(GlassDevice? device)
                     {
                         var images = new List<uint[]>(panels.Count);
                         foreach (var panel in panels)
                         {
-                            var glass = panel.Target == modal && under != null ? new LiquidGlass(w, h, under) : backdrop;
+                            var glass = backdrop;
+                            if (panel.Target == modal && under != null)
+                                glass = dialog ??= LiquidGlass.DialogBackdrop(w, h, under, panel.Shape.Tint, ratio, token);
                             images.Add(glass.Render(panel.Shape, token, device));
                         }
                         return images;

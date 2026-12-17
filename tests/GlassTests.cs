@@ -24,6 +24,7 @@ internal static class GlassTests
         catch (ArgumentOutOfRangeException) { }
 
         ArtworkWash();
+        CrystalDialog();
         SoftwareLooks();
     }
 
@@ -55,6 +56,33 @@ internal static class GlassTests
                 throw new Exception("Fine checker texture is visible behind the controls.");
         if (plain.All(p => p == plain[0]) || !plain.SequenceEqual(Render(null)))
             throw new Exception("The no-art backdrop should retain its original light gradient.");
+    }
+
+    private static void CrystalDialog()
+    {
+        const int width = 480, height = 288;
+        const uint tint = 0xff202020;
+        foreach (int scale in new[] { 3, 6 })
+        {
+            int w = width / scale, h = height / scale;
+            // White glyph strokes over two broad colors with equal green.
+            var source = Enumerable.Range(0, w * h).Select(i =>
+                i % 4 == 0 && Math.Abs(i / w - h / 2) <= 2 ? 0xffffffffu :
+                i % w < w / 2 ? 0xffc02020u : 0xff2020c0u).ToArray();
+            var original = source.ToArray();
+            var glass = LiquidGlass.DialogBackdrop(w, h, source, tint, 1d / scale);
+            var face = new LiquidGlass.Surface(width, height, 26, Vector2.Zero, new(w, h), tint, 1, false,
+                GlassRole.Popover, GlassLook.Crystal, 0);
+            var row = glass.Render(face).AsSpan(height / 2 * width, width);
+            if (!source.SequenceEqual(original)) throw new Exception("Dialog rendering modified the snapshot.");
+            static int Hue(uint p) => (byte)(p >> 16) - (byte)p;
+            if (Hue(row[width / 4]) < 8 || Hue(row[3 * width / 4]) > -8)
+                throw new Exception("Crystal lost the background colors behind the dialog.");
+            for (int x = width / 8; x < 7 * width / 8; x++)
+                if (Math.Abs((byte)(row[x] >> 8) - (byte)(row[x + scale] >> 8)) > 8 ||
+                    Math.Abs(Hue(row[x]) - Hue(row[x - 1])) > 12)
+                    throw new Exception("Text strokes or hard color steps bled through the Crystal dialog.");
+        }
     }
 
     private static void SoftwareLooks()

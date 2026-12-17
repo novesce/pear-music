@@ -29,7 +29,8 @@ internal sealed class LiquidGlass
         return frost;
     }
 
-    private static void Soften(Vector3[] source, Vector3[] result, int width, int height)
+    private static void Soften(Vector3[] source, Vector3[] result, int width, int height,
+        int radius = 4, CancellationToken stop = default)
     {
         // Two separable boxes approximate a Gaussian. Extend edge pixels
         // rather than importing a dark fringe from outside the window.
@@ -38,16 +39,16 @@ internal sealed class LiquidGlass
         {
             for (int i = 0; i < 2; i++)
             {
-                Blur(i == 0 ? source : result, scratch, width, height, 1, width);
-                Blur(scratch, result, height, width, width, 1);
+                stop.ThrowIfCancellationRequested();
+                Blur(i == 0 ? source : result, scratch, width, height, 1, width, radius);
+                Blur(scratch, result, height, width, width, 1, radius);
             }
         }
         finally { ArrayPool<Vector3>.Shared.Return(scratch); }
     }
 
-    private static void Blur(Vector3[] from, Vector3[] to, int count, int rows, int dx, int dy)
+    private static void Blur(Vector3[] from, Vector3[] to, int count, int rows, int dx, int dy, int radius)
     {
-        const int radius = 4;
         for (int y = 0; y < rows; y++)
         {
             var sum = Vector3.Zero;
@@ -88,6 +89,28 @@ internal sealed class LiquidGlass
         var colors = Array.ConvertAll(pixels, Rgb);
         Soften(colors, colors, CoverSide, CoverSide);
         return colors;
+    }
+
+    // Crystal can sample the original image even at the very edge of the
+    // lens. Filter the whole page before either renderer sees it, so a
+    // sharp heading never reappears beneath the dialog's own text.
+    internal static LiquidGlass DialogBackdrop(int width, int height, uint[] pixels, uint tint,
+        double ratio, CancellationToken stop = default)
+    {
+        stop.ThrowIfCancellationRequested();
+        var page = new LiquidGlass(width, height, pixels);
+        var panel = Rgb(tint);
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            // Snapshots contain premultiplied RGB. Fill missing opacity
+            // with the panel color and limit contrast in both themes.
+            float alpha = (pixels[i] >> 24) / 255f;
+            page.sharp[i] = panel + .4f * (page.sharp[i] - panel * alpha);
+        }
+        // Keep the blur width in logical units when the capture is capped.
+        int radius = Math.Clamp((int)Math.Round(26 * ratio), 1, 26);
+        Soften(page.sharp, page.sharp, width, height, radius, stop);
+        return page;
     }
 
     // Keep a dim, continuous wash behind the controls. A cover is optional.
