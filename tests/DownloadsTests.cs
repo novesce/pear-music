@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Net;
 using System.Text.Json.Nodes;
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class DownloadsTests
 {
@@ -55,14 +55,14 @@ internal static class DownloadsTests
 
     internal static async Task Run()
     {
-        var root = Directory.CreateTempSubdirectory("girlie-downloads-");
+        var root = Directory.CreateTempSubdirectory("pear-downloads-");
         try
         {
             var url = new Uri(root.FullName).AbsoluteUri;
             var server = new Server(Wave());
             using var client = new HttpClient(server);
             var downloads = new Downloads(url, client);
-            var library = Path.Combine(root.FullName, "Girlie Music");
+            var library = Path.Combine(root.FullName, "Pear Music");
             var tracks = JsonNode.Parse(downloads.List())!["tracks"]!.AsArray();
             Check(tracks.Count == 0, "empty library");
 
@@ -134,12 +134,16 @@ internal static class DownloadsTests
                 tracks.Any(t => (string?)t!["title"] == "Artist - Track" && (string?)t!["trackId"] == first) &&
                 tracks.Any(t => (string?)t!["title"] == "Artist - Track (2)" && (string?)t!["trackId"] == "42"),
                 "duplicate titles associated by file after restart");
-            var index = Path.Combine(library, ".girlie-tracks.json");
+            var index = Path.Combine(library, ".pear-tracks.json");
             var contents = File.ReadAllText(index);
             Check(!contents.Contains("private") && !contents.Contains("test.invalid") && !contents.Contains("Artist"),
                 "index excludes source links and names");
             if (OperatingSystem.IsLinux())
                 Check(File.GetUnixFileMode(index) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "private index");
+            var legacyIndex = Path.Combine(library, LegacyData.LegacyIndex);
+            File.Move(index, legacyIndex);
+            Check(Reopen().Count(t => t!["trackId"] != null) == 2, "existing download associations survive the upgrade");
+            File.Move(legacyIndex, index);
             var duplicate = Path.Combine(library, "Artist - Track (2).flac");
             Check(File.ReadAllBytes(duplicate).SequenceEqual(original), "link leaves FLAC unchanged");
             File.Delete(Path.Combine(library, "Artist - Track.flac"));

@@ -8,7 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Interactivity;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -269,11 +269,11 @@ internal sealed partial class MainWindow
         if (deckId != key)
         {
             GlassArtwork(TextOf(song, "artwork"));
-            deckId = key; Title = title.Length > 0 ? title + " · Girlie Music" : "Girlie Music";
+            deckId = key; Title = title.Length > 0 ? title + " · Pear Music" : "Pear Music";
             var name = Txt(title.Length > 0 ? title : "nothing playing", mini ? 16 : 18);
             name.LetterSpacing = -.4;
             var details = Col(2, name,
-                Txt(TextOf(song, "artist", isLocal ? "Downloads" : "Girlie Music"), 13, "#bcb9c3"));
+                Txt(TextOf(song, "artist", isLocal ? "Downloads" : "Pear Music"), 13, "#bcb9c3"));
             if (label != "")
             {
                 var source = Txt(label.ToUpperInvariant(), 10, Accent, true);
@@ -430,23 +430,25 @@ internal sealed partial class MainWindow
         tools.Children.Add(volumeBar);
         tools.Children.Add(Btn("", Mini, "mini", hint: mini ? "Full player" : "Mini player"));
         tools.HorizontalAlignment = HorizontalAlignment.Right;
-        var rose = Color.Parse(Accent);
-        footer.Background = colors != ThemeColors.Default ? Ink(colors.Player) : new LinearGradientBrush
+        if (GlassBrush(footer) == null)
         {
-            StartPoint = RelativePoint.TopLeft, EndPoint = new RelativePoint(1, .5, RelativeUnit.Relative),
-            GradientStops = [
-                new GradientStop(Color.FromArgb(242, (byte)(16 + rose.R / 20), (byte)(15 + rose.G / 20), (byte)(19 + rose.B / 20)), 0),
-                new GradientStop(Color.Parse("#ec121116"), .48),
-                new GradientStop(Color.Parse("#f015141a"), 1)
-            ]
-        };
+            var rose = Color.Parse(Accent);
+            footer.Background = colors != ThemeColors.Default ? Ink(colors.Player) : new LinearGradientBrush
+            {
+                StartPoint = RelativePoint.TopLeft, EndPoint = new RelativePoint(1, .5, RelativeUnit.Relative),
+                GradientStops = [
+                    new GradientStop(Color.FromArgb(242, (byte)(16 + rose.R / 20), (byte)(15 + rose.G / 20), (byte)(19 + rose.B / 20)), 0),
+                    new GradientStop(Color.Parse("#ec121116"), .48),
+                    new GradientStop(Color.Parse("#f015141a"), 1)
+                ]
+            };
+        }
         footer.Padding = new(mini ? 14 : 32, 8);
-        footer.BorderBrush = OverlayInk(0x24); footer.BorderThickness = new(0, 1, 0, 0);
+        footer.BorderBrush = OverlayInk(0x24);
+        footer.BorderThickness = GlassEnabled ? new(0) : new(0, 1, 0, 0);
         var columns = radioDeck ? (mini ? "*,Auto,Auto" : "36*,28*,36*") : (mini ? "1*,1.25*,Auto" : "30*,40*,30*");
         footer.Child = Line(columns, now, transport, tools);
         footer.Margin = GlassEnabled && !mini ? new Thickness(12, 9, 12, 12) : new Thickness(0);
         footer.CornerRadius = new(GlassEnabled ? mini ? 19 : 28 : 0);
-        if (GlassEnabled) footer.BorderThickness = new(0);
-        RefreshGlass();
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A built ES module using the same host objects as a bundled PluginKit plugin.
 export default {
-    identifier: 'music.girlie.phrases',
+    identifier: 'music.pear.phrases',
     setup() {
         const menu = window.__PLUGINSYS__.Components.MainMenu;
         const player = window.__PLUGINSYS__.Stores.appleMusicStore;

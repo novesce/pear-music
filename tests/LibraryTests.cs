@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class LibraryTests
 {
@@ -30,7 +30,7 @@ internal static class LibraryTests
 
     public static void Run()
     {
-        var folder = Directory.CreateTempSubdirectory("girlie-music-tests-");
+        var folder = Directory.CreateTempSubdirectory("pear-music-tests-");
         try
         {
             string path = Path.Combine(folder.FullName, "data", "library.json");

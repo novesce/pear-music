@@ -9,12 +9,12 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
     private static LyricStore LyricStorage() => new(Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "girlie-music", "lyrics"));
+        Environment.SpecialFolder.LocalApplicationData), "pear-music", "lyrics"));
 
     private string LyricTarget() => LyricStore.Key(current, direct ? lossless?.Source : null);
 
@@ -321,7 +321,7 @@ internal sealed partial class MainWindow
                         if (output.CanSeek) output.SetLength(0);
                         await output.WriteAsync(lrc);
                     }
-                    status.Text = "LRC exported. Use Save lyrics to update Girlie’s copy.";
+                    status.Text = "LRC exported. Use Save lyrics to update Pear’s copy.";
                     return;
                 }
                 await Task.Run(() =>

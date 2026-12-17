@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed class CiderSession : IDisposable
 {
@@ -37,7 +37,7 @@ internal sealed class CiderSession : IDisposable
             files[path] = mime == "" ? "" : $"data:{mime};base64,{Convert.ToBase64String(data)}";
         }
         var modules = CiderPackageModules.Link(package, files);
-        return JsonSerializer.Serialize(new { type = "init", girlie = new
+        return JsonSerializer.Serialize(new { type = "init", pear = new
         {
             id = package.Id, name = package.Name, main = package.Main, config, state, files, modules
         }});

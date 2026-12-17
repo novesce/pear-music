@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class FavoriteSongsTests
 {
@@ -39,7 +39,7 @@ internal static class FavoriteSongsTests
             "deduplicate by ID, preserve cloud metadata and unplayable entries");
         Check(FavoriteSongs.Merge([], local).SequenceEqual([first, local[1], second]), "local-only favorites");
 
-        var folder = Directory.CreateTempSubdirectory("girlie-favorites-");
+        var folder = Directory.CreateTempSubdirectory("pear-favorites-");
         try
         {
             var path = Path.Combine(folder.FullName, "library.json");

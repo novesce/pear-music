@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-using GirlieMusic;
+using PearMusic;
 using System.Net;
 using System.Net.Http.Headers;
 

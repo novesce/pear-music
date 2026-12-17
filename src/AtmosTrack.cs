@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using static System.Buffers.Binary.BinaryPrimitives;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // The decoder receives one local file, no account session or remote URLs.
 // Keep the private directory alive while libmpv may still reopen its WAV.
@@ -25,13 +25,13 @@ internal sealed class AtmosTrack : IDisposable
     {
         Name = name;
         Binaural = binaural;
-        folder = Directory.CreateTempSubdirectory("girlie-atmos-");
+        folder = Directory.CreateTempSubdirectory("pear-atmos-");
         output = Path.Combine(folder.FullName, "render.wav");
         AppDomain.CurrentDomain.ProcessExit += OnExit;
     }
 
     internal static Task<AtmosTrack> Open(string absolutePath, bool binaural, CancellationToken token) =>
-        OpenWithHelper(absolutePath, binaural, token, Path.Combine(AppContext.BaseDirectory, "girlie-atmos"));
+        OpenWithHelper(absolutePath, binaural, token, Path.Combine(AppContext.BaseDirectory, "pear-atmos"));
 
     // Only the test harness substitutes a helper. Production never searches PATH.
     internal static async Task<AtmosTrack> OpenWithHelper(string absolutePath, bool binaural,

@@ -7,7 +7,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.Styling;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -57,7 +57,7 @@ internal sealed partial class MainWindow
     {
         frame.Background = Tint(colors.Background, Translucent && CanBlend ? WindowFill : 100);
         BackdropChanged?.Invoke();
-        if (GlassEnabled) RefreshGlass();
+        RefreshGlass();
     }
 
     private Control TranslucencyControls()
@@ -134,7 +134,7 @@ internal sealed partial class MainWindow
         {
             prefs["sidebarOpacity"] = (int)Math.Round(slider.Value);
             value.Text = $"{SidebarOpacity}%";
-            if (GlassEnabled && rail.Background is ImageBrush brush) brush.Opacity = SidebarOpacity / 100d;
+            if (GlassBrush(rail) is { } brush) brush.Opacity = SidebarOpacity / 100d;
             else rail.Background = SidebarBrush();
             save.Stop();
             save.Start();
@@ -142,7 +142,7 @@ internal sealed partial class MainWindow
         return Line("*,1.3*,Auto", Txt("Sidebar opacity"), slider, value);
     }
 
-    private static readonly FilePickerFileType ThemeFile = new("Girlie Music theme")
+    private static readonly FilePickerFileType ThemeFile = new("Pear Music theme")
     {
         Patterns = ["*.json"], MimeTypes = ["application/json"]
     };
@@ -153,7 +153,7 @@ internal sealed partial class MainWindow
         {
             using var file = (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Import a Girlie Music theme", FileTypeFilter = [ThemeFile], AllowMultiple = false
+                Title = "Import a Pear Music theme", FileTypeFilter = [ThemeFile], AllowMultiple = false
             })).FirstOrDefault();
             if (closing || file == null) return;
             await using var input = await file.OpenReadAsync();
@@ -163,7 +163,7 @@ internal sealed partial class MainWindow
             ApplySettings();
             Toast("Theme applied.");
         }
-        catch (InvalidDataException) { Toast("Choose a valid Girlie Music theme JSON file."); }
+        catch (InvalidDataException) { Toast("Choose a valid Pear Music theme JSON file."); }
         catch (Exception) { Toast("Couldn’t open the theme. Check the file and your desktop portal."); }
     }
 
@@ -174,7 +174,7 @@ internal sealed partial class MainWindow
             var data = ThemePreset.Export(prefs);
             using var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                Title = "Export this Girlie Music theme", SuggestedFileName = "girlie-theme.json",
+                Title = "Export this Pear Music theme", SuggestedFileName = "pear-theme.json",
                 DefaultExtension = "json", FileTypeChoices = [ThemeFile], ShowOverwritePrompt = true
             });
             if (closing || file == null) return;

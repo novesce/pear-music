@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {

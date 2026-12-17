@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Opt-in user units. Use the stable launcher path, never the executable in
 // a versioned release directory or a shell command assembled from user input.
 internal static class GeckoSchedule
 {
-    private const string Name = "girlie-music-gecko-update";
-    private const string Header = "# Managed by Girlie Music. Private Firefox Nightly updates.";
+    private const string Name = "pear-music-gecko-update";
+    private const string Header = "# Managed by Pear Music. Private Firefox Nightly updates.";
     private const string Timer = Name + ".timer";
     private const string Service = Name + ".service";
     private static string DirectoryPath => Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify), "systemd", "user");
     private static string UserLauncher => Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.UserProfile), ".local", "bin", "girlie-music");
+        Environment.SpecialFolder.UserProfile), ".local", "bin", "pear-music");
     internal static bool Enabled => File.Exists(Path.Combine(DirectoryPath, "timers.target.wants", Timer));
 
     internal const string TimerContents = $"""
         {Header}
         [Unit]
-        Description=Check Girlie Music's private Firefox Nightly on the first of each month
+        Description=Check Pear Music's private Firefox Nightly on the first of each month
 
         [Timer]
         OnCalendar=*-*-01 00:00:00
@@ -35,11 +35,11 @@ internal static class GeckoSchedule
 
     internal static string ServiceContents(bool userInstall)
     {
-        var launcher = userInstall ? "%h/.local/bin/girlie-music" : "/usr/bin/girlie-music";
+        var launcher = userInstall ? "%h/.local/bin/pear-music" : "/usr/bin/pear-music";
         return $"""
             {Header}
             [Unit]
-            Description=Update the private Firefox Nightly runtime for Girlie Music
+            Description=Update the private Firefox Nightly runtime for Pear Music
             ConditionFileIsExecutable={launcher}
             StartLimitIntervalSec=12h
             StartLimitBurst=4
@@ -65,6 +65,45 @@ internal static class GeckoSchedule
         return !file.Exists || (file.Length < 8192 && File.ReadLines(path).FirstOrDefault() == Header);
     }
 
+    private const string OldName = "girlie-music-gecko-update";
+
+    internal static bool CanMigrate(string dir)
+    {
+        // Only inherit an enabled pair of unmodified, app-generated units.
+        // Never take over a custom timer or undo a Pear user's opt-out.
+        string Old(string text) => text.Replace("Pear Music", "Girlie Music").Replace("pear-music", "girlie-music");
+        bool Matches(string unit, string text)
+        {
+            var file = new FileInfo(Path.Combine(dir, unit));
+            return file.LinkTarget == null && file.Exists && file.Length < 8192 &&
+                File.ReadAllText(file.FullName) == Old(text);
+        }
+
+        var enabled = new FileInfo(Path.Combine(dir, "timers.target.wants", OldName + ".timer"));
+        if (enabled.LinkTarget == null || enabled.ResolveLinkTarget(true)?.FullName != Path.Combine(dir, OldName + ".timer"))
+            return false;
+        return !Path.Exists(Path.Combine(dir, Timer)) && !Path.Exists(Path.Combine(dir, Service)) &&
+            Matches(OldName + ".timer", TimerContents) &&
+            (Matches(OldName + ".service", ServiceContents(true)) || Matches(OldName + ".service", ServiceContents(false)));
+    }
+
+    internal static async Task MigrateLegacyAsync()
+    {
+        try
+        {
+            if (!OperatingSystem.IsLinux() || !CanMigrate(DirectoryPath)) return;
+            await SetAsync(true);
+            // Keep the old files for rollback. Stop its timer only after
+            // checking that the replacement is active.
+            await Systemctl("disable", "--now", OldName + ".timer");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or
+            System.ComponentModel.Win32Exception or OperationCanceledException)
+        {
+            Console.Error.WriteLine("Couldn't transfer monthly Firefox updates. Check Private Gecko in Preferences.");
+        }
+    }
+
     private static void Publish(string path, string value)
     {
         var temp = path + "." + Guid.NewGuid().ToString("N");
@@ -88,8 +127,8 @@ internal static class GeckoSchedule
         {
             if (GeckoInstaller.InstalledBuild == null) throw new IOException("Install the private runtime first.");
             bool local = File.Exists(UserLauncher);
-            if (!local && !File.Exists("/usr/bin/girlie-music"))
-                throw new IOException("Install Girlie Music before scheduling updates.");
+            if (!local && !File.Exists("/usr/bin/pear-music"))
+                throw new IOException("Install Pear Music before scheduling updates.");
             Directory.CreateDirectory(dir);
             Publish(service, ServiceContents(local));
             Publish(timer, TimerContents);

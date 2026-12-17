@@ -7,7 +7,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -171,7 +171,7 @@ internal sealed partial class MainWindow
         };
         return PreferenceCard("lossless & offline", "download",
             OptionRow("preferLossless", "Prefer lossless copies", false),
-            PageNote("Play saved tracks or matching FLAC, ALAC and PCM WAV sources first. Girlie uses Apple Music when no copy works."),
+            PageNote("Play saved tracks or matching FLAC, ALAC and PCM WAV sources first. Pear uses Apple Music when no copy works."),
             Btn("Manage sources", ManageSources, "link"),
             PreferenceRule(), Txt("Offline filename pattern"), names,
             PageNote("Applies to new downloads from song rows. Existing files keep their names."));

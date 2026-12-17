@@ -48,7 +48,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "girlie-atmos"
+name = "pear-atmos"
 version = "0.1.0"
 dependencies = [
  "anyhow",

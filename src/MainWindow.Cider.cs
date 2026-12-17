@@ -2,9 +2,9 @@
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
-using Entry = GirlieMusic.CiderStore.Entry;
+using Entry = PearMusic.CiderStore.Entry;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -191,7 +191,7 @@ internal sealed partial class MainWindow
     {
         if (!entry.Impulses.Contains(path, StringComparer.Ordinal)) return;
         ConfirmPreference("Import and apply effect?",
-            Path.GetFileName(path) + " will replace the active Girlie effect. Use Preferences → Spatial effects to switch back or bypass it.",
+            Path.GetFileName(path) + " will replace the active Pear effect. Use Preferences → Spatial effects to switch back or bypass it.",
             "Apply", async () =>
             {
                 try

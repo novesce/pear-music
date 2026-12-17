@@ -8,7 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using PathShape = Avalonia.Controls.Shapes.Path;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -133,8 +133,8 @@ internal sealed partial class MainWindow
         Grid.SetColumn(art, 1);
         background.Children.Add(art);
 
-        // Fade the left edge into the type area. The angled bands echo the
-        // three strokes of the wordmark and stay proportional at any size.
+        // Fade the left edge into the type area, keeping the angled bands
+        // proportional at any size.
         Color Veil(string original, string alpha) => Color.Parse(colors == ThemeColors.Default
             ? original : "#" + alpha + colors.Panel[1..]);
         var veil = new Border

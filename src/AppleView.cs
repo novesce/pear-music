@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A collection ID is meaningful only for its resource type. Never hand an
 // album, playlist or artist ID to the song queue, even if it is numeric.

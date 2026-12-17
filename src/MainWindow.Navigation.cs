@@ -7,10 +7,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Styling;
-using PathShape = Avalonia.Controls.Shapes.Path;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -43,15 +43,12 @@ internal sealed partial class MainWindow
 
     private Control Wordmark()
     {
-        var mark = new Canvas { Width = 32, Height = 32, VerticalAlignment = VerticalAlignment.Center };
-        void Stripe(string data, string color) => mark.Children.Add(new PathShape { Data = Geometry.Parse(data), Fill = Ink(color) });
-        Stripe("M0 25L8 8H15L7 25Z", "#ff805e");
-        Stripe("M6 30L19 2H26L13 30Z", "#ff408b");
-        Stripe("M17 26L25 9H32L24 26Z", Accent);
-        var name = Txt("girlie", 24, bold: true);
+        var mark = new Image { Source = logo, Width = 36, Height = 36, VerticalAlignment = VerticalAlignment.Center };
+        RenderOptions.SetBitmapInterpolationMode(mark, BitmapInterpolationMode.MediumQuality);
+        var name = Txt("pear", 24, bold: true);
         name.LetterSpacing = -.65;
         var music = DisplayText("music", 24);
-        var wordmark = Btn("", () => Navigate("Discover"), hint: "Girlie Music · Discover");
+        var wordmark = Btn("", () => Navigate("Discover"), hint: "Pear Music · Discover");
         wordmark.Padding = new(0);
         wordmark.Content = Row(9, mark, Row(0, name, music));
         wordmark.HorizontalAlignment = HorizontalAlignment.Left;
@@ -64,7 +61,7 @@ internal sealed partial class MainWindow
         var links = Row(27);
         foreach (var (name, title) in Sections)
         {
-            bool active = page == name || name == "Apple Music" && page == "Girlie favorites";
+            bool active = page == name || name == "Apple Music" && page == "Pear favorites";
             var label = DisplayText(title, 37, active ? "#ffffff" : "#a39fa9");
             var current = new Border { Height = 3, Width = 30, Background = active ? Ink(Accent) : Brushes.Transparent,
                 HorizontalAlignment = HorizontalAlignment.Left, Margin = new(2, 3, 0, 0) };
@@ -151,9 +148,9 @@ internal sealed partial class MainWindow
         rail.Width = RailWidth - (GlassEnabled ? 12 : 0);
         rail.Margin = GlassEnabled ? new Thickness(12, 0, 0, 0) : new Thickness(0);
         rail.CornerRadius = new(GlassEnabled ? 23 : 0);
-        rail.Background = SidebarBrush();
+        if (GlassBrush(rail) is { } brush) brush.Opacity = SidebarOpacity / 100d;
+        else rail.Background = SidebarBrush();
         rail.Padding = new(0, 15, GlassEnabled ? 5 : 11, 14);
-        if (GlassEnabled) RefreshGlass();
         rail.IsVisible = Flag(prefs, "showSide", true);
         if (!rail.IsVisible) return;
         Button Link(string label, string glyph, Action select, bool active = false, int count = 0)
@@ -195,7 +192,7 @@ internal sealed partial class MainWindow
         var listHeader = Line("*,Auto", playlists, Btn("", () => EditPlaylist(false), "plus", hint: "New playlist"));
         listHeader.Margin = new(0, 20, 0, 4);
         var links = Col(1, history,
-            Nav("Videos", "video"), Nav("Girlie favorites", "heart"),
+            Nav("Videos", "video"), Nav("Pear favorites", "heart"),
             Nav("History", "history"), Nav("Downloads", "download"),
             Nav("Queue", "queue", (db["queue"] as System.Text.Json.Nodes.JsonArray)?.Count ?? 0), listHeader);
         var lists = Items(db["playlists"]);

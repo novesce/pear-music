@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Net;
 using System.Text.Json;
-using GirlieMusic;
+using PearMusic;
 using Sharpcaster.Models;
 
 internal static class GoogleCastTests

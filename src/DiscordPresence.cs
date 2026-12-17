@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Discord desktop RPC. Use the user's private runtime directory. Neither the
 // embedded browser nor a remote service can initiate or configure this client.
@@ -72,7 +72,7 @@ internal sealed class DiscordPresence : IAsyncDisposable
             if (local) title = Path.GetFileName(title);
             var artist = Text(song["artist"]);
             next = new(id, title.Length < 2 ? "♫ " + title : title,
-                artist.Length < 2 ? "Girlie Music" : artist, local ? "" : Text(song["album"]),
+                artist.Length < 2 ? "Pear Music" : artist, local ? "" : Text(song["album"]),
                 !local && (bool?)args["art"] == true ? PublicUrl(song["artwork"], true) : "",
                 local ? "" : PublicUrl(song["url"], false), start, length > 0 ? start + length : 0, rate);
         }

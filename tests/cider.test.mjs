@@ -38,7 +38,7 @@ async function start(setup, options = {}) {
         addEventListener: listeners.addEventListener.bind(listeners),
         document: {head:new Node('head'), body:new Node('body'), createElement:tag => new Node(tag)},
         customElements: {get:name => tags.get(name), define:(name, type) => tags.set(name, type)},
-        girlie:{id:'demo', name:'Demo', config:{}, state:song, main:'plugin.js',
+        pear:{id:'demo', name:'Demo', config:{}, state:song, main:'plugin.js',
             files:{'plugin.js':'data:text/javascript,', 'audio/space.wav':'data:audio/wav;base64,AA=='}, ...options},
         fixtureModule:{default:{identifier:'demo', setup() { return setup.call(this, context); }}}
     };
@@ -70,7 +70,7 @@ test('registry handles, component locations and settings are plugin scoped', asy
 
 test('optional catalog bridge accepts one correlated, public item and no private routes', async () => {
     const {context:w,post,outgoing} = await start(() => {}, {state:{...song,catalog:true,market:'th',albumId:'63'}});
-    const {v3,v3Turbo} = w.girliePluginKit;
+    const {v3,v3Turbo} = w.pearPluginKit;
     assert.equal(w.CiderApp.player.nowPlayingItem.attributes.url, 'https://music.apple.com/th/album/63?i=127');
     for (const url of ['/v1/me/storefront','/v1/catalog/th/songs/1?ids=2','https://example.org/','/v1/catalog/us/songs/00'])
         await assert.rejects(v3(url));
@@ -132,7 +132,7 @@ test('MusicKit events, media controls and SDK helpers follow the native state', 
     post({type:'state', state:{...song, id:'444', title:'Nightfall', playing:true, position:16}});
     assert.equal(next.attributes.name, 'Nightfall');
     assert.equal(next.attributes.durationInMillis, 245000);
-    const {AppleMusic} = context.girliePluginKit;
+    const {AppleMusic} = context.pearPluginKit;
     const audio = context.__PLUGINSYS__.Stores.appleMusicStore.audioElement;
     assert.equal(audio.currentTime, 16);
     assert.equal(audio.paused, false);
@@ -207,7 +207,7 @@ test('custom settings, routing and immersive layouts open only on request', asyn
     const {context:w, outgoing, run} = await start(function(w) {
         w.customElements.define('demo-page', class {});
         this.SettingsElement = 'demo-page';
-        w.girliePluginKit.addImmersiveLayout({name:'Room', component:'demo-page', identifier:'room'});
+        w.pearPluginKit.addImmersiveLayout({name:'Room', component:'demo-page', identifier:'room'});
     });
     assert.deepEqual(outgoing, [{type:'ready', commands:[{label:'Room'},{label:'Settings'}]}]);
     await run(0);
@@ -216,7 +216,7 @@ test('custom settings, routing and immersive layouts open only on request', asyn
     await run(1);
     w.CiderApp.pluginRouter.push('/ugc/plugins/ce/demo-page');
     assert.throws(() => w.CiderApp.pluginRouter.push('https://example.org'));
-    const cfg = w.girliePluginKit.definePluginContext({identifier:'demo'}).setupConfig({x:1});
+    const cfg = w.pearPluginKit.definePluginContext({identifier:'demo'}).setupConfig({x:1});
     cfg.value.x = 2;
     w.localStorage.setItem('key','private');
     w.CiderApp.config.saveConfig();
@@ -286,7 +286,7 @@ test('documented custom tags and renderComponent route object props and playback
         button.children[0].click();
     }
     assert.deepEqual(outgoing.slice(1).map(o => o.action), ['previous','toggle','next','shuffle','repeat']);
-    const item = w.girliePluginKit.AppleMusic.nowPlayingItem;
+    const item = w.pearPluginKit.AppleMusic.nowPlayingItem;
     const Grid = w.customElements.get('cider-media-item-grid');
     const grid = new Grid();
     grid.items = [item];
@@ -318,7 +318,7 @@ test('documented custom tags and renderComponent route object props and playback
 
 test('PluginKit handles manual event cleanup, mini-player state, route query and history', async () => {
     const {context:w, post} = await start(() => {});
-    const sdk = w.girliePluginKit;
+    const sdk = w.pearPluginKit;
     const calls = [];
     const layout = ({type}) => calls.push(type);
     sdk.subscribeEvent('shell:layout_type_changed',layout);
@@ -345,7 +345,7 @@ test('PluginKit handles manual event cleanup, mini-player state, route query and
 
 test('plain plugin settings merge nested defaults and save nested changes and deletions', async () => {
     const {context:w, outgoing} = await start(() => {}, {config:{settings:{theme:{size:12}, disabled:true}}});
-    const sdk = w.girliePluginKit;
+    const sdk = w.pearPluginKit;
     const cfg = sdk.definePluginContext({identifier:'demo'}).setupConfig({theme:{size:18,color:'pink'},list:[]});
     assert.equal(cfg.value.theme.size, 12);
     assert.equal(cfg.value.theme.color, 'pink');
@@ -362,7 +362,7 @@ test('plain plugin settings merge nested defaults and save nested changes and de
 
 test('chained context menu builders filter options and rebind right-click targets', async () => {
     const {context:w} = await start(() => {});
-    const {ContextMenuAPI:api, useContextMenu} = w.girliePluginKit;
+    const {ContextMenuAPI:api, useContextMenu} = w.pearPluginKit;
     const calls = [];
     const active = new api.MenuItem().setLabel('Toggle').setChecked(true).setOnClick(() => calls.push('toggle'));
     const menu = api.createMenu(({cascadeItem}) => () => [
@@ -395,7 +395,7 @@ test('chained context menu builders filter options and rebind right-click target
 
 test('dialog helpers respect prompt length bounds, confirmation options and Escape policy', async () => {
     const {context:w} = await start(() => {});
-    const sdk = w.girliePluginKit;
+    const sdk = w.pearPluginKit;
     const result = sdk.createPrompt('Choose a name', 'Name', {minLength:2,maxLength:4});
     const dialog = w.document.body.children.at(-1);
     const [,,field,,ok] = dialog.children;
@@ -423,7 +423,7 @@ test('dialog helpers respect prompt length bounds, confirmation options and Esca
 
 test('PluginKit showcase shelves and immersive drawer work with both component routes', async () => {
     const {context:w, outgoing, post} = await start(() => {});
-    const item = w.girliePluginKit.AppleMusic.nowPlayingItem;
+    const item = w.pearPluginKit.AppleMusic.nowPlayingItem;
     const mount = (component, props={}) => {
         const root = new Node('div');
         root.isConnected = true;
@@ -463,7 +463,7 @@ test('PluginKit showcase shelves and immersive drawer work with both component r
 
 test('library controls request confirmation only for the current catalog song', async () => {
     const {context:w, outgoing, post} = await start(() => {});
-    const item = w.girliePluginKit.AppleMusic.nowPlayingItem;
+    const item = w.pearPluginKit.AppleMusic.nowPlayingItem;
     const Save = w.customElements.get('cider-add-to-library-button');
     const host = new Save();
     host.item = item;
@@ -542,7 +542,7 @@ function pluginControl(w, tag, props = {}) {
 
 test('window controls and panel buttons send only their fixed commands for eligible songs', async () => {
     const {context:w, outgoing, post} = await start(() => {});
-    const item = w.girliePluginKit.AppleMusic.nowPlayingItem;
+    const item = w.pearPluginKit.AppleMusic.nowPlayingItem;
     const bar = pluginControl(w,'win-title-bar',{title:'Window'});
     const playlist = pluginControl(w,'add-to-playlist-button',{item});
     for (const resource of [null,{type:'albums',id:song.id},{type:'songs',id:'128'}])
@@ -564,7 +564,7 @@ test('plugin commands filter locally, navigation restores queries and tabs selec
     const calls=[];
     const {context:w, outgoing} = await start(w=>{
         for (const label of ['Slow down','Next song'])
-            w.girliePluginKit.addMainMenuEntry({label,onClick:()=>calls.push(label)});
+            w.pearPluginKit.addMainMenuEntry({label,onClick:()=>calls.push(label)});
     });
     const search = pluginControl(w,'command-center');
     const [field, results] = search.children;
@@ -576,7 +576,7 @@ test('plugin commands filter locally, navigation restores queries and tabs selec
     await tick();
     assert.deepEqual(calls,['Next song']);
     assert.equal(outgoing.length,1);
-    const sdk = w.girliePluginKit, route = sdk.useRouter();
+    const sdk = w.pearPluginKit, route = sdk.useRouter();
     route.push('/ugc/plugins/ce/cider-amtime?item=one');
     route.push('/ugc/plugins/ce/cider-amqueue?item=two');
     route.back();

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class RemoteTests
 {
     internal static void Run()
     {
         static void Check(bool ok) { if (!ok) throw new Exception("Remote permission or queue check failed."); }
-        var folder = Directory.CreateTempSubdirectory("girlie-remote-");
+        var folder = Directory.CreateTempSubdirectory("pear-remote-");
         try
         {
             var library = new Library(Path.Combine(folder.FullName, "store", "library.json"));

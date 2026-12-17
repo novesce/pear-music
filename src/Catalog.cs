@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Public metadata only. Prefer Apple Music REST when configured.
 internal sealed class Catalog
@@ -28,7 +28,7 @@ internal sealed class Catalog
         string? root = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
         if (string.IsNullOrEmpty(root) || !Path.IsPathFullyQualified(root))
             root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
-        return Path.Combine(root, "girlie-music");
+        return Path.Combine(root, "pear-music");
     }
 
     internal Catalog(HttpClient client, string cacheDir, TimeProvider? clock = null, AppleApi? api = null)
@@ -53,7 +53,7 @@ internal sealed class Catalog
             MaxResponseContentBufferSize = MaxBytes,
             Timeout = TimeSpan.FromSeconds(12)
         };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("GirlieMusic/1.0 (Linux; Apple Music desktop client)");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("PearMusic/1.0 (Linux; Apple Music desktop client)");
         return http;
     }
 

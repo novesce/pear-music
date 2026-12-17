@@ -2,12 +2,13 @@
 using System.Text.Json.Nodes;
 using System.Text.Json;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class Settings
 {
-    private static readonly string Root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-    private static readonly string FileName = Path.Combine(Root, "girlie-music", "preferences.json");
+    private static readonly string Root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,
+        Environment.SpecialFolderOption.DoNotVerify);
+    private static readonly string FileName = Path.Combine(Root, LegacyData.CurrentId, "preferences.json");
     public static JsonObject Defaults() => new()
     {
         ["market"] = "th",
@@ -59,7 +60,7 @@ internal static class Settings
             }
             // Import ordinary appearance and playback preferences once. No
             // browser data or sign-in state is imported into the new player.
-            var old = Path.Combine(Root, "Novesce", "girlie-music.conf");
+            var old = Path.Combine(Root, "Novesce", LegacyData.LegacyId + ".conf");
             if (File.Exists(old)) foreach (var line in File.ReadLines(old))
             {
                 var fields = line.Split('=', 2);

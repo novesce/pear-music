@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {inspect} from '../tools/cider-compat.mjs';
 
 function fixture(t,files) {
-    const root=mkdtempSync(join(tmpdir(),'girlie-compat-'));
+    const root=mkdtempSync(join(tmpdir(),'pear-compat-'));
     t.after(()=>rmSync(root,{recursive:true,force:true}));
     for (const [name,data] of Object.entries(files)) {
         const file=join(root,name);

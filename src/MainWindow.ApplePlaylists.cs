@@ -4,7 +4,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -42,7 +42,7 @@ internal sealed partial class MainWindow
                 song != null || (page is not ("Queue" or "Playlist") && FavoriteSongs.Eligible(track)));
         AddSource("Queue", Items(db["queue"]), song == null && page == "Queue");
         foreach (var list in Items(db["playlists"]))
-            AddSource("Girlie playlist · " + TextOf(list, "name"), Items(list["tracks"]),
+            AddSource("Pear playlist · " + TextOf(list, "name"), Items(list["tracks"]),
                 song == null && page == "Playlist" && Num(list, "id") == playlistId);
 
         static ComboBox Picker(string label)

@@ -5,7 +5,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One short-lived WebDriver BiDi session per Firefox child. Only use the
 // random loopback port reported by this child. Never discover user browsers.
@@ -84,7 +84,7 @@ internal sealed class FirefoxConnection : IAsyncDisposable
             verified = true;
             return;
         }
-        throw new IOException("Close any other Girlie Firefox windows and retry.");
+        throw new IOException("Close any other Pear Firefox windows and retry.");
     }
 
     internal async Task<JsonObject> Call(string method, object? args = null)

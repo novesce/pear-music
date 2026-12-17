@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 internal static class PlaybackTests
 {
     public static void Run()

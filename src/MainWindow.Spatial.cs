@@ -4,7 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -67,7 +67,7 @@ internal sealed partial class MainWindow
             off.IsEnabled = !spatialBusy && spatial.Selected != "";
             note.Text = spatialBusy ? "Switching audio output…" : files.Length == 0
                 ? "Import a stereo impulse response up to four seconds long. Choose a file here to turn the effect on."
-                : "Applies to Girlie playback only. These stereo effects don’t decode Dolby Atmos.";
+                : "Applies to Pear playback only. These stereo effects don’t decode Dolby Atmos.";
             updating = false;
         }
         choices.SelectionChanged += (_, _) =>

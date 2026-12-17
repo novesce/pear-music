@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Avalonia.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed record ThemeColors(string Background, string Sidebar, string Panel, string Player, string Text, string Muted)
 {

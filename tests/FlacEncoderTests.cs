@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class FlacEncoderTests
 {
@@ -40,7 +40,7 @@ internal static class FlacEncoderTests
             return;
         }
 
-        var dir = Directory.CreateTempSubdirectory("girlie-flac-");
+        var dir = Directory.CreateTempSubdirectory("pear-flac-");
         string FileIn(string name) => Path.Combine(dir.FullName, name);
         string Encode(string input, string output, CancellationToken token = default) =>
             FlacEncoder.ConvertAsync(input, output, (_, _) => { }, token).GetAwaiter().GetResult();
@@ -51,7 +51,7 @@ internal static class FlacEncoderTests
                 "aevalsrc=0.43*sin(2*PI*401*t)|0.2*sin(2*PI*709*t):s=48000:d=0.125",
                 "-c:a", "pcm_s16le", wav,
                 "-c:a", "alac", "-sample_fmt", "s32p", "-metadata", "title=Example",
-                "-metadata", "artist=Girlie test", alac, "-c:a", "aac", aac);
+                "-metadata", "artist=Pear test", alac, "-c:a", "aac", aac);
 
             foreach (var (source, bits) in new[] { (wav, 16), (alac, 24), (aac, 0) })
             {
@@ -70,7 +70,7 @@ internal static class FlacEncoderTests
                 Check(digest == Pcm(source), bits + "-bit PCM equality");
                 if (bits != 24) continue;
                 var tags = info["format"]!["tags"]!;
-                Check(stem == "Girlie test - Example" && (string?)tags["artist"] == "Girlie test" &&
+                Check(stem == "Pear test - Example" && (string?)tags["artist"] == "Pear test" &&
                       (string?)tags["title"] == "Example", "artist, title and filename");
                 var copy = FileIn("copy.flac");
                 Encode(output, copy);

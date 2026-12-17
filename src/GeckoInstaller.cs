@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Install the official, unmodified Mozilla archive on explicit request.
 // Browser profiles are separate and no system packages or keyrings change.

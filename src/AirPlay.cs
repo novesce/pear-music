@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using Tmds.DBus;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class AirPlay
 {
@@ -46,7 +46,7 @@ internal static class AirPlay
             !File.Exists("/usr/bin/pacman") || File.Exists(Path.Combine(ArchModules, Discover + ".so")) ||
             File.Exists(Path.Combine(ArchModules, Sink + ".so"))) return null;
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "girlie-music", "pipewire");
+            "pear-music", "pipewire");
         if (!Directory.Exists(root)) return null;
         var query = new ProcessStartInfo("/usr/bin/pacman")
         {

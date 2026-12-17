@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Tmds.DBus;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class MediaTests
 {
@@ -19,16 +19,16 @@ internal static class MediaTests
         Check(condition(), description);
     }
 
-    // GIRLIE_TEST_MEDIA=1 dbus-run-session -- dotnet run -c Release --project tests/Tests.csproj
+    // PEAR_TEST_MEDIA=1 dbus-run-session -- dotnet run -c Release --project tests/Tests.csproj
     internal static async Task Run()
     {
-        if (Environment.GetEnvironmentVariable("GIRLIE_TEST_MEDIA") != "1") return;
+        if (Environment.GetEnvironmentVariable("PEAR_TEST_MEDIA") != "1") return;
         var address = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
         if (address == null || !address.StartsWith("unix:path=/tmp/dbus-", StringComparison.Ordinal) ||
             address.Contains(';'))
             throw new InvalidOperationException("Run the media checks inside dbus-run-session.");
         await Desktop(address);
-        var folder = Directory.CreateTempSubdirectory("girlie-player-");
+        var folder = Directory.CreateTempSubdirectory("pear-player-");
         try { await Local(folder.FullName); }
         finally { folder.Delete(recursive: true); }
         Console.WriteLine("Private MPRIS and silent local playback checks passed.");
@@ -38,7 +38,7 @@ internal static class MediaTests
     {
         using var client = new Connection(address);
         await client.ConnectAsync();
-        const string service = "org.mpris.MediaPlayer2.girlie_music";
+        const string service = "org.mpris.MediaPlayer2.pear_music";
         const string path = "/org/mpris/MediaPlayer2";
         Check(!await client.IsServiceActiveAsync(service), "isolated D-Bus session");
         var commands = new ConcurrentQueue<(string, double)>();
@@ -62,7 +62,7 @@ internal static class MediaTests
         for (int i = 0; i < 150 && !await client.IsServiceActiveAsync(service); i++) await Task.Delay(20);
         var root = client.CreateProxy<IMediaRoot>(service, path);
         var player = client.CreateProxy<IMediaTransport>(service, path);
-        Check((await root.GetAllAsync()).DesktopEntry == "girlie-music", "desktop identity");
+        Check((await root.GetAllAsync()).DesktopEntry == "pear-music", "desktop identity");
         var initial = await player.GetAllAsync();
         Check(initial.PlaybackStatus == "Paused" && initial.Position == 10_000_000 &&
               (long)initial.Metadata["mpris:length"] == 200_000_000, "microseconds");

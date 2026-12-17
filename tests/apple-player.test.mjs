@@ -41,7 +41,7 @@ function page(origin = 'https://music.apple.com') {
         getComputedStyle: () => ({ visibility: 'visible' })
     };
     runInNewContext(script, context);
-    return { api: context.girlie, elements, Audio, listeners };
+    return { api: context.pear, elements, Audio, listeners };
 }
 
 const button = 'button[data-testid="sign-in-button"]';
@@ -145,7 +145,7 @@ test('transport follows the new player after a preview, including seeks beyond 9
 test('a child frame cannot host the transport even on the music origin', () => {
     const frame = { location: { origin: 'https://music.apple.com' }, window: { top: {} } };
     assert.equal(runInNewContext(script, frame), false);
-    assert.equal(frame.girlie, undefined);
+    assert.equal(frame.pear, undefined);
 });
 
 test('reconnecting does not duplicate event handlers or lose the playing element', () => {
@@ -153,9 +153,9 @@ test('reconnecting does not duplicate event handlers or lose the playing element
     const frame = { location: { origin: 'https://music.apple.com' },
         document: { addEventListener: () => ++listeners } };
     assert.equal(runInNewContext(script, frame), true);
-    const api = frame.girlie;
+    const api = frame.pear;
     assert.equal(runInNewContext(script, frame), true);
-    assert.equal(frame.girlie, api);
+    assert.equal(frame.pear, api);
     assert.equal(listeners, 2);
 });
 

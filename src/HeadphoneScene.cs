@@ -2,7 +2,7 @@
 using System.Numerics;
 using static System.Buffers.Binary.BinaryPrimitives;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Stereo headphones only. The difference signal excites a mirrored pair
 // of virtual side speakers. The direct signal keeps its original timing.
@@ -16,7 +16,7 @@ internal sealed class HeadphoneScene
     // Build every supported response before activating the audio callback.
     internal HeadphoneScene()
     {
-        using var stream = typeof(HeadphoneScene).Assembly.GetManifestResourceStream("GirlieMusic.Kemar")
+        using var stream = typeof(HeadphoneScene).Assembly.GetManifestResourceStream("PearMusic.Kemar")
             ?? throw new InvalidDataException("Missing headphone responses.");
         var bank = new byte[11 * Taps * 2 * sizeof(float)];
         stream.ReadExactly(bank);

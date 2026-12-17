@@ -7,14 +7,14 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
     private Control CommunityPane(string key, string title, string draft, string saved, Action back, Action<string> apply)
     {
         var store = new CommunityStore(Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData), "girlie-music", "lyric-versions"));
+            Environment.SpecialFolder.LocalApplicationData), "pear-music", "lyric-versions"));
         CommunityLyrics[] versions = [];
         CommunityLyrics? imported = null, currentVersion = null;
         string? proposed = null;
@@ -103,7 +103,7 @@ internal sealed partial class MainWindow
 
         create = Btn("Keep version", Create, "plus", true);
         compose = Rows("Auto,*,Auto", fields, new Grid { Children = { layerRows, draftView } },
-            Line("*,Auto", PageNote("Files include your credit, note and lyrics. Girlie never uploads them.", size: 13), create));
+            Line("*,Auto", PageNote("Files include your credit, note and lyrics. Pear never uploads them.", size: 13), create));
         compose.IsVisible = false;
         var tabs = Line("*,Auto,Auto", Caption("Community lyrics", Accent),
             Btn("Versions", () => Switch(false), "list"), Btn("Contribute", () => Switch(true), "plus"));

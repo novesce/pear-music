@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // The owner thread serializes source changes. A decoder thread may only
 // enqueue a notification. It's the active deck at delivery time that matters.

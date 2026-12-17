@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One editable row per cue. Companion text, such as a translation or
 // pronunciation, becomes another standard LRC line with the same timestamp.

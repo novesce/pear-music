@@ -2,7 +2,7 @@
 // Isolated world. Use the public player controls and media events on the music page.
 (() => {
     if (location.origin !== 'https://music.apple.com' || (typeof window !== 'undefined' && window.top !== window)) return false;
-    if (globalThis.girlie) return true;
+    if (globalThis.pear) return true;
     const one = selector => document.querySelector(selector);
     let recentAudio;
     const audio = () => {
@@ -80,7 +80,7 @@
     document.addEventListener('ended', event => {
         if (event.target === recentAudio) ended = true;
     }, true);
-    globalThis.girlie = {
+    globalThis.pear = {
         control(action, value, songDuration = 0) {
             const a = audio();
             if (action === 'volume') { setVolume(value); return true; }

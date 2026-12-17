@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 using Avalonia.Automation;
 using Avalonia.Controls;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -54,10 +54,10 @@ internal sealed partial class MainWindow
 
     private string FavoriteLabel(string id)
     {
-        if (savingFavorites.Contains(id)) return "Updating Girlie favorites…";
-        if (favoriteFlags.GetValueOrDefault(id)) return "Remove from Girlie favorites on Apple Music";
+        if (savingFavorites.Contains(id)) return "Updating Pear favorites…";
+        if (favoriteFlags.GetValueOrDefault(id)) return "Remove from Pear favorites on Apple Music";
         if (LocalHeart(id)) return ApiPersonal ? "Sync this favorite to Apple Music" : "Remove from this device";
-        return ApiPersonal ? "Add to Girlie favorites on Apple Music" : "Add to Girlie favorites";
+        return ApiPersonal ? "Add to Pear favorites on Apple Music" : "Add to Pear favorites";
     }
 
     private Button Heart(JsonObject song)
@@ -86,7 +86,7 @@ internal sealed partial class MainWindow
         if (!ApiPersonal)
         {
             bool local = LocalHeart(id);
-            Dialog(Col(12, Line("*,Auto", Txt("Girlie favorites", 22), Btn("", CloseDialog, "close")),
+            Dialog(Col(12, Line("*,Auto", Txt("Pear favorites", 22), Btn("", CloseDialog, "close")),
                 PageNote(local ? "This song is saved on this device. Sign in to sync your favorites." :
                     "Use your Apple Music sign-in to sync favorites, or save this song on this device."),
                 Row(8, Btn("Open Apple Library", UsePlayerLibrary, "user", true),
@@ -123,7 +123,7 @@ internal sealed partial class MainWindow
             requestedFlags.Remove(id);
             favoriteFlags.Remove(id);
             UpdateSongButtons();
-            Toast("Couldn’t confirm the change with Apple Music. Refresh Girlie favorites to check.");
+            Toast("Couldn’t confirm the change with Apple Music. Refresh Pear favorites to check.");
             return;
         }
 
@@ -138,6 +138,6 @@ internal sealed partial class MainWindow
         if (refresh && (FavoritePage || ShowRelated))
             RequestCollection(appleFavorites, false, true, "songs", "");
         if (FavoritePage || ShowRelated) RefreshPage();
-        Toast(desired ? "Added to Girlie favorites on Apple Music" : "Removed from Girlie favorites on Apple Music");
+        Toast(desired ? "Added to Pear favorites on Apple Music" : "Removed from Pear favorites on Apple Music");
     }
 }

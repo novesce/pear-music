@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
-using GirlieMusic;
+using PearMusic;
 
 internal static class PlayerOutputTests
 {
@@ -17,13 +17,13 @@ internal static class PlayerOutputTests
         var start = new ProcessStartInfo();
         start.Environment["PULSE_PROP"] = "example=hello";
         SpatialOutput.TagPlayer(start);
-        if (!start.Environment["PULSE_PROP"]!.StartsWith("example=hello girlie.session="))
+        if (!start.Environment["PULSE_PROP"]!.StartsWith("example=hello pear.session="))
             throw new Exception("Player stream tag missing.");
         const string inputs = """
             [{"index":7,"properties":{"application.name":"Firefox"}},
-             {"index":8,"properties":{"girlie.session":"other"}},
-             {"index":9,"properties":{"girlie.session":"mine"}},
-             {"index":10,"properties":{"girlie.session":"mine"}},{"index":11}]
+             {"index":8,"properties":{"pear.session":"other"}},
+             {"index":9,"properties":{"pear.session":"mine"}},
+             {"index":10,"properties":{"pear.session":"mine"}},{"index":11}]
             """;
         if (!SpatialOutput.Inputs(inputs, "mine").SequenceEqual(new uint[] { 9, 10 }))
             throw new Exception("Routing must only select this player's streams.");
@@ -44,7 +44,7 @@ internal static class PlayerOutputTests
             [{"index":17,"name":"alsa_output.pci-0000_01_00.0.analog-stereo","description":"Laptop"},
              {"index":21,"name":"raop_output.Room.local.7000","description":"居間","properties":{"device.api":"raop"}},
              {"index":22,"name":"bluez_output.AA_BB.1","description":"Headphones"},
-             {"index":23,"name":"girlie-987654321"},{"index":24,"name":"output.monitor"},
+             {"index":23,"name":"pear-987654321"},{"index":24,"name":"output.monitor"},
              {"index":25,"name":"@DEFAULT_SINK@"},{"index":26,"name":"--help"},{"index":27,"name":"42"},
              {"index":28,"name":"duplicate"},{"index":29,"name":"duplicate"},{"index":"30","name":"invalid"},
              {"index":31,"name":"fake\" } playback.props = { "},null]
@@ -57,13 +57,13 @@ internal static class PlayerOutputTests
             SpatialOutput.RemovedSink("Event 'remove' on sink-input #21") != null ||
             SpatialOutput.RemovedSink("Event 'change' on sink #21") != null)
             throw new Exception("Output disappearance must only match sink removal.");
-        if (SpatialOutput.Inputs("""[{"index":1,"properties":{"girlie.session":""}}]""", "").Any())
+        if (SpatialOutput.Inputs("""[{"index":1,"properties":{"pear.session":""}}]""", "").Any())
             throw new Exception("Empty session must never control other streams.");
         var routed = SpatialOutput.Graph("example", "/private/file.wav", .375, devices[0].Name);
         if (graph.Contains("target.object") || !routed.Contains("playback.props = { node.name = \"example-out\" node.passive = true target.object = \"raop_output.Room.local.7000\"") ||
             !routed.Contains("capture.props = { node.name = \"example\" media.class = Audio/Sink"))
             throw new Exception("Studio must keep a private input and route only its output.");
-        foreach (var target in new[] { "girlie-loop", "x\" }", "fake\nnode", "@DEFAULT_SINK@", "--help" })
+        foreach (var target in new[] { "pear-loop", "x\" }", "fake\nnode", "@DEFAULT_SINK@", "--help" })
         {
             try { SpatialOutput.Graph("example", "/private/file.wav", .5, target); }
             catch (InvalidDataException) { continue; }

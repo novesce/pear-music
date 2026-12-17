@@ -11,7 +11,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -77,7 +77,7 @@ internal sealed partial class MainWindow
         tools.IsEnabled = false;
         browse = Btn("Import LRC", () => Prompt(false), "open", true);
         find = Btn("Find lyrics", () => Prompt(true), "search");
-        clear = Btn("Clear", () => Load(clearCopy: true), "close", hint: "Remove Girlie’s copy of these lyrics");
+        clear = Btn("Clear", () => Load(clearCopy: true), "close", hint: "Remove Pear’s copy of these lyrics");
         body = Rows("Auto,*", Col(8, Line("*,Auto,Auto,Auto,Auto", title, pause, find, browse, clear),
             tools, note, confirmation), list);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
@@ -111,7 +111,7 @@ internal sealed partial class MainWindow
             previous = -1;
             note.Text = key == "" ? "Choose a song to import lyrics. Live radio and videos are unavailable." :
                 lines.Length == 0 ? "Import an LRC file or use Edit & sync to time plain text as you listen." :
-                "Select a line to seek. Clear removes only Girlie’s copy.";
+                "Select a line to seek. Clear removes only Pear’s copy.";
             Follow();
         }
         async void Load(bool clearCopy)
@@ -137,7 +137,7 @@ internal sealed partial class MainWindow
             bool replace = lines.Length > 0;
             if (query == null && !replace) { Import(false); return; }
             note.Text = query == null ? "Replace the saved lyrics for this song with another LRC file?" :
-                "Search LRCLIB? Girlie sends the following catalog details to lrclib.net once and saves matching timed lyrics on this device.";
+                "Search LRCLIB? Pear sends the following catalog details to lrclib.net once and saves matching timed lyrics on this device.";
             if (query != null)
             {
                 var details = query.Title + " · " + query.Artist + (query.Album == "" ? "" : " · " + query.Album) +
@@ -313,7 +313,7 @@ internal sealed partial class MainWindow
         return new ScrollViewer { Content = Col(12,
             Line("*,*,Auto,Auto", saved, name, Btn("Save", Save, "check"), remove),
             Line("*,*", from, artist), Line("*,*,*", order, minimum, limit),
-            PageNote("Rules use up to 150 recent songs and currently loaded Girlie favorites. Play counts come from recent history.", size: 13),
+            PageNote("Rules use up to 150 recent songs and currently loaded Pear favorites. Play counts come from recent history.", size: 13),
             Line("*,Auto", tally, playList), preview) };
     }
 

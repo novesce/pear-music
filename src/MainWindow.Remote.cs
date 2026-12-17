@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {

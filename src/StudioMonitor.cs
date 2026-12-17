@@ -2,13 +2,13 @@
 using System.Diagnostics;
 using System.Numerics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class StudioMonitor
 {
     internal static string Sink(string monitor)
     {
-        const string prefix = "girlie-", suffix = ".monitor";
+        const string prefix = "pear-", suffix = ".monitor";
         if (monitor.Length != prefix.Length + 32 + suffix.Length ||
             !monitor.StartsWith(prefix, StringComparison.Ordinal) || !monitor.EndsWith(suffix, StringComparison.Ordinal) ||
             !Guid.TryParseExact(monitor.AsSpan(prefix.Length, 32), "N", out _)) throw new InvalidDataException();
@@ -16,7 +16,7 @@ internal static class StudioMonitor
     }
 
     // Keep the capture node unlinked until explicit links to both ports of
-    // Girlie's private filter are made. Never ask for the default source.
+    // Pear's private filter are made. Never ask for the default source.
     internal static ProcessStartInfo Capture(string name)
     {
         var options = new ProcessStartInfo("/usr/bin/setpriv")
@@ -64,7 +64,7 @@ internal static class StudioMonitor
     internal static async Task Listen(string monitor, Action<double[]> update, CancellationToken token)
     {
         string sink = Sink(monitor);
-        string client = "girlie-meter-" + Guid.NewGuid().ToString("N");
+        string client = "pear-meter-" + Guid.NewGuid().ToString("N");
         using var reader = Process.Start(Capture(client)) ?? throw new IOException();
         using var release = token.Register(() => Stop(reader));
         try

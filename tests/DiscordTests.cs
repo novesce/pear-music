@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class DiscordTests
 {

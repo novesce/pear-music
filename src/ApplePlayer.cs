@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A media event only wakes a read. Neither commands nor song metadata
 // are accepted from the notification channel.
@@ -336,8 +336,8 @@ internal sealed class ApplePlayer : IAsyncDisposable
         try
         {
             var ok = IsVideo
-                ? await surface.Evaluate($"globalThis.girlieKit?.videoControl('{command}',{Number(value)})")
-                : await surface.Evaluate($"globalThis.girlie?.control('{command}',{Number(value)},{Number(Duration)})", true);
+                ? await surface.Evaluate($"globalThis.pearKit?.videoControl('{command}',{Number(value)})")
+                : await surface.Evaluate($"globalThis.pear?.control('{command}',{Number(value)},{Number(Duration)})", true);
             if ((bool?)ok != true && command != "pause") Issue?.Invoke("Apple Music is not ready. Choose a song first.");
         }
         catch (Exception) { if (command != "pause") Issue?.Invoke("Apple Music is unavailable. Try again."); }
@@ -352,13 +352,13 @@ internal sealed class ApplePlayer : IAsyncDisposable
         endArmed = pending = resumeAfterLogin = false;
         if (cancel && attached)
         {
-            try { await surface.Evaluate("globalThis.girlieKit?.cancel()"); }
+            try { await surface.Evaluate("globalThis.pearKit?.cancel()"); }
             catch (Exception) { }
         }
         bool stopped = false;
         if (selection == serial && IsStation && attached)
         {
-            try { stopped = (bool?)await surface.Evaluate("globalThis.girlieKit?.stopStation()") == true; }
+            try { stopped = (bool?)await surface.Evaluate("globalThis.pearKit?.stopStation()") == true; }
             catch (Exception) { /* Fall back to the media element. */ }
         }
         if (!stopped && selection == serial) await Control("pause");
@@ -469,7 +469,7 @@ internal sealed class ApplePlayer : IAsyncDisposable
         double requestedSpeed = speed;
         var rate = Number(requestedSpeed);
         var audioRate = !IsStation && !IsVideo && Track.Count != 0 ? rate : "null";
-        var info = await surface.Evaluate($"globalThis.girlie?.read({Number(volume)},{Bool(click)},{audioRate})", true);
+        var info = await surface.Evaluate($"globalThis.pear?.read({Number(volume)},{Bool(click)},{audioRate})", true);
         if (Stale()) return;
         if (info is not JsonObject media) { attached = false; return; }
         AccountStatus = Text(media["status"]);
@@ -482,7 +482,7 @@ internal sealed class ApplePlayer : IAsyncDisposable
             ? $"\"\",false,\"\",{JsonSerializer.Serialize(id)},{Number(volume)},{rate}"
             : $"{JsonSerializer.Serialize(id)},{Bool(previews)}" +
                 (queue && IsStation ? "," + JsonSerializer.Serialize(Text(Track["stationId"])) : "");
-        var kit = await surface.Evaluate($"globalThis.girlieKit?.read({selection},{args})");
+        var kit = await surface.Evaluate($"globalThis.pearKit?.read({selection},{args})");
         if (Stale() || kit is not JsonObject status) return;
         lastRead = Now;
         Authorized = (bool?)status["authorized"] == true;

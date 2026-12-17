@@ -29,7 +29,7 @@ function fixture(origin = 'https://music.apple.com') {
     };
     const page = { location: { origin }, MusicKit: { getInstance: () => kit } };
     runInNewContext(setup, page);
-    return { api: page.girlieKit, kit, calls, page };
+    return { api: page.pearKit, kit, calls, page };
 }
 
 test('only Apple Music can host the queue, never a sign-in page', () => {
@@ -626,13 +626,13 @@ test('reattaching to the same document does not restart an active queue', async 
     };
     const page = { location: { origin: 'https://music.apple.com' }, MusicKit: { getInstance: () => kit } };
     assert.equal(runInNewContext(setup, page), true);
-    page.girlieKit.read(5, '123', false);
+    page.pearKit.read(5, '123', false);
     await setImmediate();
     assert.equal(runInNewContext(setup, page), true);
-    assert.equal(page.girlieKit.read(5, '123', false).phase, 'started');
+    assert.equal(page.pearKit.read(5, '123', false).phase, 'started');
     const frame = { location: page.location, window: { top: {} } };
     assert.equal(runInNewContext(setup, frame), false);
-    assert.equal(frame.girlieKit, undefined);
+    assert.equal(frame.pearKit, undefined);
 });
 
 test('only the public catalog ID crosses back when titles differ by region', () => {

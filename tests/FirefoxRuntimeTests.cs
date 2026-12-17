@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-using GirlieMusic;
+using PearMusic;
 
 internal static class FirefoxRuntimeTests
 {
     internal static void Run()
     {
-        const string runtime = "/data/girlie-music/gecko/current/firefox";
+        const string runtime = "/data/pear-music/gecko/current/firefox";
         const string nightly = "/usr/bin/firefox-nightly", opt = "/opt/firefox-nightly/firefox";
         const string stable = "/usr/bin/firefox", esr = "/usr/bin/firefox-esr";
         var installed = new HashSet<string> { stable, esr, nightly, opt, runtime, "/custom/firefox" };

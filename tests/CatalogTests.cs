@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class CatalogTests
 {
@@ -132,7 +132,7 @@ internal static class CatalogTests
 
     public static void Run()
     {
-        var folder = Directory.CreateTempSubdirectory("girlie-catalog-");
+        var folder = Directory.CreateTempSubdirectory("pear-catalog-");
         try
         {
             using (var apiClient = new HttpClient(new Stub { Status = HttpStatusCode.Unauthorized }))

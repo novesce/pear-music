@@ -2,7 +2,7 @@
 using System.Net;
 using System.Text.Json;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Only a validated song ID and clock can reach the player's follow logic.
 // A guest always streams via its own Apple session.
@@ -23,7 +23,7 @@ internal sealed class RoomFollow
             !ListeningRoom.Private(ip) || link.Fragment.Length != 65 ||
             !link.Fragment.Skip(1).All(char.IsAsciiHexDigit) ||
             invitation != $"http://{ip}:{link.Port}/{link.Fragment}")
-            throw new ArgumentException("Choose an invitation from a trusted local Girlie room.");
+            throw new ArgumentException("Choose an invitation from a trusted local Pear room.");
         key = link.Fragment[1..];
         state = new Uri($"http://{ip}:{link.Port}/state");
     }
@@ -32,7 +32,7 @@ internal sealed class RoomFollow
     internal async Task<Clock> Read(CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, state);
-        request.Headers.Add("X-Girlie-Key", key);
+        request.Headers.Add("X-Pear-Key", key);
         using var reply = await Shared.SendAsync(request, token).ConfigureAwait(false);
         reply.EnsureSuccessStatusCode();
         using var body = JsonDocument.Parse(await reply.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));

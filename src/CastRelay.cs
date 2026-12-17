@@ -4,7 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A receiver pulls live audio over the LAN. No file server, account headers,
 // source URLs, microphone, or desktop monitor. Only one stream is active.
@@ -89,11 +89,11 @@ internal sealed class CastRelay : IDisposable
 
 internal sealed class CastAudio : IDisposable
 {
-    private readonly string name = "girliecast-" + Guid.NewGuid().ToString("N");
+    private readonly string name = "pearcast-" + Guid.NewGuid().ToString("N");
     private Process? sink;
     internal SpatialOutput.Destination? Output { get; private set; }
 
-    // Start children on the UI thread so parent-death cleanup follows Girlie,
+    // Start children on the UI thread so parent-death cleanup follows Pear,
     // rather than a short-lived worker thread.
     private static Process Start(bool input, params string[] args)
     {
@@ -118,7 +118,7 @@ internal sealed class CastAudio : IDisposable
     internal async Task<SpatialOutput.Destination> Create(CancellationToken token)
     {
         sink = Start(false, "pw-cli", "-m", "create-node", "adapter",
-            "{ factory.name = support.null-audio-sink node.name = " + name + " node.description = \"Girlie Music Cast\" " +
+            "{ factory.name = support.null-audio-sink node.name = " + name + " node.description = \"Pear Music Cast\" " +
             "media.class = Audio/Sink audio.position = [ FL FR ] node.virtual = true priority.session = 0 object.linger = false }");
         _ = sink.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
         for (int i = 0; i < 25; i++)

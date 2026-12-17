@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 /// <summary>Local library. All positions are zero-based. Only recent counts a play.</summary>
 internal sealed class Library

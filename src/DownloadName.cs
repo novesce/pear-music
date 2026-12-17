@@ -5,7 +5,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class DownloadName
 {
@@ -15,7 +15,7 @@ internal static class DownloadName
         "{artist} - {album} - {title}", "{id} - {title}"
     ];
 
-    // Keep Girlie's offline library flat. Only the built-in templates may
+    // Keep Pear's offline library flat. Only the built-in templates may
     // supply placeholders, and a metadata value is never expanded twice.
     internal static string Render(string template, JsonObject song)
     {

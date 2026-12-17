@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // The filter lives in a client process. Closing it removes both nodes from
 // PipeWire. We never set the desktop default or edit the user's audio graph.
@@ -12,7 +12,7 @@ internal sealed class SpatialOutput(Action<string> localDevice, Action failed, F
     internal static void TagPlayer(ProcessStartInfo start)
     {
         start.Environment.TryGetValue("PULSE_PROP", out var existing);
-        start.Environment["PULSE_PROP"] = $"{existing} girlie.session={Session}".TrimStart();
+        start.Environment["PULSE_PROP"] = $"{existing} pear.session={Session}".TrimStart();
     }
 
     private Process? filter, events;
@@ -34,7 +34,7 @@ internal sealed class SpatialOutput(Action<string> localDevice, Action failed, F
     private static bool ValidDevice(string name) => name.Length is > 0 and <= 255 &&
         name[0] != '-' && !name.All(char.IsAsciiDigit) &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or ':') &&
-        !name.StartsWith("girlie-", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".monitor", StringComparison.Ordinal);
+        !name.StartsWith("pear-", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".monitor", StringComparison.Ordinal);
 
     internal static List<Destination> Outputs(string json)
     {
@@ -70,7 +70,7 @@ internal sealed class SpatialOutput(Action<string> localDevice, Action failed, F
         string file = JsonSerializer.Serialize(path);
         string level = JsonSerializer.Serialize(gain);
         return $$"""
-            { node.description = "Girlie Music spatial" filter.graph = {
+            { node.description = "Pear Music spatial" filter.graph = {
               nodes = [
                 { type = builtin name = left label = convolver config = { filename = {{file}} channel = 0 gain = {{level}} } }
                 { type = builtin name = right label = convolver config = { filename = {{file}} channel = 1 gain = {{level}} } }
@@ -82,7 +82,7 @@ internal sealed class SpatialOutput(Action<string> localDevice, Action failed, F
             """.ReplaceLineEndings(" ");
     }
 
-    // Launch persistent children from the UI thread. A crash of Girlie must
+    // Launch persistent children from the UI thread. A crash of Pear must
     // not leave a virtual sink or subscription running after the app is gone.
     private static Process Start(bool persistent, params string[] args)
     {
@@ -124,7 +124,7 @@ internal sealed class SpatialOutput(Action<string> localDevice, Action failed, F
         using var document = JsonDocument.Parse(json);
         foreach (var input in document.RootElement.EnumerateArray())
             if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object &&
-                props.TryGetProperty("girlie.session", out var tag) && tag.ValueKind == JsonValueKind.String &&
+                props.TryGetProperty("pear.session", out var tag) && tag.ValueKind == JsonValueKind.String &&
                 session != "" && tag.GetString() == session && input.TryGetProperty("index", out var id) &&
                 id.ValueKind == JsonValueKind.Number && id.TryGetUInt32(out uint n))
                 yield return n;
@@ -208,7 +208,7 @@ internal sealed class SpatialOutput(Action<string> localDevice, Action failed, F
                 string path = ImpulseLibrary.Resolve(filename);
                 var ir = await Task.Run(() => ImpulseResponse.Read(path));
                 if (disposed) return;
-                name = "girlie-" + Guid.NewGuid().ToString("N");
+                name = "pear-" + Guid.NewGuid().ToString("N");
                 next = Start(true, "pw-cli", "-m", "load-module", "libpipewire-module-filter-chain",
                     Graph(name, path, ir.Gain, device?.Name ?? ""));
                 _ = next.StandardOutput.BaseStream.CopyToAsync(Stream.Null);

@@ -3,7 +3,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class LastFmTests
 {
@@ -147,8 +147,8 @@ internal static class LastFmTests
             !account.ToString().Contains(secret) && LastFmAccount.Parse(JsonSerializer.Serialize(account)) == account,
             "Session or consent defaults lost.");
         var cmd = LastFmAccount.Store.Command("store");
-        Check(cmd.RedirectStandardInput && cmd.ArgumentList.TakeLast(4).SequenceEqual(
-            ["application", "girlie-music", "service", "lastfm"]), "Keyring scopes mixed.");
+        Check(cmd.RedirectStandardInput && cmd.ArgumentList.TakeLast(4).ToArray() is
+            ["application", LegacyData.CurrentId or LegacyData.LegacyId, "service", "lastfm"], "Keyring scopes mixed.");
         handler.Requests.Enqueue(("track.updateNowPlaying", "851195a32a0405e4cbf05f094444041f",
             "<lfm status='ok'><nowplaying><ignoredMessage code='0'/></nowplaying></lfm>"));
         await api.Submit(session, new(Song, null), default);

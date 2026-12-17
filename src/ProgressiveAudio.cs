@@ -5,7 +5,7 @@
 // See third_party/Kapple-Music/LICENSE for the upstream license.
 using Microsoft.Win32.SafeHandles;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A single download feeds independent positional reads. Publish bytes only
 // after the write completes. A reader that catches the writer waits for the
@@ -27,7 +27,7 @@ internal sealed class ProgressiveAudio : IDisposable
 
     public ProgressiveAudio()
     {
-        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"girlie-{Guid.NewGuid():N}.tmp");
+        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"pear-{Guid.NewGuid():N}.tmp");
         var options = new FileStreamOptions
         {
             Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.Read | FileShare.Delete,

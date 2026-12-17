@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Pure transport decisions shared by the desktop and the behavior harness.
 internal static class MixPlan

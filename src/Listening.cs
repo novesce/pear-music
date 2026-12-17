@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed record LyricLine(int Milliseconds, string Text)
 {
@@ -196,7 +196,7 @@ internal sealed class LyricLookup(HttpClient client)
             var ct = timeout.Token;
             using var request = new HttpRequestMessage(HttpMethod.Get, query.Endpoint);
             var version = typeof(LyricLookup).Assembly.GetName().Version;
-            request.Headers.UserAgent.ParseAdd($"GirlieMusic/{version} (https://github.com/novesce/girlie-music)");
+            request.Headers.UserAgent.ParseAdd($"PearMusic/{version} (https://github.com/novesce/pear-music)");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             next = DateTimeOffset.UtcNow.AddMilliseconds(250);
             if (response.StatusCode == HttpStatusCode.NotFound) return null;

@@ -4,14 +4,14 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Store normalized packages as data. Only hashes become filenames. The
 // archive digest also binds an open plugin's config and actions to that build.
 internal sealed class CiderStore(string root)
 {
     internal static readonly CiderStore Default = new(Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "girlie-music", "cider-plugins"));
+        Environment.SpecialFolder.LocalApplicationData), "pear-music", "cider-plugins"));
     internal sealed record Entry(string Id, string Name, string Version, string Author, string Description,
         string[] Impulses, string Generation);
     private readonly string folder = Path.GetFullPath(root);

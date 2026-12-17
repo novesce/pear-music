@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Net;
 using System.Text.Json;
-using GirlieMusic;
+using PearMusic;
 
 internal static class RoomTests
 {
@@ -33,9 +33,9 @@ internal static class RoomTests
         async Task<HttpStatusCode> Send(string route, string? auth = null, string? song = null, string? origin = null, string? value = null)
         {
             using var q = new HttpRequestMessage(route is "state" or "queue" or "cover" ? HttpMethod.Get : HttpMethod.Post, route);
-            if (auth != null) q.Headers.Add("X-Girlie-Key", auth);
-            if (song != null) q.Headers.Add("X-Girlie-Song", song);
-            if (value != null) q.Headers.Add("X-Girlie-Value", value);
+            if (auth != null) q.Headers.Add("X-Pear-Key", auth);
+            if (song != null) q.Headers.Add("X-Pear-Song", song);
+            if (value != null) q.Headers.Add("X-Pear-Value", value);
             if (origin != null) q.Headers.Add("Origin", origin);
             using var r = await client.SendAsync(q);
             if (r.IsSuccessStatusCode)

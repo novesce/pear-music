@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Cloud views have independent cursors. None of this data is written to
-// Girlie's local favorites, and ending the account session clears all lists.
+// Pear's local favorites, and ending the account session clears all lists.
 internal sealed class AppleCollection
 {
     public List<JsonObject> Songs { get; } = [];

@@ -8,7 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -127,7 +127,7 @@ internal sealed partial class MainWindow
             case "web": Navigate("Apple Music"); break;
             case "home": Navigate("Discover"); break;
             case "favorites":
-            case "appleFavorites": Navigate("Girlie favorites"); break;
+            case "appleFavorites": Navigate("Pear favorites"); break;
             case "history": Navigate("History"); break;
             case "chart": Navigate("Top 50"); break;
             case "radio": Navigate("Radio"); break;

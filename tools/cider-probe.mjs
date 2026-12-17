@@ -27,20 +27,20 @@ export async function probeBridge() {
         addEventListener:listener.addEventListener.bind(listener),
         document:{head:new Element('head'), body:new Element('body'), createElement:name => new Element(name)},
         customElements:{get:name => tags.get(name), define:(name, type) => tags.set(name, type)},
-        girlie:{id:'probe',name:'Probe',state,files:{}},
+        pear:{id:'probe',name:'Probe',state,files:{}},
         fixture:{default:{identifier:'probe', setup() {
             const bus = world.__PLUGINSYS__.PAPIInstance;
             const dispatch = bus.dispatchEvent.bind(bus);
             bus.dispatchEvent = e => { events.add(e.type); return dispatch(e); };
             world.customElements.define('probe-view', Element);
-            world.girliePluginKit.addImmersiveLayout({name:'Probe',component:'probe-view'});
+            world.pearPluginKit.addImmersiveLayout({name:'Probe',component:'probe-view'});
         }}}
     };
     world.window = world;
     await runInNewContext(host.replace(entry, 'fixture'), world, {timeout:2000});
-    if (!parent.ready) throw Error('Could not initialize the Girlie bridge test fixture.');
+    if (!parent.ready) throw Error('Could not initialize the Pear bridge test fixture.');
     const send = data => listener.dispatchEvent(Object.assign(new Event('message'), {source:parent,data}));
-    const sdk = world.girliePluginKit;
+    const sdk = world.pearPluginKit;
     send({type:'run',index:0});
     sdk.useRouter().push('/ugc/plugins/ce/probe-view');
     send({type:'state',state:{...state,mini:true,playing:true,volume:0.8,position:1,duration:91,

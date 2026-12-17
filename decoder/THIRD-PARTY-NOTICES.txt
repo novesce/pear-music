@@ -1,6 +1,6 @@
-Girlie Atmos third-party notices for x86_64-unknown-linux-gnu
+Pear Atmos third-party notices for x86_64-unknown-linux-gnu
 
-Cargo.lock SHA-256  588d091716931220e1c69ead5c893341568cc1fc9b071ff36aa79a99dafd1b97
+Cargo.lock SHA-256  02e3599de3b201f87a0c67827bdb28c27ced7558b6917e4150bd37d176748331
 
 The following notices cover the Rust dependencies for this target, including
 build dependencies. Where a dependency offers MIT as an alternative, this

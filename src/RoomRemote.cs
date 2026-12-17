@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // The phone may name only a visible queue index, never a track URL, library
 // key or playback source. A revision binds that index to an ordered snapshot.

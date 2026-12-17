@@ -1,4 +1,4 @@
-name: Build Girlie Music Debian packages
+name: Build Pear Music Debian packages
 
 on:
   push:
@@ -24,11 +24,19 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          revisions=(-1 "$GITHUB_SHA")
-          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"; then
-            revisions=("$BEFORE..$GITHUB_SHA")
+          # The first push to novesce/pear-music carries the previous app's
+          # history. Publish artifacts only from the first Pear revision on.
+          first=$(git log --first-parent --reverse --no-renames --diff-filter=A \
+            --format=%H "$GITHUB_SHA" -- desktop/pear-music.desktop | sed -n '1p')
+          [[ "$first" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            commits=$(jq -cn --arg sha "$GITHUB_SHA" '[$sha]')
+          else
+            commits=$(git rev-list --first-parent --reverse "$GITHUB_SHA" |
+              jq -Rcs --arg first "$first" --arg before "$BEFORE" '
+                split("\n") | map(select(length > 0)) | .[index($first):] |
+                .[((index($before) // -1) + 1):]')
           fi
-          commits=$(git rev-list --first-parent --reverse "${revisions[@]}" | jq -Rc -s 'split("\n") | map(select(length > 0))')
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
 
   deb:
@@ -50,7 +58,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: novesce/avernella-packaging
-          ref: a52238e68c34a894270ab5f49c8bacdc77e17805
+          ref: c738c6f4dbb6f8ef7a86dc9e74fc9f6a6c9312df
           path: packaging
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
@@ -64,19 +72,18 @@ jobs:
           dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
           test "$(git -C source rev-parse HEAD)" = "$SHA"
           version="0.1+git$(git -C source rev-list --count HEAD).${SHA:0:7}"
-          if [[ -f source/decoder/Cargo.toml ]]; then
-            rustup update stable --no-self-update
-            export RUSTUP_TOOLCHAIN=stable
-          fi
-          packaging/girlie/deb source "$version" out
+          rustup update stable --no-self-update
+          export RUSTUP_TOOLCHAIN=stable
+          packaging/pear/deb source "$version" out
           cd out
-          deb="girlie-music_${version}_amd64.deb"
+          deb="pear-music_${version}_amd64.deb"
+          test "$(dpkg-deb -f "$deb" Package)" = pear-music
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
-          dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/doc/girlie-music/source-commit | grep -Fx "$SHA"
+          dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/doc/pear-music/source-commit | grep -Fx "$SHA"
           sha256sum "$deb" > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: girlie-music-${{ matrix.sha }}
+          name: pear-music-${{ matrix.sha }}
           path: out/
           if-no-files-found: error
           compression-level: 0

@@ -1,7 +1,7 @@
-identifier: music.girlie.phrases
+identifier: music.pear.phrases
 name: Phrase tools
 version: 1.0.0
-author: Girlie Music
+author: Pear Music
 description: Replay the last 12 seconds or copy the current artist and title.
 pluginKitVersion: "4"
 entry:

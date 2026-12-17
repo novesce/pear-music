@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class ImpulseLibrary
 {
     internal static readonly string Root = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "girlie-music", "impulses");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pear-music", "impulses");
 
     private static bool Valid(string file) =>
         file.Length is > 4 and <= 180 && !file.StartsWith('.') && Path.GetFileName(file) == file &&

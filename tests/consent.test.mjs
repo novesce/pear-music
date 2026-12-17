@@ -34,7 +34,7 @@ async function fixture(options = {}) {
             assert.equal(options.credentials, 'omit');
             assert.equal(options.method, 'POST');
             assert.equal(options.cache, 'no-store');
-            assert.equal(options.headers['X-Girlie-Session'], path === '/begin' ? first : second);
+            assert.equal(options.headers['X-Pear-Session'], path === '/begin' ? first : second);
             if (path === '/finish') {
                 const encrypted = options.body;
                 assert.equal(Buffer.from(encrypted).includes(user), false);
@@ -52,7 +52,7 @@ async function fixture(options = {}) {
             calls.push('configure');
             assert.equal(config.developerToken, developer);
             assert.equal(config.persist, 'none');
-            assert.equal(config.app.name, 'Girlie Music');
+            assert.equal(config.app.name, 'Pear Music');
         },
         getInstance: () => options.unsupported ? {} : {
             authorize: async () => {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -81,7 +81,7 @@ internal sealed partial class MainWindow
             ["up"] = ("Raise volume", "Ctrl+Up"),
             ["down"] = ("Lower volume", "Ctrl+Down"),
             ["mute"] = ("Mute or unmute", "Ctrl+M"),
-            ["heart"] = ("Toggle Girlie favorite", "Ctrl+L"),
+            ["heart"] = ("Toggle Pear favorite", "Ctrl+L"),
             ["queue"] = ("Open queue", "Ctrl+Q"),
             ["add"] = ("New playlist", "Ctrl+N"),
             ["mini"] = ("Toggle mini player", "Ctrl+Shift+M"),
@@ -97,8 +97,8 @@ internal sealed partial class MainWindow
             ["appleLists"] = ("Apple Music playlists", "Ctrl+Shift+L"),
             ["web"] = ("Open Apple Library", "Ctrl+D1"),
             ["home"] = ("Discover", "Ctrl+D2"),
-            ["favorites"] = ("Girlie favorites", "Ctrl+D3"),
-            ["appleFavorites"] = ("Girlie favorites (alternate)", "Ctrl+D8"),
+            ["favorites"] = ("Pear favorites", "Ctrl+D3"),
+            ["appleFavorites"] = ("Pear favorites (alternate)", "Ctrl+D8"),
             ["history"] = ("Listening history", "Ctrl+D4"),
             ["chart"] = ("Top 50", "Ctrl+D5"),
             ["radio"] = ("Apple Music radio", "Ctrl+D6"),

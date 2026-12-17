@@ -7,7 +7,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using Bitmap = Avalonia.Media.Imaging.Bitmap;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -19,6 +19,7 @@ internal sealed partial class MainWindow
     private CancellationTokenSource? glassJob;
     private readonly DispatcherTimer glassDelay = new() { Interval = TimeSpan.FromMilliseconds(65) };
     private readonly Dictionary<Border, Bitmap> surfaces = [];
+    private readonly SemaphoreSlim glassWorker = new(1, 1);
 
     private void InitGlass()
     {
@@ -48,22 +49,35 @@ internal sealed partial class MainWindow
         old.Dispose();
     }
 
+    // Navigation rebuilds the controls inside the rail and the player.
+    // Their background belongs to the pane, independent of its children.
+    private ImageBrush? GlassBrush(Border target) => GlassEnabled && target.Background is ImageBrush brush &&
+        surfaces.TryGetValue(target, out var image) && brush.Source == image ? brush : null;
+
     private async void GlassArtwork(string url)
     {
         if (!GlassEnabled || glassCover == url) return;
         glassCover = url;
-        glassArt = null;
-        RefreshGlass();
-        if (url.Length == 0) return;
-        try
+        // Keep the previous material while the next cover loads. Painting
+        // the procedural fallback first used to flash between album colors.
+        uint[]? next = null;
+        if (url.Length != 0)
         {
-            var art = await covers.Get(url, 120);
-            if (closing || !GlassEnabled || glassCover != url || art == null) return;
-            using var small = art.CreateScaledBitmap(new PixelSize(64, 64));
-            glassArt = Pixels(small);
-            RefreshGlass();
+            try
+            {
+                var art = await covers.Get(url, 120);
+                if (closing || !GlassEnabled || glassCover != url) return;
+                if (art != null)
+                {
+                    using var small = art.CreateScaledBitmap(new PixelSize(64, 64));
+                    next = Pixels(small);
+                }
+            }
+            catch (Exception) { /* The procedural backdrop also works offline. */ }
         }
-        catch (Exception) { /* The procedural backdrop also works offline. */ }
+        if (closing || !GlassEnabled || glassCover != url || glassArt == null && next == null) return;
+        glassArt = next;
+        RefreshGlass();
     }
 
     private static unsafe uint[] Pixels(Bitmap bitmap)
@@ -86,9 +100,14 @@ internal sealed partial class MainWindow
         fixed (uint* ptr = pixels)
             image = new Bitmap(PixelFormat.Bgra8888, AlphaFormat.Unpremul, (nint)ptr,
                 new PixelSize(w, h), new Vector(96, 96), w * 4);
-        ClearSurface(target);
+        surfaces.TryGetValue(target, out var old);
+        target.Background = new ImageBrush(image)
+        {
+            Stretch = Stretch.Fill,
+            Opacity = target == rail ? SidebarOpacity / 100d : 1
+        };
         surfaces[target] = image;
-        target.Background = new ImageBrush(image) { Stretch = Stretch.Fill };
+        old?.Dispose();
     }
 
     private async void RenderGlass()
@@ -105,7 +124,7 @@ internal sealed partial class MainWindow
             uint background = Color.Parse(colors.Background).ToUInt32(), accent = Color.Parse(Accent).ToUInt32();
             var art = glassArt;
             var panels = new List<(Border Target, LiquidGlass.Surface Shape)>();
-            void Add(Border target, string color, double radius)
+            void Add(Border target, string color, double radius, GlassRole role)
             {
                 if (!target.IsEffectivelyVisible || target.Bounds.Width < 2 || target.Bounds.Height < 2 ||
                     target.TranslatePoint(new Point(), frame) is not { } origin) return;
@@ -116,15 +135,15 @@ internal sealed partial class MainWindow
                 panels.Add((target, new(pw, ph, (float)(radius * density),
                     new((float)(origin.X * ratio), (float)(origin.Y * ratio)),
                     new((float)(size.Width * ratio), (float)(size.Height * ratio)),
-                    Color.Parse(color).ToUInt32(), strength, light)));
+                    Color.Parse(color).ToUInt32(), strength, light, role)));
             }
-            Add(rail, colors.Sidebar, 23);
-            Add(footer, colors.Player, mini ? 19 : 28);
+            Add(rail, colors.Sidebar, 23, GlassRole.Regular);
+            Add(footer, colors.Player, mini ? 19 : 28, GlassRole.Dock);
             Border? modal = overlay.IsVisible && overlay.Children.Count == 1 ? overlay.Children[0] as Border : null;
             uint[]? under = null;
             if (modal != null)
             {
-                Add(modal, colors.Panel, 26);
+                Add(modal, colors.Panel, 26, GlassRole.Popover);
                 // The overlay is a sibling of frame. Never sample another
                 // window or the dialog itself, even during a resize.
                 try
@@ -136,18 +155,43 @@ internal sealed partial class MainWindow
                 catch (Exception) { /* Software backends may lack readback. */ }
             }
             var token = job.Token;
-            var (field, panes) = await Task.Run(() =>
+            // Never overlap GL contexts while resizing. A canceled refresh
+            // leaves the previous brushes visible until a whole batch is ready.
+            await glassWorker.WaitAsync(token);
+            uint[] field;
+            List<uint[]> panes;
+            try
             {
-                var field = LiquidGlass.Backdrop(w, h, background, accent, art, strength);
-                var backdrop = new LiquidGlass(w, h, field);
-                var panes = new List<uint[]>(panels.Count);
-                foreach (var panel in panels)
+                (field, panes) = await Task.Run(() =>
                 {
-                    var glass = panel.Target == modal && under != null ? new LiquidGlass(w, h, under) : backdrop;
-                    panes.Add(glass.Render(panel.Shape, token));
-                }
-                return (field, panes);
-            }, token);
+                    var field = LiquidGlass.Backdrop(w, h, background, accent, art, strength);
+                    var backdrop = new LiquidGlass(w, h, field);
+                    List<uint[]> Draw(GlassDevice? device)
+                    {
+                        var images = new List<uint[]>(panels.Count);
+                        foreach (var panel in panels)
+                        {
+                            var glass = panel.Target == modal && under != null ? new LiquidGlass(w, h, under) : backdrop;
+                            images.Add(glass.Render(panel.Shape, token, device));
+                        }
+                        return images;
+                    }
+
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        using var device = new GlassDevice();
+                        return (field, Draw(device));
+                    }
+                    catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException
+                        or PlatformNotSupportedException or InvalidOperationException)
+                    {
+                        System.Diagnostics.Trace.WriteLine($"Liquid Ass using software fallback: {ex.Message}");
+                        return (field, Draw(null));
+                    }
+                }, token);
+            }
+            finally { glassWorker.Release(); }
             if (job.IsCancellationRequested || closing) return;
             PaintGlass(glassScene, field, w, h);
             glassScene.Opacity = (Translucent && CanBlend ? WindowFill / 100d : 1) * .88;
@@ -155,7 +199,6 @@ internal sealed partial class MainWindow
             {
                 var (target, shape) = panels[i];
                 PaintGlass(target, panes[i], shape.Width, shape.Height);
-                if (target == rail && rail.Background is ImageBrush brush) brush.Opacity = SidebarOpacity / 100d;
             }
         }
         catch (OperationCanceledException) { }

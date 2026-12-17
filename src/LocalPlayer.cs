@@ -2,7 +2,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One audio-only libmpv client, created on first local playback. No user mpv
 // profiles, input bindings, extra tracks, playlists or network demuxers.
@@ -82,7 +82,7 @@ internal sealed class LocalPlayer(Action ended, Action<string> error, bool silen
             Option("idle", "yes");
             Option("demuxer", "lavf");
             Option("demuxer-lavf-o", "protocol_whitelist=file");
-            Option("audio-client-name", "Girlie Music");
+            Option("audio-client-name", "Pear Music");
             Option("volume", (volume * 100).ToString(CultureInfo.InvariantCulture));
             if (speed != 1) Option("speed", speed.ToString(CultureInfo.InvariantCulture));
             if (silent)
@@ -95,7 +95,7 @@ internal sealed class LocalPlayer(Action ended, Action<string> error, bool silen
             else if (device != "auto") Option("audio-device", device);
             if (mpv_initialize(handle) < 0) throw new InvalidOperationException();
             stream.Register(handle);
-            events = new Thread(Receive) { IsBackground = true, Name = "Girlie local audio" };
+            events = new Thread(Receive) { IsBackground = true, Name = "Pear local audio" };
             events.Start();
         }
         catch
@@ -200,7 +200,7 @@ internal sealed class LocalPlayer(Action ended, Action<string> error, bool silen
         }
         // Pass a literal argument array, never an input.conf command string.
         var options = $"demuxer-lavf-format={inputFormat}";
-        if (path.StartsWith("girlie://", StringComparison.Ordinal)) options += ",demuxer-seekable-cache=yes";
+        if (path.StartsWith("pear://", StringComparison.Ordinal)) options += ",demuxer-seekable-cache=yes";
         if (mpv_set_property_string(handle, "pause", "no") < 0 ||
             mpv_command(handle, ["loadfile", path, "replace", "-1", options, null]) < 0 ||
             mpv_get_property(handle, "playlist/0/id", Int64Format, out entry) < 0)

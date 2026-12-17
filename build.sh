@@ -7,13 +7,13 @@ if ! command -v dotnet >/dev/null; then export PATH="$HOME/.dotnet:$PATH"; fi
 
 # The optional media checks must never register on the user's desktop bus.
 checks=(dotnet run --project tests/Tests.csproj --configuration Release)
-if [[ ${GIRLIE_TEST_MEDIA:-0} == 1 ]]; then
+if [[ ${PEAR_TEST_MEDIA:-0} == 1 ]]; then
     dbus-run-session -- "${checks[@]}"
 else
     "${checks[@]}"
 fi
 
-dotnet publish GirlieMusic.csproj --configuration Release --runtime linux-x64 \
+dotnet publish PearMusic.csproj --configuration Release --runtime linux-x64 \
     --no-self-contained --output build/managed
 
 ./build-decoder.sh build/managed

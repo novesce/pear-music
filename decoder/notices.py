@@ -60,7 +60,7 @@ def main():
 
     digest = sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest()
     output = [
-        f"Girlie Atmos third-party notices for {TARGET}",
+        f"Pear Atmos third-party notices for {TARGET}",
         f"Cargo.lock SHA-256  {digest}",
         "The following notices cover the Rust dependencies for this target, including\n"
         "build dependencies. Where a dependency offers MIT as an alternative, this\n"

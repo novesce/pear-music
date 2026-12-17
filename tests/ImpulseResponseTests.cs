@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using static System.Buffers.Binary.BinaryPrimitives;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class ImpulseResponseTests
 {

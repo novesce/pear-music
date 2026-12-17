@@ -6,7 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -86,7 +86,7 @@ internal sealed partial class MainWindow
                 Preset("Clarity", 0, 0, -1, -2, 0, 1, 2, 2, 1, 0),
                 Preset("Deep bass", 6, 5, 3, 0, -1, 0, 1, 0, 0, 0),
                 Preset("Vocal", -3, -2, -1, 0, 2, 3, 3, 1, 0, -1)),
-            PageNote("The curve shows relative gain. Apply saves this setting as a stereo effect and replaces the current effect for Girlie playback. Live spectrum shows the signal entering the effect.", size: 13),
+            PageNote("The curve shows relative gain. Apply saves this setting as a stereo effect and replaces the current effect for Pear playback. Live spectrum shows the signal entering the effect.", size: 13),
             Line("*,Auto,Auto", note, bypass, apply));
         panel.AttachedToVisualTree += (_, _) =>
         {
@@ -125,7 +125,7 @@ internal sealed partial class MainWindow
             apply.IsEnabled = ready;
             bypass.IsEnabled = ready && spatial.Selected != "";
             note.Text = !ready ? "Preparing effect…" : spatial.Selected == "" ? "Apply an effect to enable the spectrum." :
-                session != null ? "Monitoring Girlie only" : "Active · " + Path.GetFileNameWithoutExtension(spatial.Selected).Replace('_', ' ');
+                session != null ? "Monitoring Pear only" : "Active · " + Path.GetFileNameWithoutExtension(spatial.Selected).Replace('_', ' ');
         }
 
         async void Apply()
@@ -138,7 +138,7 @@ internal sealed partial class MainWindow
                 string name = await Studio.Import((int[])gains.Clone());
                 if (!closing && !closedStudio && !spatialBusy) SelectImpulse(name);
             }
-            catch (Exception) { if (!closing) Toast("Couldn’t save the equalizer. Check your Girlie effects folder."); }
+            catch (Exception) { if (!closing) Toast("Couldn’t save the equalizer. Check your Pear effects folder."); }
             finally { importing = false; if (!closedStudio) Refresh(); }
         }
 
@@ -160,7 +160,7 @@ internal sealed partial class MainWindow
             }
             catch (Exception)
             {
-                if (session == job && !closing) Toast("Live spectrum unavailable. Check the Girlie effect and PipeWire tools.");
+                if (session == job && !closing) Toast("Live spectrum unavailable. Check the Pear effect and PipeWire tools.");
             }
             finally { if (session == job) { StopSpectrum(); Refresh(); } }
         }

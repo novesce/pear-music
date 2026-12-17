@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -147,7 +147,7 @@ internal sealed partial class MainWindow
             if (!closing && ciderCapture == session)
             {
                 SendCiderSpectrum(new int[28]);
-                Toast("Plugin spectrum unavailable. Check the active Girlie effect and PipeWire tools.");
+                Toast("Plugin spectrum unavailable. Check the active Pear effect and PipeWire tools.");
             }
         }
         finally { if (ciderCapture == session) ciderCapture = null; }

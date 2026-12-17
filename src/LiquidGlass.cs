@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Numerics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
-// Managed adaptation of the SDR rounded-surface pipeline described by
-// SaMaili/liquid-glass-renderer. The caller supplies BGRA pixels from this
-// app only. A reduced backdrop and two blur levels keep the cost independent
-// of the physical display resolution. No GPU readback or frame timer.
+// Sample Pear's own backdrop for each panel. On displays without GL 4.5,
+// use a reduced CPU blur and analytic lens so the UI remains usable.
 internal sealed class LiquidGlass
 {
     private readonly int width, height;
-    private readonly Vector3[] sharp, frost;
+    private readonly Vector3[] sharp;
+    private Vector3[]? fallback;
 
     internal LiquidGlass(int width, int height, uint[] pixels)
     {
@@ -19,7 +18,11 @@ internal sealed class LiquidGlass
         this.width = width;
         this.height = height;
         sharp = Array.ConvertAll(pixels, Rgb);
-        frost = new Vector3[sharp.Length];
+    }
+
+    private Vector3[] Frost()
+    {
+        var frost = new Vector3[sharp.Length];
         var scratch = new Vector3[sharp.Length];
         // Two separable boxes approximate a Gaussian. Extend edge pixels
         // rather than importing a dark fringe from outside the window.
@@ -28,6 +31,7 @@ internal sealed class LiquidGlass
             Blur(i == 0 ? sharp : frost, scratch, width, height, 1, width);
             Blur(scratch, frost, height, width, width, 1);
         }
+        return frost;
     }
 
     private static void Blur(Vector3[] from, Vector3[] to, int count, int rows, int dx, int dy)
@@ -91,13 +95,41 @@ internal sealed class LiquidGlass
     }
 
     internal readonly record struct Surface(int Width, int Height, float Radius, Vector2 Origin,
-        Vector2 Extent, uint Tint, float Strength, bool Light);
+        Vector2 Extent, uint Tint, float Strength, bool Light, GlassRole Role = GlassRole.Regular);
 
-    internal uint[] Render(Surface face, CancellationToken stop = default)
+    private uint[] RenderPanel(GlassDevice device, Surface face, CancellationToken stop)
+    {
+        int w = face.Width, h = face.Height;
+        var input = GC.AllocateUninitializedArray<uint>(w * h);
+        var step = face.Extent / new Vector2(w, h);
+        for (int y = 0; y < h; y++)
+        {
+            stop.ThrowIfCancellationRequested();
+            for (int x = 0; x < w; x++)
+                input[y * w + x] = Pack(Read(sharp, face.Origin + new Vector2(x + .5f, y + .5f) * step));
+        }
+
+        var pixels = GlassPipeline.Render(device, w, h, face.Radius, face.Role, face.Light, input, stop);
+        // Avalonia clips the brush to its border. At full intensity the
+        // composed Rust-equivalent pixels reach the brush unchanged.
+        float strength = Math.Clamp(face.Strength, 0, 1);
+        if (strength < 1)
+        {
+            var tint = Rgb(face.Tint);
+            for (int i = 0; i < pixels.Length; i++)
+                pixels[i] = Pack(Vector3.Lerp(tint, Rgb(pixels[i]), strength));
+        }
+        return pixels;
+    }
+
+    internal uint[] Render(Surface face, CancellationToken stop = default, GlassDevice? device = null)
     {
         int w = face.Width, h = face.Height;
         if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || w * h > 1600000)
             throw new ArgumentOutOfRangeException(nameof(face));
+        stop.ThrowIfCancellationRequested();
+        if (device != null) return RenderPanel(device, face, stop);
+        var frost = fallback ??= Frost();
         var pixels = new uint[w * h];
         var half = new Vector2(w, h) * .5f;
         float radius = Math.Clamp(face.Radius, 0, Math.Min(half.X, half.Y));

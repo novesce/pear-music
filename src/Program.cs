@@ -6,7 +6,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class Program
 {
@@ -24,7 +24,7 @@ internal static class Program
 
     private static int Usage()
     {
-        Console.Error.WriteLine("Usage: girlie-music --monthly-gecko on|off");
+        Console.Error.WriteLine("Usage: pear-music --monthly-gecko on|off");
         return 2;
     }
 
@@ -32,6 +32,7 @@ internal static class Program
     {
         try
         {
+            if (enable) LegacyData.PrepareRuntime();
             GeckoSchedule.SetAsync(enable).GetAwaiter().GetResult();
             Console.WriteLine(enable ? "Monthly private Nightly updates enabled." : "Monthly private Nightly updates disabled.");
             return 0;
@@ -40,21 +41,27 @@ internal static class Program
         catch (Exception) { Console.Error.WriteLine("Couldn't change the monthly update schedule."); return 1; }
     }
 
-    private static int Desktop(string[] args) => AppBuilder.Configure<MusicApp>()
-        .UsePlatformDetect()
-        .With(new FontManagerOptions
-        {
-            DefaultFamilyName = "avares://girlie-music/assets/fonts#Google Sans",
-            FontFallbacks = [
-                new FontFallback { FontFamily = new FontFamily("Noto Sans Thai") },
-                new FontFallback { FontFamily = new FontFamily("Noto Sans CJK JP") }
-            ]
-        })
-        .With(new X11PlatformOptions { WmClass = "girlie-music" })
-        .StartWithClassicDesktopLifetime(args);
+    private static int Desktop(string[] args)
+    {
+        LegacyData.Prepare();
+        _ = GeckoSchedule.MigrateLegacyAsync();
+        return AppBuilder.Configure<MusicApp>()
+            .UsePlatformDetect()
+            .With(new FontManagerOptions
+            {
+                DefaultFamilyName = "avares://pear-music/assets/fonts#Google Sans",
+                FontFallbacks = [
+                    new FontFallback { FontFamily = new FontFamily("Noto Sans Thai") },
+                    new FontFallback { FontFamily = new FontFamily("Noto Sans CJK JP") }
+                ]
+            })
+            .With(new X11PlatformOptions { WmClass = "pear-music" })
+            .StartWithClassicDesktopLifetime(args);
+    }
 
     private static int InstallGecko()
     {
+        LegacyData.PrepareRuntime();
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; stop.Cancel(); };
         Console.CancelKeyPress += cancel;
@@ -75,7 +82,7 @@ internal sealed class MusicApp : Application
 {
     public override void Initialize()
     {
-        Name = "Girlie Music";
+        Name = "Pear Music";
         RequestedThemeVariant = ThemeVariant.Dark;
         Styles.Add(new FluentTheme());
         Resources["ContentControlThemeFontFamily"] = FontManager.Current.DefaultFontFamily;

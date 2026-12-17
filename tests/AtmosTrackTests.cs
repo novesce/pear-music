@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
-using GirlieMusic;
+using PearMusic;
 
 internal static class AtmosTrackTests
 {
@@ -39,7 +39,7 @@ internal static class AtmosTrackTests
     internal static async Task Run()
     {
         if (!OperatingSystem.IsLinux()) return;
-        var root = Directory.CreateTempSubdirectory("girlie-atmos-test-");
+        var root = Directory.CreateTempSubdirectory("pear-atmos-test-");
         try
         {
             string FileAt(string name) => Path.Combine(root.FullName, name);

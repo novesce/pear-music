@@ -4,7 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using Tmds.DBus;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 [DBusInterface("org.kde.StatusNotifierWatcher")]
 internal interface ITrayWatcher : IDBusObject
@@ -32,14 +32,14 @@ internal sealed partial class MainWindow
                 menu.Items.Add(item);
                 return item;
             }
-            Item("Show Girlie Music", RestoreFromTray);
+            Item("Show Pear Music", RestoreFromTray);
             var miniItem = Item("Mini player", () => { RestoreFromTray(); Mini(); });
             menu.Items.Add(new NativeMenuItemSeparator());
             Item("Previous", () => Advance(true));
             var transport = Item("Play", Toggle);
             Item("Next", () => Advance());
             menu.Items.Add(new NativeMenuItemSeparator());
-            Item("Quit Girlie Music", Close);
+            Item("Quit Pear Music", Close);
 
             void UpdateMenu()
             {
@@ -49,7 +49,7 @@ internal sealed partial class MainWindow
             // Some Linux panels cache the menu without sending NeedsUpdate.
             refreshTray = UpdateMenu;
             playbackChanged += UpdateMenu;
-            tray = new TrayIcon { Icon = base.Icon, ToolTipText = "Girlie Music", Menu = menu };
+            tray = new TrayIcon { Icon = base.Icon, ToolTipText = "Pear Music", Menu = menu };
             tray.Clicked += (_, _) => Dispatcher.UIThread.Post(RestoreFromTray);
             tray.IsVisible = true;
             beforeMinimize = WindowState;

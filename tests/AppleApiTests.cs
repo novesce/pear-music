@@ -2,7 +2,7 @@
 using System.Net;
 using System.Text;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class AppleApiTests
 {

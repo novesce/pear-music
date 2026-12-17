@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // An optional WebKit process per active plugin. Never load third-party code
 // into either the Avalonia app or the signed-in Firefox player.
@@ -48,7 +48,7 @@ internal static class CiderWorker
         Env("GIO_USE_VFS", "local");
         Env("LIBGL_ALWAYS_SOFTWARE", "1");
         Env("DOTNET_EnableDiagnostics", "0");
-        Env("GIRLIE_PLUGIN_PROCESS", "1");
+        Env("PEAR_PLUGIN_PROCESS", "1");
         if (!File.Exists(Path.Combine(dir, "libcoreclr.so")))
         {
             var root = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "../../.."));
@@ -56,7 +56,7 @@ internal static class CiderWorker
                 Add("--ro-bind", Path.Combine(root, part), "/runtime/" + part);
             Env("DOTNET_ROOT", "/runtime");
         }
-        Add("--", "/app/girlie-music", "--cider-worker");
+        Add("--", "/app/pear-music", "--cider-worker");
         return start;
     }
 
@@ -124,7 +124,7 @@ internal static class CiderWorker
             <body><script>addEventListener('message',function boot(e){
               if(e.source!==parent||e.data?.type!=='init')return;
               removeEventListener('message',boot);
-              window.girlie=e.data.girlie;
+              window.pear=e.data.pear;
             """ + "\n" + script + "\n});</script>";
         return $$"""
             <!doctype html><meta charset=utf-8>
@@ -132,7 +132,7 @@ internal static class CiderWorker
             <style>*{margin:0;border:0}body{background:#151318}iframe{height:100vh;width:100vw;display:block}</style>
             <iframe sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
             <script>(()=>{
-              const frame=document.querySelector('iframe'), post=s=>webkit.messageHandlers.girlie.postMessage('{{Channel}}'+s);
+              const frame=document.querySelector('iframe'), post=s=>webkit.messageHandlers.pear.postMessage('{{Channel}}'+s);
               window.deliver=data=>data.type==='ping'?post('pong'):frame.contentWindow.postMessage(data,'*');
               frame.onload=()=>post('loaded');
               addEventListener('message',e=>{
@@ -147,14 +147,14 @@ internal static class CiderWorker
 
     internal static int MainLoop()
     {
-        if (Environment.GetEnvironmentVariable("GIRLIE_PLUGIN_PROCESS") != "1") return 1;
+        if (Environment.GetEnvironmentVariable("PEAR_PLUGIN_PROCESS") != "1") return 1;
         try
         {
             if (gtk_init_check() == 0) return 2;
             nint window = gtk_window_new(), view = webkit_web_view_new();
             gtk_window_set_default_size(window, 780, 610);
             gtk_window_set_hide_on_close(window, 1);
-            gtk_window_set_title(window, "Girlie Music · Cider plugin");
+            gtk_window_set_title(window, "Pear Music · Cider plugin");
             gtk_window_set_child(window, view);
             var settings = webkit_web_view_get_settings(view);
             webkit_settings_set_enable_media_stream(settings, 0);
@@ -164,14 +164,14 @@ internal static class CiderWorker
             var manager = webkit_web_view_get_user_content_manager(view);
             static void Signal(nint obj, string signal, Delegate handler) =>
                 g_signal_connect_data(obj, signal, Marshal.GetFunctionPointerForDelegate(handler), 0, 0, 0);
-            Signal(manager, "script-message-received::girlie", Receive);
+            Signal(manager, "script-message-received::pear", Receive);
             Signal(view, "permission-request", Deny);
             Signal(view, "run-file-chooser", NoFiles);
             Signal(view, "context-menu", NoMenu);
-            if (webkit_user_content_manager_register_script_message_handler(manager, "girlie", 0) == 0) return 3;
-            using var stream = typeof(CiderWorker).Assembly.GetManifestResourceStream("GirlieMusic.src.Cider.host.js")!;
+            if (webkit_user_content_manager_register_script_message_handler(manager, "pear", 0) == 0) return 3;
+            using var stream = typeof(CiderWorker).Assembly.GetManifestResourceStream("PearMusic.src.Cider.host.js")!;
             using var reader = new StreamReader(stream);
-            webkit_web_view_load_html(view, Page(reader.ReadToEnd()), "https://girlie.invalid/");
+            webkit_web_view_load_html(view, Page(reader.ReadToEnd()), "https://pear.invalid/");
             var next = Task.Run(Console.ReadLine);
             while (true)
             {

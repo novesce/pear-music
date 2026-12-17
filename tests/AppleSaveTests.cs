@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Net;
 using System.Text;
-using GirlieMusic;
+using PearMusic;
 
 internal static class AppleSaveTests
 {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class DownloadSourcesTests
 {
@@ -12,7 +12,7 @@ internal static class DownloadSourcesTests
 
     internal static void Run()
     {
-        var root = Directory.CreateTempSubdirectory("girlie-sources-");
+        var root = Directory.CreateTempSubdirectory("pear-sources-");
         try
         {
             string In(string file) => Path.Combine(root.FullName, file);
@@ -48,6 +48,7 @@ internal static class DownloadSourcesTests
             Add("123.flac");
             Add("Hidden/.555.flac");
             Add(".hidden/555.flac");
+            Add("Pear Music/555.flac");
             Add("Girlie Music/555.flac");
             Add("555.txt");
             Add("555.m3u");

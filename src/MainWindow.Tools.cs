@@ -6,7 +6,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -36,7 +36,7 @@ internal sealed partial class MainWindow
             Caption("Sharing & library", Accent),
             Tool("Listening room", following != null ? "Following " + followingAt : room?.Active == true ? "Hosting  ·  " + requests.Count + " pending requests" :
                 "Remote control and shared song requests", "queue", OpenRoom),
-            Tool("Apple playlists", "Create a playlist or add songs from Girlie", "list", () => OpenApplePlaylists()),
+            Tool("Apple playlists", "Create a playlist or add songs from Pear", "list", () => OpenApplePlaylists()),
             Tool("Apple Music connection", ConnectionLabel, "user", OpenApiSetup),
             Caption("Extensions", Accent),
             Tool("Last.fm", "Connect your account and choose what to scrobble", "user", OpenLastFm),
@@ -103,9 +103,9 @@ internal sealed partial class MainWindow
                 catch (Exception) { Toast("Couldn’t start the room. Check the selected network."); return; }
                 OpenRoom();
             }
-            var invite = Input("Paste a Girlie room invitation");
+            var invite = Input("Paste a Pear room invitation");
             invite.PasswordChar = '●'; invite.IsUndoEnabled = false; invite.MaxLength = 150;
-            Dialog(Col(14, heading, PageNote("Guests can request songs. You choose what enters the queue. Other Girlie players can follow with their own subscription."),
+            Dialog(Col(14, heading, PageNote("Guests can request songs. You choose what enters the queue. Other Pear players can follow with their own subscription."),
                 Caption("Network", Accent), selector,
                 PageNote("Use a trusted network. Invitations and commands use plain HTTP. Anyone with the link can join until you stop the room or two hours pass."),
                 Btn("Start room", Host, "radio", true),

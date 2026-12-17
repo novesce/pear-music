@@ -2,7 +2,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class PlaybackEngineTests
 {
@@ -35,13 +35,13 @@ internal static class PlaybackEngineTests
         public ValueTask DisposeAsync() { IsOpen = false; return default; }
         public Task<JsonNode?> Evaluate(string script, bool isolated)
         {
-            if (script.StartsWith("globalThis.girlie?.read("))
+            if (script.StartsWith("globalThis.pear?.read("))
                 return Task.FromResult<JsonNode?>(new JsonObject
                 {
                     ["playing"] = Playing, ["ended"] = Ended, ["duration"] = 202d,
                     ["position"] = 5d, ["protectedAudio"] = true, ["status"] = "account"
                 });
-            if (script.StartsWith("globalThis.girlieKit?.read("))
+            if (script.StartsWith("globalThis.pearKit?.read("))
             {
                 var args = JsonNode.Parse("[" + script.Split('(')[1][..^1] + "]")!.AsArray();
                 if ((string?)args[1] == "123" && !Playing && !Ended) { Playing = true; Starts++; }
@@ -50,7 +50,7 @@ internal static class PlaybackEngineTests
                     ["phase"] = "started", ["serial"] = (int)args[0]!, ["authorized"] = true, ["catalogId"] = "123"
                 });
             }
-            if (script.StartsWith("globalThis.girlie?.control('pause'")) Playing = false;
+            if (script.StartsWith("globalThis.pear?.control('pause'")) Playing = false;
             return Task.FromResult<JsonNode?>(JsonValue.Create(true));
         }
     }

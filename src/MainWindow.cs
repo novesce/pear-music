@@ -11,7 +11,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow : Window
 {
@@ -64,10 +64,10 @@ internal sealed partial class MainWindow : Window
 
     internal MainWindow(string[] args)
     {
-        using var image = typeof(MainWindow).Assembly.GetManifestResourceStream("GirlieMusic.assets.girlie-music.png")!;
+        using var image = typeof(MainWindow).Assembly.GetManifestResourceStream("PearMusic.assets.pear-music.png")!;
         logo = new Bitmap(image);
         base.Icon = new WindowIcon(logo);
-        Title = "Girlie Music"; Width = 1240; Height = 860;
+        Title = "Pear Music"; Width = 1240; Height = 860;
         PropertyChanged += (_, e) =>
         {
             if (e.Property == ActualTransparencyLevelProperty) UpdateBackdrop();
@@ -129,7 +129,7 @@ internal sealed partial class MainWindow : Window
         bool offlineStart = args.Contains("--downloads") || args.Contains("--atmos"), signIn = args.Contains("--sign-in");
         bool favoritesStart = args.Contains("--favorites");
         page = offlineStart ? "Downloads" : signIn || args.Contains("--library") ? "Apple Music" :
-            favoritesStart ? "Girlie favorites" : args.Contains("--videos") ? "Videos" : "Discover";
+            favoritesStart ? "Pear favorites" : args.Contains("--videos") ? "Videos" : "Discover";
         if (offlineStart || signIn || args.Contains("--maximized")) WindowState = WindowState.Maximized;
         AddHandler(KeyDownEvent, HandleKey, RoutingStrategies.Tunnel);
         Opened += (_, _) =>
@@ -350,7 +350,7 @@ internal sealed partial class MainWindow : Window
         {
             "Downloads" => DownloadsPage(),
             "Preferences" => PreferencesPage(),
-            "Apple Music" or "Girlie favorites" => CloudPage(),
+            "Apple Music" or "Pear favorites" => CloudPage(),
             "Radio" => RadioPage(),
             "Videos" => VideosPage(),
             _ => ExplorePage()

@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
-using GirlieMusic;
+using PearMusic;
 
 internal static class CastRelayTests
 {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Two private sink monitors feed a standalone C# DSP worker. A playback
 // stream lets WirePlumber follow the user's default or the selected effect.
@@ -11,9 +11,9 @@ internal sealed class MixGraph : IDisposable
     private readonly string key = Guid.NewGuid().ToString("N");
     private readonly List<Process> children = [];
     private Process? worker;
-    internal string Primary => "girlie-" + key;
-    internal string Secondary { get; } = "girlie-" + Guid.NewGuid().ToString("N");
-    private string Engine => "girlie-engine-" + key;
+    internal string Primary => "pear-" + key;
+    internal string Secondary { get; } = "pear-" + Guid.NewGuid().ToString("N");
+    private string Engine => "pear-engine-" + key;
     private string Bridge => Primary + "-bridge";
     internal int Deck { get; private set; }
     internal bool Scene { get; private set; }
@@ -47,7 +47,7 @@ internal sealed class MixGraph : IDisposable
     }
 
     private void Sink(string name, string label) => Start("pw-cli", "-m", "create-node", "adapter",
-        "{ factory.name=support.null-audio-sink node.name=" + name + " node.description=\"Girlie deck " + label +
+        "{ factory.name=support.null-audio-sink node.name=" + name + " node.description=\"Pear deck " + label +
         "\" media.class=Audio/Sink audio.channels=2 audio.position=[ FL FR ] node.virtual=true node.driver=false" +
         " monitor.channel-volumes=true object.linger=false priority.session=-100 }");
 
@@ -72,7 +72,7 @@ internal sealed class MixGraph : IDisposable
         // link our worker's two outputs. Never request a default source.
         Start("pw-loopback", "-c", "2", "-i", "node.name=" + Bridge +
             " node.autoconnect=false node.dont-fallback=true node.dont-reconnect=true stream.capture.sink=true",
-            "-o", "node.name=" + Primary + "-output node.description=\"Girlie Music\" node.passive=true" +
+            "-o", "node.name=" + Primary + "-output node.description=\"Pear Music\" node.passive=true" +
             (target.Length > 0 ? " target.object=" + target + " node.dont-fallback=true" : ""));
         var exe = Environment.ProcessPath ?? throw new IOException();
         var command = new List<string> { exe };

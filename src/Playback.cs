@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A listening session is a snapshot. Reordering or filtering a view never
 // changes which song comes next. Explicit queue entries take priority.

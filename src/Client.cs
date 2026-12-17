@@ -2,7 +2,7 @@
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed class Client
 {
@@ -11,7 +11,7 @@ internal sealed class Client
     private readonly Reply post;
     private readonly Lazy<DiscordPresence> discord;
     private readonly Lazy<Library> library = new(() => new Library(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "girlie-music", "library.json")));
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pear-music", "library.json")));
     private readonly Playback playback = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly Channel<(string topic, string args)> commands =
@@ -116,7 +116,7 @@ internal sealed class Client
                     // Keep local paths, signed links and decoder diagnostics out of the UI.
                     string message = topic switch
                     {
-                        "downloads" => "Couldn’t open the Girlie Music folder. Check your Music folder permissions.",
+                        "downloads" => "Couldn’t open the Pear Music folder. Check your Music folder permissions.",
                         "download" when e is not InvalidDataException => "Couldn’t save FLAC. Check the file, free space and folder permissions.",
                         _ => e.Message
                     };

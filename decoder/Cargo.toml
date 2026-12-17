@@ -1,11 +1,11 @@
 [package]
-name = "girlie-atmos"
+name = "pear-atmos"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-only"
 publish = false
-description = "CPU renderer for local TrueHD Atmos and E-AC-3 JOC tracks in Girlie Music"
+description = "CPU renderer for local TrueHD Atmos and E-AC-3 JOC tracks in Pear Music"
 
 [dependencies]
 anyhow = "1"

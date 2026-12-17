@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Numerics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One producer (the audio callback). A second of onset history would be
 // ambiguous at slow tempos. Score eight seconds at 100 Hz instead.

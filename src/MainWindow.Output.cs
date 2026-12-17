@@ -3,7 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -11,7 +11,7 @@ internal sealed partial class MainWindow
     {
         if (closing) return;
         spatialChanged?.Invoke();
-        Toast("Girlie lost its output connection and switched to the system default.");
+        Toast("Pear lost its output connection and switched to the system default.");
     }
 
     private void OpenOutputs()
@@ -19,7 +19,7 @@ internal sealed partial class MainWindow
         spatial.OutputChanged -= OutputDisconnected;
         spatial.OutputChanged += OutputDisconnected;
         var devices = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MaxDropDownHeight = 280 };
-        AutomationProperties.SetName(devices, "Girlie playback device");
+        AutomationProperties.SetName(devices, "Pear playback device");
         var currentOutput = Txt("", 18, Accent, true);
         var detail = PageNote("", size: 13);
         var status = PageNote("", size: 13);
@@ -33,7 +33,7 @@ internal sealed partial class MainWindow
         apply = Btn("Use output", Apply, "sound", true);
         var panel = Col(14,
             Line("*,Auto", DisplayText("audio output", 30), Btn("", CloseDialog, "close", hint: "Close outputs")),
-            Caption("Girlie Music only"), currentOutput, devices, detail,
+            Caption("Pear Music only"), currentOutput, devices, detail,
             status, Line("*,Auto,Auto", new Border(), refresh, apply),
             PreferenceRule(), Line("*,Auto,Auto", Caption("AirPlay · RAOP"), start, stop),
             discovery, PreferenceRule(), CastControls());
@@ -84,7 +84,7 @@ internal sealed partial class MainWindow
                 airPlay != null && AirPlay.Receiver(spatial.Output) ? "Choose a different output before stopping discovery." :
                 found ? "Select an AirPlay speaker above and choose Use output. Network audio can have a delay." :
                 airPlay != null ? "Looking for compatible receivers. Check the same Wi-Fi network and use Refresh to search again." :
-                "Use a trusted network. Discovered receivers appear as Linux outputs until you stop discovery or quit. Choose a speaker above to route Girlie’s audio.";
+                "Use a trusted network. Discovered receivers appear as Linux outputs until you stop discovery or quit. Choose a speaker above to route Pear’s audio.";
         }
         async void Refresh()
         {
@@ -97,9 +97,9 @@ internal sealed partial class MainWindow
             try
             {
                 outputs = await SpatialOutput.ListOutputs();
-                outputs.RemoveAll(d => d.Name.StartsWith("girliecast-", StringComparison.Ordinal) && d != cast?.Audio.Output);
+                outputs.RemoveAll(d => d.Name.StartsWith("pearcast-", StringComparison.Ordinal) && d != cast?.Audio.Output);
                 status.Text = outputs.Count == 0 ? "No additional speakers available." :
-                    "This selection lasts until you quit Girlie or the device disconnects.";
+                    "This selection lasts until you quit Pear or the device disconnects.";
             }
             catch (Exception)
             {
@@ -108,7 +108,7 @@ internal sealed partial class MainWindow
             }
             if (closedPanel) return;
             devices.ItemsSource = outputs.Select(d =>
-                d.Name.StartsWith("girliecast-", StringComparison.Ordinal) ? "Google Cast · " + d.Label :
+                d.Name.StartsWith("pearcast-", StringComparison.Ordinal) ? "Google Cast · " + d.Label :
                 AirPlay.Receiver(d) ? "AirPlay · " + d.Label : d.Network ? "Network · " + d.Label : d.Label)
                 .Prepend("System default").ToArray();
             devices.SelectedIndex = prior != null && outputs.Contains(prior) ? outputs.IndexOf(prior) + 1 :

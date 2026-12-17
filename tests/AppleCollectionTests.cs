@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class AppleCollectionTests
 {

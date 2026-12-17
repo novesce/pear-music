@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -98,7 +98,7 @@ internal sealed partial class MainWindow
         apple.Checking ? "Checking your Apple Music sign-in in Firefox…" :
         apple.SigningIn || login ? "Complete sign-in in the Apple Music window." :
         apple.SessionError != "" ? apple.SessionError :
-        "Sign in with your Apple Music subscription. Girlie uses the same Firefox session as playback.";
+        "Sign in with your Apple Music subscription. Pear uses the same Firefox session as playback.";
     private string LibraryAction => restoringApi || apple.Checking ? "Connecting…" :
         apple.SessionError != "" ? "Retry" : apple.SigningIn || login ? "Show sign-in" : "Sign in to Apple Music";
 

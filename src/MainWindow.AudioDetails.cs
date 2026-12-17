@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using Avalonia.Controls;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -32,7 +32,7 @@ internal sealed partial class MainWindow
         }
         Detail("Source", lossless?.Buffer != null ? "HTTPS stream" : isLocal ? "Local file" : isVideo ? "Apple Music video" : isStation ? "Apple Music Radio" :
             apple.Preview ? "Apple Music preview" : "Apple Music");
-        Detail("Engine", isLocal ? "Girlie · libmpv" : "Girlie · " + MusicSurface.BrowserName);
+        Detail("Engine", isLocal ? "Pear · libmpv" : "Pear · " + MusicSurface.BrowserName);
         if (isStation && apple.RadioSong != null) Detail("Station", TextOf(current, "title"));
         if (spatial.Mix?.Scene == true) Detail("Headphones", "KEMAR · stereo");
         if (spatial.Mix != null && MixSettings.From(prefs).Enabled)
@@ -59,7 +59,7 @@ internal sealed partial class MainWindow
         else
         {
             if (apple.IsStation) Detail("Stream", "Live");
-            rows.Children.Add(PageNote("Apple’s player manages the stream. It doesn’t report the source bit depth or sample rate to Girlie."));
+            rows.Children.Add(PageNote("Apple’s player manages the stream. It doesn’t report the source bit depth or sample rate to Pear."));
         }
         if (!isLocal && !isVideo && !isStation && song["pendingMetadata"] == null && FavoriteSongs.Eligible(song))
             rows.Children.Add(CatalogAudioFormats(TextOf(song, "id")));
@@ -105,7 +105,7 @@ internal sealed partial class MainWindow
                 }
                 badges.IsVisible = labels.Length > 0;
                 note.Text = labels.Length == 0 ? "Apple provided no format information for this song in this region." :
-                    "These badges show catalog availability only. Girlie can’t verify the format Apple is streaming.";
+                    "These badges show catalog availability only. Pear can’t verify the format Apple is streaming.";
                 check.IsVisible = false;
             }
             catch (Exception)

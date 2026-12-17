@@ -5,7 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -154,7 +154,7 @@ internal sealed partial class MainWindow
         }
         static Border Block(IBrush fill, Control child) => new() { Background = fill, Padding = new(13), Child = child };
         var rail = Block(Tint(c.Sidebar, SidebarOpacity),
-            Col(7, Sample("Girlie Music", c.Text, 15, true), Sample("Favorites", accent, 13)));
+            Col(7, Sample("Pear Music", c.Text, 15, true), Sample("Favorites", accent, 13)));
         var song = Block(Ink(c.Panel), Line("*,Auto", Sample("Now playing", c.Text, 14, true), Sample("3:20", c.Muted, 13)));
         var content = Block(Ink(c.Background), song);
         var playback = Block(Ink(c.Player), Line("Auto,*", Sample("▶", accent, 15), Sample("Current track", c.Text, 13)));

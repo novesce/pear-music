@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One short-lived, local MusicKit session. The browser receives the developer
 // token only after exchanging its one-use launch fragment, never in the page.
@@ -99,7 +99,7 @@ internal static class AppleConsent
                 }
                 if (request.HttpMethod != "POST" || request.Headers["Origin"] != origin ||
                     request.Headers["Sec-Fetch-Site"] is not (null or "same-origin") ||
-                    !Matches(request.Headers["X-Girlie-Session"], proof ?? fragment))
+                    !Matches(request.Headers["X-Pear-Session"], proof ?? fragment))
                 {
                     response.StatusCode = 403;
                     continue;
@@ -138,7 +138,7 @@ internal static class AppleConsent
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
-    // The browser may finish after Girlie closes and another listener takes
+    // The browser may finish after Pear closes and another listener takes
     // this port. The completion request contains only authenticated ciphertext.
     private static string Open(byte[] packet, byte[] key)
     {
@@ -165,7 +165,7 @@ internal static class AppleConsent
     private const string Page = """
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Connect Apple Music · Girlie Music</title>
+        <title>Connect Apple Music · Pear Music</title>
         <style>
         :root{color-scheme:dark;font:16px/1.55 system-ui,sans-serif;color:#f8f4fb;background:#111015}
         body{margin:0;min-height:100vh;display:grid;place-items:center}
@@ -174,8 +174,8 @@ internal static class AppleConsent
         p{color:#d2cdd7}button{font:inherit;font-weight:600;padding:.7em 1.2em;border:0;border-radius:5px;
         color:#2b1824;background:#ffadd3;cursor:pointer}button:disabled{opacity:.52;cursor:default}
         </style></head><body><main>
-        <small>GIRLIE MUSIC</small><h1>Connect Apple Music</h1>
-        <p>Allow Girlie Music on this computer to access your Apple Music library, favorites and playlists.
+        <small>PEAR MUSIC</small><h1>Connect Apple Music</h1>
+        <p>Allow Pear Music on this computer to access your Apple Music library, favorites and playlists.
         Enter your account details only in Apple’s sign-in window.</p>
         <button disabled id="connect">Continue with Apple Music</button>
         <p role="status" id="status">Preparing MusicKit…</p>
@@ -184,7 +184,7 @@ internal static class AppleConsent
         (async () => {
             const button = document.getElementById('connect');
             const status = document.getElementById('status');
-            const expired = 'This connection is no longer available. Start again in Girlie Music.';
+            const expired = 'This connection is no longer available. Start again in Pear Music.';
             let proof = location.hash.slice(1);
             history.replaceState(null, '', '/');
             if (window.top !== window || location.hostname !== '127.0.0.1' ||
@@ -196,15 +196,15 @@ internal static class AppleConsent
             const post = async (path, body = null) => {
                 const response = await send('/' + path, {method:'POST', body,
                     mode:'same-origin', redirect:'error', credentials:'omit', cache:'no-store',
-                    headers:{'X-Girlie-Session': proof, 'Content-Type':'application/octet-stream'}});
+                    headers:{'X-Pear-Session': proof, 'Content-Type':'application/octet-stream'}});
                 if (!response.ok) throw new Error();
                 return response;
             };
             async function fail(reason) {
                 button.disabled = true;
                 status.textContent = reason === 'denied' ?
-                    'Apple Music didn’t grant access. Return to Girlie Music to try again.' :
-                    'MusicKit isn’t available here. Check your setup in Girlie Music.';
+                    'Apple Music didn’t grant access. Return to Pear Music to try again.' :
+                    'MusicKit isn’t available here. Check your setup in Pear Music.';
                 try { await post(reason); } catch {}
             }
             let kit, key;
@@ -223,9 +223,9 @@ internal static class AppleConsent
                     setTimeout(reject, 25000);
                 });
                 // This temporary origin may be reused. Keep grants out of MusicKit's
-                // default local storage. Girlie handles optional keyring storage.
+                // default local storage. Pear handles optional keyring storage.
                 await MusicKit.configure({developerToken:config.developer, persist:'none',
-                    app:{name:'Girlie Music', build:'1.0'}});
+                    app:{name:'Pear Music', build:'1.0'}});
                 kit = MusicKit.getInstance();
                 if (typeof kit?.authorize !== 'function') throw new Error();
             } catch { await fail('unsupported'); return; }
@@ -249,7 +249,7 @@ internal static class AppleConsent
                     packet.set(iv);
                     packet.set(new Uint8Array(data), 12);
                     await post('finish', packet);
-                    status.textContent = 'Access sent to Girlie Music. Return to the app to finish connecting.';
+                    status.textContent = 'Access sent to Pear Music. Return to the app to finish connecting.';
                 } catch { status.textContent = expired; }
                 finally { grant = key = proof = null; }
             });

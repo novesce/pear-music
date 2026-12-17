@@ -10,7 +10,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using PathShape = Avalonia.Controls.Shapes.Path;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {

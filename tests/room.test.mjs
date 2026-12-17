@@ -36,7 +36,7 @@ test('room invitation stays out of request URLs and visible history', async () =
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(path, '/');
     assert.equal(requests[0][0], '/state');
-    assert.equal(requests[0][1].headers['X-Girlie-Key'], invite);
+    assert.equal(requests[0][1].headers['X-Pear-Key'], invite);
     assert.equal(requests[0][1].credentials, 'omit');
     assert.equal(get('controls').hidden, true);
     assert.equal(get('clock').textContent, 'Playing · 2:04');
@@ -46,7 +46,7 @@ test('room invitation stays out of request URLs and visible history', async () =
     await get('send').onclick();
     assert.equal(requests[1][0], '/suggest');
     assert.equal(requests[1][1].method, 'POST');
-    assert.equal(requests[1][1].headers['X-Girlie-Song'], encodeURI('https://music.apple.com/th/song/เพลง/42'));
+    assert.equal(requests[1][1].headers['X-Pear-Song'], encodeURI('https://music.apple.com/th/song/เพลง/42'));
     assert.equal(get('song').value, '');
 });
 test('no room metadata requested without an invitation', () => {
@@ -71,7 +71,7 @@ test('art, lyrics and filtered queue use authenticated host data and original in
     assert.equal(get('clock').textContent, 'Playing · 0:03 / 3:21');
     for (const [url, options] of requests) {
         assert.ok(['/state', '/queue', '/cover'].includes(url));
-        assert.equal(options.headers['X-Girlie-Key'], invite);
+        assert.equal(options.headers['X-Pear-Key'], invite);
         assert.equal(options.redirect, 'error');
         assert.equal(options.method, 'GET');
     }
@@ -86,7 +86,7 @@ test('art, lyrics and filtered queue use authenticated host data and original in
         await button.onclick();
         const [url, opts] = requests.at(-1);
         assert.equal(url, '/' + cmd);
-        assert.equal(opts.headers['X-Girlie-Value'], 'b:1');
+        assert.equal(opts.headers['X-Pear-Value'], 'b:1');
     }
     data.state = { ...data.state, remote: { ...data.state.remote, edit: false } };
     await get('toggle').onclick();
@@ -104,13 +104,13 @@ test('volume and seek commit once per gesture, keeping the original song id', as
     assert.equal(get('level').textContent, '44%');
     assert.ok(!requests.some(([route]) => route === '/volume'));
     await get('volume').onchange();
-    assert.equal(requests.at(-1)[1].headers['X-Girlie-Value'], '44');
+    assert.equal(requests.at(-1)[1].headers['X-Pear-Value'], '44');
     get('seek').value = '61';get('seek').oninput();
     data.state.remote.seek = '77';
     await get('toggle').onclick();
     assert.equal(get('clock').textContent, '1:01 / 3:21');
     await get('seek').onchange();
-    assert.equal(requests.at(-1)[1].headers['X-Girlie-Value'], '88:61');
+    assert.equal(requests.at(-1)[1].headers['X-Pear-Value'], '88:61');
 });
 test('a full queue renders in pages and search reaches songs outside the first page', async () => {
     const data = room();
@@ -125,5 +125,5 @@ test('a full queue renders in pages and search reaches songs outside the first p
     assert.equal(get('entries').children.length, 1);
     assert.equal(get('more').hidden, true);
     await get('entries').children[0].children[0].onclick();
-    assert.equal(requests.at(-1)[1].headers['X-Girlie-Value'], 'b:73');
+    assert.equal(requests.at(-1)[1].headers['X-Pear-Value'], 'b:73');
 });

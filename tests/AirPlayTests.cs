@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Diagnostics;
-using GirlieMusic;
+using PearMusic;
 
 internal static class AirPlayTests
 {
@@ -10,7 +10,7 @@ internal static class AirPlayTests
             [{"index":1,"name":"raop_sink.studio.local.127.0.0.1.30003","description":"Studio"},
              {"index":2,"name":"raop_output.Room.local.7000","description":"Living room"},
              {"index":3,"name":"tunnel.external","description":"Laptop"},
-             {"index":4,"name":"girliecast-8041c","description":"TV"},
+             {"index":4,"name":"pearcast-8041c","description":"TV"},
              {"index":5,"name":"raop_sink.bad name","description":"Malformed"}]
             """);
         if (devices.Count != 4 || !devices.Where(AirPlay.Receiver).Select(d => d.Index).Order().SequenceEqual([1u, 2u]) ||
@@ -46,7 +46,7 @@ internal static class AirPlayTests
             }
         }
 
-        var root = Directory.CreateTempSubdirectory("girlie-raop-");
+        var root = Directory.CreateTempSubdirectory("pear-raop-");
         try
         {
             const string versions = "pipewire 1:1.6.12-1\npipewire-audio 1:1.6.12-1\nlibpipewire 1:1.6.12-1\n";

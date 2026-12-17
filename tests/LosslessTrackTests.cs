@@ -2,7 +2,7 @@
 using System.Diagnostics;
 using System.Net;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class LosslessTrackTests
 {
@@ -92,7 +92,7 @@ internal static class LosslessTrackTests
             source = await pending;
             Check(save.Complete && !save.Failed, "shared transfer completed");
             await downloads.Save(source, (_, _) => { }, limit.Token, "123", "Sample");
-            var result = Path.Combine(folder, "Girlie Music", "Sample.flac");
+            var result = Path.Combine(folder, "Pear Music", "Sample.flac");
             Check(server.Requests == 1 && File.ReadAllBytes(result).SequenceEqual(bytes), "one fetch, byte-identical FLAC");
             Check(!downloads.List().Contains("private"), "offline index excludes signed URL");
         }
@@ -124,7 +124,7 @@ internal static class LosslessTrackTests
             Console.WriteLine("Skipping lossless fixtures. Install ffmpeg and ffprobe under /usr/bin.");
             return;
         }
-        var dir = Directory.CreateTempSubdirectory("girlie-lossless-");
+        var dir = Directory.CreateTempSubdirectory("pear-lossless-");
         try
         {
             string PathOf(string name) => Path.Combine(dir.FullName, name);

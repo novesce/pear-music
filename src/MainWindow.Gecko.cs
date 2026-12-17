@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using Avalonia.Controls;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -13,7 +13,7 @@ internal sealed partial class MainWindow
         var monthly = StyledToggle("Monthly Nightly updates", GeckoSchedule.Enabled);
         var schedule = Card(Col(4,
             Line("*,Auto", Txt("Monthly updates", 16, bold: true), monthly),
-            PageNote("Check at midnight on the first of each month, even with Girlie closed. Missed checks run at your next login.", size: 13)
+            PageNote("Check at midnight on the first of each month, even with Pear closed. Missed checks run at your next login.", size: 13)
         ), padding: 15);
         Button button = null!;
         var dismiss = Btn("Close", CloseDialog);
@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
             Line("*,Auto", DisplayText("Private Gecko", 30), Btn("", CloseDialog, "close", hint: "Close")),
             Card(Col(9, Caption("Firefox Nightly", Accent), details), padding: 15),
             schedule,
-            PageNote("Girlie checks the build ID first and verifies Mozilla’s signature before installing an update. A new download is about 100 MB."),
+            PageNote("Pear checks the build ID first and verifies Mozilla’s signature before installing an update. A new download is about 100 MB."),
             PageNote("The private player uses its own sign-in. Updates take effect next time the player starts. Requires Linux x86-64, GnuPG, tar and xz.", size: 13),
             progress, Line("*,Auto", dismiss, button));
         panel.DetachedFromVisualTree += (_, _) => { active.Cancel(); active.Dispose(); };
@@ -36,10 +36,10 @@ internal sealed partial class MainWindow
         {
             schedule.IsVisible = installed != null || GeckoSchedule.Enabled;
             details.Text = installed == null ? "No private runtime installed. You can also use a system browser." : $"Installed build {installed}.";
-            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GIRLIE_FIREFOX")))
-                details.Text += " GIRLIE_FIREFOX overrides automatic selection.";
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PEAR_FIREFOX")))
+                details.Text += " PEAR_FIREFOX overrides automatic selection.";
             else if (installed != null)
-                details.Text += " Girlie uses this copy before any system browser.";
+                details.Text += " Pear uses this copy before any system browser.";
         }
 
         async Task ChangeSchedule()
@@ -80,7 +80,7 @@ internal sealed partial class MainWindow
                 installed = GeckoInstaller.InstalledBuild;
                 Describe();
                 progress.Text = prior == installed ? "Your copy is up to date." :
-                    "Nightly is ready. If the player is open, restart Girlie when you’re done listening.";
+                    "Nightly is ready. If the player is open, restart Pear when you’re done listening.";
                 if (page == "Preferences") RefreshPage();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }

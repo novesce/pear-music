@@ -3,7 +3,7 @@
 // request, including direct postMessage calls made by untrusted plugins.
 (async () => {
     'use strict';
-    const input = window.girlie;
+    const input = window.pear;
     // Vue builds sometimes leave this build-time flag in the released JS.
     // Expose no operating-system process handle or environment.
     Object.defineProperty(window, 'process', {
@@ -13,7 +13,7 @@
     const action = (action, value) => send({type: 'action', action, value});
     const notice = text => send({type: 'toast', text: String(text).slice(0, 240)});
     const show = () => send({type: 'show'});
-    const unavailable = () => { throw new Error('Unavailable in Girlie'); };
+    const unavailable = () => { throw new Error('Unavailable in Pear'); };
     const bounded = (value, max) => Number.isFinite(value) && value >= 0 && value <= max;
     let state = input.state || {}, plugin, commands = [], initialized = false;
     const papi = new EventTarget(), music = new EventTarget(), media = new EventTarget();
@@ -26,7 +26,7 @@
     };
 
     // Only plain text writes are bridged. Even a successful request still
-    // needs the user's approval in Girlie. There is no clipboard read API.
+    // needs the user's approval in Pear. There is no clipboard read API.
     class PlainItem {
         constructor(data) { this.data = data; }
         async getType(type) { return await this.data[type]; }
@@ -63,7 +63,7 @@
         return {id, type: 'songs', ...attributes, attributes};
     }
     let current = nowPlaying(state);
-    // Only the explicit, opted-in catalog queue arrives from Girlie. Keep
+    // Only the explicit, opted-in catalog queue arrives from Pear. Keep
     // selection keys separate from the public MusicKit item objects.
     let upcoming = state.queue;
     const choices = new WeakMap();
@@ -173,40 +173,40 @@
     }
     async function invoke(handler, arg) {
         try { await handler(arg); }
-        catch { notice('This plugin action could not run in Girlie.'); }
+        catch { notice('This plugin action could not run in Pear.'); }
     }
 
     const styles = create('style', `
         :root{color-scheme:dark;--keyColor:#ffadd3;--background:#19181f;--text-primary:#fcf6fb;--text-secondary:#c8c1ce}
         body{margin:0;background:var(--background);color:var(--text-primary);font:15px system-ui,sans-serif}
-        #girlie-actions{display:flex;flex-wrap:wrap;gap:8px;padding:14px;background:#25232d}
-        #girlie-pane{padding:20px;position:relative;overflow-wrap:anywhere}
-        #girlie-pane>*{display:block;max-width:100%}
-        #girlie-actions button,.girlie-dialog button,.girlie-transport button{color:#fff;background:#393543;
+        #pear-actions{display:flex;flex-wrap:wrap;gap:8px;padding:14px;background:#25232d}
+        #pear-pane{padding:20px;position:relative;overflow-wrap:anywhere}
+        #pear-pane>*{display:block;max-width:100%}
+        #pear-actions button,.pear-dialog button,.pear-transport button{color:#fff;background:#393543;
             border:none;border-radius:6px;padding:10px 15px;cursor:pointer;font:inherit}
-        #girlie-actions button:hover,.girlie-dialog button:hover,.girlie-transport button:hover{background:#60495c}
-        #girlie-actions button:focus-visible,.girlie-dialog button:focus-visible{outline:2px solid var(--keyColor)}
-        .girlie-transport{display:flex;gap:6px}
-        .girlie-shelf{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
-        .girlie-track{display:flex;gap:10px;align-items:center;width:100%;padding:9px;border:0;
+        #pear-actions button:hover,.pear-dialog button:hover,.pear-transport button:hover{background:#60495c}
+        #pear-actions button:focus-visible,.pear-dialog button:focus-visible{outline:2px solid var(--keyColor)}
+        .pear-transport{display:flex;gap:6px}
+        .pear-shelf{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
+        .pear-track{display:flex;gap:10px;align-items:center;width:100%;padding:9px;border:0;
             color:inherit;background:transparent;text-align:left;cursor:pointer;font:inherit;border-radius:8px}
-        .girlie-track:hover:not(:disabled),.girlie-track.active{background:#393543}
-        .girlie-track:disabled{cursor:default}
-        .girlie-track small{display:block;color:var(--text-secondary);margin-top:3px}
-        .girlie-track img{width:44px;aspect-ratio:1;border-radius:5px}
-        .girlie-menu{min-width:210px;padding:8px}
-        .girlie-menu button{display:block;width:100%;margin:2px 0;text-align:left}
+        .pear-track:hover:not(:disabled),.pear-track.active{background:#393543}
+        .pear-track:disabled{cursor:default}
+        .pear-track small{display:block;color:var(--text-secondary);margin-top:3px}
+        .pear-track img{width:44px;aspect-ratio:1;border-radius:5px}
+        .pear-menu{min-width:210px;padding:8px}
+        .pear-menu button{display:block;width:100%;margin:2px 0;text-align:left}
         dialog{color:inherit;background:#25232d;border:none;border-radius:12px;padding:22px;max-width:85vw}
-        dialog::backdrop{background:#0009}.girlie-dialog>*{margin:6px}
-        .girlie-lyrics{white-space:pre-line;line-height:1.45;font-size:1.2em}
-        .girlie-lyrics .lyric-line{font-size:var(--fontSize,inherit);font-weight:600}
-        .girlie-lyrics .upcoming{opacity:.5}
-        .girlie-playing{width:min(80vw,620px);margin:10vh auto;text-align:center;font-size:1.25rem}
-        .girlie-playing canvas{padding:0!important;margin:2rem auto;max-height:20vh}
-        .girlie-playing .playing-indicator{display:block;font-size:2rem;color:var(--keyColor)}
+        dialog::backdrop{background:#0009}.pear-dialog>*{margin:6px}
+        .pear-lyrics{white-space:pre-line;line-height:1.45;font-size:1.2em}
+        .pear-lyrics .lyric-line{font-size:var(--fontSize,inherit);font-weight:600}
+        .pear-lyrics .upcoming{opacity:.5}
+        .pear-playing{width:min(80vw,620px);margin:10vh auto;text-align:center;font-size:1.25rem}
+        .pear-playing canvas{padding:0!important;margin:2rem auto;max-height:20vh}
+        .pear-playing .playing-indicator{display:block;font-size:2rem;color:var(--keyColor)}
     `);
     const nav = create('nav'), pane = create('main');
-    nav.id = 'girlie-actions'; pane.id = 'girlie-pane';
+    nav.id = 'pear-actions'; pane.id = 'pear-pane';
     document.head.append(styles);
     document.body.append(nav, pane);
 
@@ -288,7 +288,7 @@
     function question(prompt, message, title, opts = {}) {
         return new Promise(resolve => {
             const dialog = create('dialog'), field = create('input');
-            dialog.className = 'girlie-dialog';
+            dialog.className = 'pear-dialog';
             const finish = value => { resolve(value); dialog.close(); };
             if (title) dialog.append(create('h3', title));
             dialog.append(create('p', message));
@@ -387,7 +387,7 @@
     Object.defineProperty(window, 'localStorage', {value: makeStorage(storage, changed)});
     Object.defineProperty(window, 'sessionStorage', {value: makeStorage(new Map(), () => {})});
 
-    // Frequency data comes from Girlie's read-only studio meter. Web Audio
+    // Frequency data comes from Pear's read-only studio meter. Web Audio
     // node shims cannot record sources or alter the native signal chain.
     let bins = [], requested = false;
     function graphNode() { return {connect: target => target, disconnect() {}}; }
@@ -552,7 +552,7 @@
     function showPlaying() {
         if (!playingPane) {
             playingPane = create('section');
-            playingPane.classList.add('girlie-playing');
+            playingPane.classList.add('pear-playing');
             const display = create('div'), indicator = create('span', '♫');
             indicator.classList.add('playing-indicator');
             display.append(indicator);
@@ -574,7 +574,7 @@
         const attrs = resource?.attributes || resource || {};
         const playable = /^songs?$/.test(resource?.type || attrs.playParams?.kind) && /^[1-9]\d{0,19}$/.test(resource?.id);
         const row = button('', () => choices.has(resource) ? selectQueued(resource) : playId(resource.id));
-        row.classList.add('girlie-track');
+        row.classList.add('pear-track');
         if (active) row.classList.add('active');
         row.disabled = !playable;
         if (index != null) row.append(create('small', index));
@@ -605,36 +605,36 @@
         return lines.sort((a, b) => a.time - b.time);
     }
     styles.textContent += `
-        .girlie-scroller{display:grid;grid-auto-flow:column;grid-auto-columns:min(80%,320px);overflow-x:auto;
+        .pear-scroller{display:grid;grid-auto-flow:column;grid-auto-columns:min(80%,320px);overflow-x:auto;
             scroll-snap-type:x proximity;gap:10px;overscroll-behavior-inline:contain;padding:6px 0 12px}
-        .girlie-scroller>*{scroll-snap-align:start}
-        .girlie-track.girlie-feature{display:flex;align-items:start;flex-direction:column;box-sizing:border-box;
+        .pear-scroller>*{scroll-snap-align:start}
+        .pear-track.pear-feature{display:flex;align-items:start;flex-direction:column;box-sizing:border-box;
             padding:16px;min-height:126px;justify-content:end;overflow:hidden;font-size:1.2em;font-weight:600;
             background:linear-gradient(135deg,#433546,#262331)}
-        .girlie-feature img{width:min(100%,180px);box-shadow:0 6px 16px #0005}
-        .girlie-feature small{font-size:.75em;font-weight:400}
-        .girlie-drawer{display:flex;flex-direction:column;gap:14px;height:100%;min-height:0}
-        .girlie-drawer>section{overflow-y:auto;flex:1}
-        .girlie-transport button[aria-pressed=true]{background:var(--keyColor);color:#251c23}
-        .girlie-toolbar{align-items:center;flex-wrap:wrap}.girlie-toolbar strong{flex:1}
-        .girlie-scroll{display:block;overflow:auto;overscroll-behavior:contain;max-height:100%;scrollbar-width:thin}
-        .girlie-search{display:grid;gap:8px;min-width:0;max-height:100%;overflow:auto}
-        .girlie-search input{padding:10px;color:inherit;border-radius:6px;background:#292630;border:1px solid #554957}
-        .girlie-search button{width:100%;text-align:left}
-        .girlie-cue{transition:opacity .16s;white-space:pre-wrap}
-        .girlie-cue[aria-current=false]{opacity:.45}
-        .girlie-cue[aria-current=true]{color:var(--keyColor)}
-        .girlie-live,.girlie-chip{padding:4px 9px;border-radius:14px;font-weight:600;background:#403644}
-        .girlie-live{background:#a82d49;color:white;font-size:.78rem;letter-spacing:.12em}
-        .girlie-collage{display:grid;grid-template-columns:1fr 1fr;aspect-ratio:1;overflow:hidden;border-radius:8px}
-        .girlie-collage img{display:block;width:100%;height:100%;object-fit:cover}
-        .girlie-collage img:only-child{grid-column:span 2}
-        .girlie-blur{overflow:hidden;display:block;position:relative;width:100%;height:100%;min-height:96px;
+        .pear-feature img{width:min(100%,180px);box-shadow:0 6px 16px #0005}
+        .pear-feature small{font-size:.75em;font-weight:400}
+        .pear-drawer{display:flex;flex-direction:column;gap:14px;height:100%;min-height:0}
+        .pear-drawer>section{overflow-y:auto;flex:1}
+        .pear-transport button[aria-pressed=true]{background:var(--keyColor);color:#251c23}
+        .pear-toolbar{align-items:center;flex-wrap:wrap}.pear-toolbar strong{flex:1}
+        .pear-scroll{display:block;overflow:auto;overscroll-behavior:contain;max-height:100%;scrollbar-width:thin}
+        .pear-search{display:grid;gap:8px;min-width:0;max-height:100%;overflow:auto}
+        .pear-search input{padding:10px;color:inherit;border-radius:6px;background:#292630;border:1px solid #554957}
+        .pear-search button{width:100%;text-align:left}
+        .pear-cue{transition:opacity .16s;white-space:pre-wrap}
+        .pear-cue[aria-current=false]{opacity:.45}
+        .pear-cue[aria-current=true]{color:var(--keyColor)}
+        .pear-live,.pear-chip{padding:4px 9px;border-radius:14px;font-weight:600;background:#403644}
+        .pear-live{background:#a82d49;color:white;font-size:.78rem;letter-spacing:.12em}
+        .pear-collage{display:grid;grid-template-columns:1fr 1fr;aspect-ratio:1;overflow:hidden;border-radius:8px}
+        .pear-collage img{display:block;width:100%;height:100%;object-fit:cover}
+        .pear-collage img:only-child{grid-column:span 2}
+        .pear-blur{overflow:hidden;display:block;position:relative;width:100%;height:100%;min-height:96px;
             background:linear-gradient(135deg,#563c50,#272538)}
-        .girlie-blur img{position:absolute;inset:-15%;width:130%;height:130%;object-fit:cover;opacity:.78;
-            filter:blur(28px) saturate(1.6);animation:girlie-drift 15s ease-in-out infinite alternate}
-        @keyframes girlie-drift{to{transform:rotate(12deg) scale(1.15)}}
-        @media(prefers-reduced-motion:reduce){.girlie-blur img{animation:none}}
+        .pear-blur img{position:absolute;inset:-15%;width:130%;height:130%;object-fit:cover;opacity:.78;
+            filter:blur(28px) saturate(1.6);animation:pear-drift 15s ease-in-out infinite alternate}
+        @keyframes pear-drift{to{transform:rotate(12deg) scale(1.15)}}
+        @media(prefers-reduced-motion:reduce){.pear-blur img{animation:none}}
     `;
     const iconGlyphs = new Map(Object.entries({
         play:'▶',play_arrow:'▶',pause:'Ⅱ',stop:'■',skip_next:'▶|',skip_previous:'|◀',back:'‹',arrow_back:'←',
@@ -682,7 +682,7 @@
         stackTabs.get(root)?.remove();
         stackTabs.delete(root);
         if (component === 'WinTitleBar') {
-            root.classList.add('girlie-transport','girlie-toolbar');
+            root.classList.add('pear-transport','pear-toolbar');
             root.replaceChildren(create('strong',props.title || input.name));
             for (const [label,operation] of [['Minimize','minimize'],['Maximize / restore','maximize'],['Hide','hide']])
                 root.append(button(label, () => send({type:'window',action:operation})));
@@ -696,7 +696,7 @@
             if (target === 'playlist') {
                 renderers.set(root, () => {
                     control.disabled = !available();
-                    control.title = control.disabled ? 'Choose the current catalog song' : 'Choose a playlist in Girlie';
+                    control.title = control.disabled ? 'Choose the current catalog song' : 'Choose a playlist in Pear';
                 });
                 renderers.get(root)();
             }
@@ -715,7 +715,7 @@
             return;
         }
         if (component === 'AppScrollBounds' || component === 'OverlayScrollbar') {
-            root.classList.add('girlie-scroll');
+            root.classList.add('pear-scroll');
             root.tabIndex = 0;
             root.setAttribute('role','region');
             root.setAttribute('aria-label',props.label || 'Scrollable content');
@@ -725,7 +725,7 @@
         if (component === 'AMTabsSmall') {
             const options = Array.isArray(props.tabs) ? props.tabs : props.items;
             if (!Array.isArray(options)) return;
-            root.classList.add('girlie-transport','girlie-toolbar');
+            root.classList.add('pear-transport','pear-toolbar');
             root.replaceChildren();
             const tabs = options.slice(0,32);
             const value = tab => tab?.value ?? tab?.name ?? tab?.label ?? tab;
@@ -747,13 +747,13 @@
         }
         if (['CommandCenter','HeaderSearch','Sidebar'].includes(component)) {
             // Filter only the commands published by this plugin. Never send
-            // the query to Girlie, another plugin or the Apple catalog.
+            // the query to Pear, another plugin or the Apple catalog.
             const field = create('input'), results = create('section');
             field.type = 'search';
             field.placeholder = props.placeholder || 'Search plugin commands';
             field.setAttribute('aria-label',field.placeholder);
-            root.classList.add('girlie-search');
-            results.classList.add('girlie-transport','girlie-toolbar');
+            root.classList.add('pear-search');
+            results.classList.add('pear-transport','pear-toolbar');
             root.replaceChildren(field,results);
             let last;
             const draw = () => {
@@ -784,7 +784,7 @@
             // Keep each page mounted so changing tabs preserves form state.
             const tabs = create('div');
             stackTabs.set(root,tabs);
-            tabs.classList.add('girlie-transport','girlie-toolbar');
+            tabs.classList.add('pear-transport','pear-toolbar');
             if (Array.isArray(props.items)) {
                 root.replaceChildren();
                 for (const item of props.items.slice(0,32)) {
@@ -852,7 +852,7 @@
             root.replaceChildren(save);
             renderers.set(root, () => {
                 save.disabled = !canSave(target());
-                save.title = save.disabled ? 'Only the current catalog song can be saved' : 'Review in Girlie';
+                save.title = save.disabled ? 'Only the current catalog song can be saved' : 'Review in Pear';
             });
             renderers.get(root)();
             return;
@@ -869,7 +869,7 @@
         }
         if (component === 'ModalTitleBar' || component === 'ChromeTop') {
             const modal = component === 'ModalTitleBar';
-            root.classList.add('girlie-transport','girlie-toolbar');
+            root.classList.add('pear-transport','pear-toolbar');
             const back = button('Back', () => modal ? emit(root,'back-pressed') : router.back());
             root.replaceChildren();
             if (!modal || props.backBtn) root.append(back);
@@ -883,8 +883,8 @@
         }
         if (['ImmersiveDrawerContent','RightDrawerContent'].includes(component)) {
             const tabs = create('div'), content = create('section');
-            root.classList.add('girlie-drawer');
-            tabs.classList.add('girlie-transport');
+            root.classList.add('pear-drawer');
+            tabs.classList.add('pear-transport');
             const lyrics = button('Lyrics', () => select(false)), list = button('Up next', () => select(true));
             function select(upNext) {
                 lyrics.setAttribute('aria-pressed',String(!upNext));
@@ -947,7 +947,7 @@
         }
         if (['ListItem','ListItemShort','ListItemScaffold','MediaItem','HeroItem','SuperHeroItem','PowerSwoosh'].includes(component)) {
             const row = songRow(props.resource || props.item, props.active, props.index);
-            if (component === 'PowerSwoosh') row.classList.add('girlie-feature');
+            if (component === 'PowerSwoosh') row.classList.add('pear-feature');
             root.replaceChildren(row);
             return;
         }
@@ -965,15 +965,15 @@
             const shelf = create('div');
             const featured = component === 'PowerSwooshScroller' || component === 'HeroItemScroller';
             if (featured || component.endsWith('Slider') || component === 'ListItemScroller' && props.chunkSize) {
-                shelf.classList.add('girlie-scroller');
+                shelf.classList.add('pear-scroller');
                 shelf.tabIndex = 0;
                 shelf.setAttribute('aria-label',props.title || 'Browse items');
                 const rows = Number.isInteger(+props.chunkSize) ? Math.min(6,Math.max(1,+props.chunkSize)) : 1;
                 shelf.style.gridTemplateRows = 'repeat(' + rows + ',auto)';
-            } else if (component !== 'ListItemScroller') shelf.classList.add('girlie-shelf');
+            } else if (component !== 'ListItemScroller') shelf.classList.add('pear-shelf');
             if (Array.isArray(props.items)) for (const resource of props.items.slice(0, 500)) {
                 const row = songRow(resource);
-                if (featured) row.classList.add('girlie-feature');
+                if (featured) row.classList.add('pear-feature');
                 shelf.append(row);
             }
             root.replaceChildren();
@@ -1001,7 +1001,7 @@
         }
         if (['AMPlaybackActions','MojavePlayer','GlassPlayerActions','LCDPlayer','LCDPlayerTop',
             'LCDPlayerGlass','LCDPlayerMavericks','AMPLCD','AMPLCDGlass','ImmersiveSolariumPlayer'].includes(component)) {
-            root.classList.add('girlie-transport');
+            root.classList.add('pear-transport');
             root.replaceChildren(...Object.values(transport).slice(0, 3).map(([name, run]) => button(name, run)));
             return;
         }
@@ -1017,14 +1017,14 @@
             });
         } else if (component === 'LiveBadge') {
             const badge = create('span','LIVE');
-            badge.classList.add('girlie-live');
+            badge.classList.add('pear-live');
             root.replaceChildren(badge);
             renderers.set(root, () => {
                 badge.hidden = !(props.live ?? props.item?.attributes?.isLive ?? state.live);
             });
         } else if (component === 'ArtistChip') {
             const name = create('span');
-            name.classList.add('girlie-chip');
+            name.classList.add('pear-chip');
             root.replaceChildren(name);
             renderers.set(root, () => {
                 name.textContent = props.label || props.item?.attributes?.artistName ||
@@ -1033,7 +1033,7 @@
             });
         } else if (component === 'ArtworkCollection') {
             const grid = create('div');
-            grid.classList.add('girlie-collage');
+            grid.classList.add('pear-collage');
             root.replaceChildren(grid);
             let previous;
             renderers.set(root, () => {
@@ -1052,7 +1052,7 @@
             });
         } else if (component === 'ArtworkBlurMap' || component === 'AdaptiveColorBackground') {
             const layer = create('div'), image = create('img');
-            layer.classList.add('girlie-blur');
+            layer.classList.add('pear-blur');
             layer.setAttribute('aria-hidden','true');
             if (component === 'AdaptiveColorBackground') {
                 image.style.opacity = '.3';
@@ -1089,7 +1089,7 @@
                 img.alt = props.item?.attributes?.name || state.title || '';
             });
         } else if (['LyricView','ImmersiveLyricView','SimpleLyricView'].includes(component)) {
-            root.classList.add('girlie-lyrics');
+            root.classList.add('pear-lyrics');
             const view = create('div');
             view.classList.add('lyric-view');
             root.replaceChildren(view);
@@ -1112,7 +1112,7 @@
         } else if (['LyricLine','LyricDots','LyricWord','LyricWordSimple'].includes(component)) {
             const dots = component === 'LyricDots';
             const text = create(component === 'LyricLine' ? 'div' : 'span');
-            text.classList.add('girlie-cue',component === 'LyricLine' ? 'lyric-line' : 'lyric-word');
+            text.classList.add('pear-cue',component === 'LyricLine' ? 'lyric-line' : 'lyric-word');
             root.replaceChildren(text);
             renderers.set(root, () => {
                 const lines = state.lyrics || [];
@@ -1144,14 +1144,14 @@
         } else if (component === 'AMPMetadataMojave' || component === 'ImmersiveMetadata') {
             renderers.set(root, () => { root.textContent = [state.title, state.artist].filter(Boolean).join(' · '); });
         } else {
-            root.replaceChildren(create('p','This Cider component is unavailable in Girlie.'));
+            root.replaceChildren(create('p','This Cider component is unavailable in Pear.'));
             return;
         }
         renderers.get(root)();
     }
 
     // Immersive layouts may use the native custom tags directly instead of
-    // RenderComponent. Both routes use Girlie's current snapshot and controls.
+    // RenderComponent. Both routes use Pear's current snapshot and controls.
     const elements = {
         'win-title-bar':'WinTitleBar', 'forward-nav-button':'ForwardNavButton', 'page-history-content':'PageHistoryContent',
         'airplay-button':'AirPlayButton', 'ameq':'AMEQ', 'mini-player-button':'MiniPlayerButton',
@@ -1292,7 +1292,7 @@
             this.x = event?.clientX ?? 0;
             this.y = event?.clientY ?? 0;
             const dialog = create('dialog');
-            dialog.className = 'girlie-dialog girlie-menu';
+            dialog.className = 'pear-dialog pear-menu';
             const draw = (list, items) => {
                 for (const option of items.filter(Boolean)) {
                     if (option.type === 'separator') { list.append(create('hr')); continue; }
@@ -1473,7 +1473,7 @@
             closeDialog() { dialogElement.close(); dialogElement.remove(); }
         };
     }
-    const sdk = window.girliePluginKit = {
+    const sdk = window.pearPluginKit = {
         definePluginContext, saveConfig, createModal, AppleMusic:appleMusic, useMusicKit:() => music,
         useRouter:() => router, useCider:() => window.CiderApp, useCiderAudio:() => audio,
         getURLParam:name => query.get(name), DialogAPI:dialogAPI, ...dialogAPI,
@@ -1496,7 +1496,7 @@
     };
     const exports = Object.keys(sdk).join(',');
     const imports = {'@ciderapp/pluginkit': 'data:text/javascript;charset=utf-8,' +
-        encodeURIComponent('export const {' + exports + '} = window.girliePluginKit;')};
+        encodeURIComponent('export const {' + exports + '} = window.pearPluginKit;')};
     for (const [name, path] of Object.entries(input.modules || {}))
         if (Object.hasOwn(input.files, path)) imports[name] = input.files[path];
     const map = create('script', JSON.stringify({imports}));

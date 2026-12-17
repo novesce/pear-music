@@ -4,7 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using Avalonia.Input.Platform;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -43,7 +43,7 @@ internal sealed partial class MainWindow
     {
         var panel = Col(14,
             Line("*,Auto", DisplayText("plugins", 32), Btn("", CloseDialog, "close", hint: "Close")),
-            PageNote($"Run commands here or press {KeyFor("commands")} to search. Add Girlie command packs or open the Cider plugin manager."),
+            PageNote($"Run commands here or press {KeyFor("commands")} to search. Add Pear command packs or open the Cider plugin manager."),
             Row(8, Btn("Cider plugins", OpenCider, "music", true), Btn("Import JSON", ImportPlugin, "open"), Btn("Save example", ExportExample)));
         foreach (var p in Plugins)
         {
@@ -104,7 +104,7 @@ internal sealed partial class MainWindow
         Dialog(new ScrollViewer { Content = list }, 540);
     }
 
-    private static readonly FilePickerFileType PluginFile = new("Girlie Music plugin") { Patterns = ["*.json"] };
+    private static readonly FilePickerFileType PluginFile = new("Pear Music plugin") { Patterns = ["*.json"] };
     private async void ImportPlugin()
     {
         if (Plugins.Count >= CommandPlugin.Bundled.Length + CommandPlugin.MaxImports)
@@ -120,7 +120,7 @@ internal sealed partial class MainWindow
             if (Plugins.Any(old => old.Id == p.Id)) { Toast("That plugin ID is already installed."); return; }
             PluginDetails(p, true);
         }
-        catch (InvalidDataException) { Toast("Choose a valid Girlie plugin JSON file up to 16 KiB."); }
+        catch (InvalidDataException) { Toast("Choose a valid Pear plugin JSON file up to 16 KiB."); }
         catch (Exception) { Toast("Couldn’t open the plugin file."); }
     }
 

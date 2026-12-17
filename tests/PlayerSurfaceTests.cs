@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-using GirlieMusic;
+using PearMusic;
 
 internal static class PlayerSurfaceTests
 {
@@ -10,8 +10,8 @@ internal static class PlayerSurfaceTests
 
     internal static async Task Run()
     {
-        if (Environment.GetEnvironmentVariable("GIRLIE_TEST_FIREFOX") != "1") return;
-        var root = Directory.CreateTempSubdirectory("girlie-guest-");
+        if (Environment.GetEnvironmentVariable("PEAR_TEST_FIREFOX") != "1") return;
+        var root = Directory.CreateTempSubdirectory("pear-guest-");
         try { await Guest(root.FullName); }
         finally { root.Delete(true); }
     }
@@ -24,10 +24,10 @@ internal static class PlayerSurfaceTests
         player.MediaChanged += () => wake.TrySetResult();
         await player.Navigate("https://music.apple.com/us/home", false);
         Check((bool?)await player.Evaluate("Promise.resolve(window === window.top)") == true, "real async bridge");
-        Check((bool?)await player.Evaluate("typeof globalThis.girlieMediaChanged === 'undefined'") == true, "main world isolation");
+        Check((bool?)await player.Evaluate("typeof globalThis.pearMediaChanged === 'undefined'") == true, "main world isolation");
         Check((bool?)await player.Evaluate("""
             (() => {
-                if (typeof globalThis.girlieMediaChanged !== 'function') return false;
+                if (typeof globalThis.pearMediaChanged !== 'function') return false;
                 const video = document.createElement('video');
                 document.documentElement.appendChild(video);
                 const canvas = document.createElement('canvas');

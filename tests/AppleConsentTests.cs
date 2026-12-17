@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class AppleConsentTests
 {
@@ -33,7 +33,7 @@ internal static class AppleConsentTests
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(uri, path));
             message.Headers.Add("Origin", origin ?? uri.GetLeftPart(UriPartial.Authority));
-            message.Headers.Add("X-Girlie-Session", proof);
+            message.Headers.Add("X-Pear-Session", proof);
             message.Content = new ByteArrayContent(data ?? []);
             message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             return await http.SendAsync(message, limit.Token);

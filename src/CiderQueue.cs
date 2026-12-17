@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A session-scoped view of the explicit queue. Opaque selection keys
 // distinguish repeats without exposing private positions or the revision

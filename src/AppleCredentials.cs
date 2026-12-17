@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Tmds.DBus;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 [DBusInterface("org.freedesktop.Secret.Service")]
 internal interface IDesktopSecretService : IDBusObject
@@ -14,14 +14,28 @@ internal interface IDesktopSecretService : IDBusObject
     Task<(ObjectPath[] Unlocked, ObjectPath[] Locked)> SearchItemsAsync(IDictionary<string, string> attributes);
 }
 
-internal sealed class DesktopSecret(string serviceName, string label, string markerName)
+internal sealed class DesktopSecret(string serviceName, string label, string markerName, string? markerDirectory = null)
 {
     private const string Tool = "/usr/bin/secret-tool";
-    private const string App = "girlie-music";
-    private string Marker => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,
-        Environment.SpecialFolderOption.DoNotVerify), App, markerName);
-    internal bool Saved => File.Exists(Marker);
+    private readonly (string App, string Marker) identity = Select(markerDirectory, markerName);
+    private string Marker => identity.Marker;
+    internal bool Saved => File.Exists(Marker) && new FileInfo(Marker).LinkTarget == null;
     internal static bool Available => File.Exists(Tool);
+
+    // A legacy opt-in marker references the original Secret Service item.
+    // Keep that scope for lookup, replacement and forget, including when
+    // restore is paused. New saves use a distinct marker and application ID.
+    private static (string App, string Marker) Select(string? directory, string name)
+    {
+        directory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify), LegacyData.CurrentId);
+        var legacy = new FileInfo(Path.Combine(directory, name));
+        var current = new FileInfo(legacy.FullName + ".v2");
+        if (!current.Exists && current.LinkTarget == null && legacy.Exists && legacy.LinkTarget == null &&
+            new DirectoryInfo(directory).LinkTarget == null)
+            return (LegacyData.LegacyId, legacy.FullName);
+        return (LegacyData.CurrentId, current.FullName);
+    }
 
     // A single Secret Service item keeps both halves of a connection together.
     // Never pass a token in a command line, label, attribute or environment variable.
@@ -34,8 +48,8 @@ internal sealed class DesktopSecret(string serviceName, string label, string mar
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         start.ArgumentList.Add(action);
-        if (action == "store") start.ArgumentList.Add("--label=Girlie Music · " + label);
-        foreach (var part in new[] { "application", App, "service", serviceName }) start.ArgumentList.Add(part);
+        if (action == "store") start.ArgumentList.Add("--label=Pear Music · " + label);
+        foreach (var part in new[] { "application", identity.App, "service", serviceName }) start.ArgumentList.Add(part);
         return start;
     }
 
@@ -70,7 +84,7 @@ internal sealed class DesktopSecret(string serviceName, string label, string mar
         var service = bus.CreateProxy<IDesktopSecretService>("org.freedesktop.secrets", "/org/freedesktop/secrets");
         return await service.SearchItemsAsync(new Dictionary<string, string>
         {
-            ["application"] = App, ["service"] = serviceName
+            ["application"] = identity.App, ["service"] = serviceName
         }).WaitAsync(limit.Token).ConfigureAwait(false);
     }
 

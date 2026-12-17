@@ -8,21 +8,21 @@ case "${1:-}" in
   --no-build) ;;
   *) echo 'Usage: ./install.sh [--no-build]' >&2; exit 2 ;;
 esac
-if [[ ! -x build/managed/girlie-music ]]; then
+if [[ ! -x build/managed/pear-music ]]; then
     echo 'Missing managed build. Run ./build.sh first.' >&2
     exit 1
 fi
-for file in girlie-atmos MIT-KEMAR-data.txt THIRD-PARTY-NOTICES.txt girlie-music.dll girlie-music.deps.json girlie-music.runtimeconfig.json Avalonia.Base.dll; do
+for file in pear-atmos MIT-KEMAR-data.txt THIRD-PARTY-NOTICES.txt pear-music.dll pear-music.deps.json pear-music.runtimeconfig.json Avalonia.Base.dll; do
     if [[ ! -s build/managed/$file ]]; then
         echo "Incomplete build. Rebuild before installing ($file is missing)." >&2
         exit 1
     fi
 done
 
-lib="$HOME/.local/lib/girlie-music"
+lib="$HOME/.local/lib/pear-music"
 bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-app="$data/applications/girlie-music.desktop"
+app="$data/applications/pear-music.desktop"
 icons="$data/icons/hicolor"
 mkdir -p "$lib/releases" "$bin" "$data/applications" "$icons/scalable/apps" "$icons/256x256/apps"
 release=$(mktemp -d "$lib/releases/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
@@ -48,12 +48,12 @@ publish() {
     install -m "$3" "$1" "$tmp"
     mv -fT -- "$tmp" "$2"
 }
-publish desktop/launcher "$bin/girlie-music" 755
-publish assets/girlie-music.svg "$icons/scalable/apps/girlie-music.svg" 644
-publish assets/girlie-music.png "$icons/256x256/apps/girlie-music.png" 644
+publish desktop/launcher "$bin/pear-music" 755
+publish assets/pear-music.svg "$icons/scalable/apps/pear-music.svg" 644
+publish assets/pear-music.png "$icons/256x256/apps/pear-music.png" 644
 touch "$icons"
 # The graphical session may not have ~/.local/bin on PATH.
-launcher="$bin/girlie-music"
+launcher="$bin/pear-music"
 launcher=${launcher//%/%%}
 launcher=${launcher//\\/\\\\}
 launcher=${launcher//\"/\\\"}
@@ -62,8 +62,8 @@ while IFS= read -r line; do
     if [[ $line == Exec=* ]]; then printf 'Exec="%s"\n' "$launcher"
     else printf '%s\n' "$line"
     fi
-done < desktop/girlie-music.desktop > "$tmp"
+done < desktop/pear-music.desktop > "$tmp"
 chmod 644 "$tmp"
 mv -fT -- "$tmp" "$app"
 if command -v update-desktop-database >/dev/null; then update-desktop-database "$data/applications"; fi
-echo "Installed Girlie Music at $bin/girlie-music"
+echo "Installed Pear Music at $bin/pear-music"

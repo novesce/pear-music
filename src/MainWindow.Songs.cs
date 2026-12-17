@@ -10,7 +10,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -22,7 +22,7 @@ internal sealed partial class MainWindow
     {
         var songs = page switch
         {
-            "Apple Music" or "Girlie favorites" => (FavoritePage ? CombinedFavorites() : Collection.Songs).Where(x => new[] { "artist", "album", "title" }.Any(k =>
+            "Apple Music" or "Pear favorites" => (FavoritePage ? CombinedFavorites() : Collection.Songs).Where(x => new[] { "artist", "album", "title" }.Any(k =>
                 TextOf(x, k).Contains(libraryFilter, StringComparison.OrdinalIgnoreCase))).ToList(),
             "History" => Items(db["history"]),
             "Queue" => Items(db["queue"]),

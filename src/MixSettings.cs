@@ -2,7 +2,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Translate documented GET envelopes or PATCH bodies, never executable
 // plugin code. Only the supported fields can change the draft.

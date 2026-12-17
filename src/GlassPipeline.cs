@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System.Runtime.InteropServices;
+
+namespace PearMusic;
+
+// The one-group SDR path in glass-core's Frame::render_groups. The same device
+// draws every pane of a refresh, so programs are compiled once per batch.
+internal static class GlassPipeline
+{
+    private static readonly string Distance = Shader(GlassPass.Distance);
+    private static readonly string Blur = Shader(GlassPass.Blur);
+    private static readonly string Material = Shader(GlassMaterial.Shader);
+    private static readonly float[] Linear = Enumerable.Range(0, 256).Select(i => GlassPass.Decode(i / 255f)).ToArray();
+
+    private static string Shader(string name)
+    {
+        using var stream = typeof(GlassPipeline).Assembly.GetManifestResourceStream("Pear.Glass." + name)
+            ?? throw new InvalidOperationException($"Missing glass resource {name}.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static void Floats(GlassDevice gl, int slot, ReadOnlySpan<float> data) =>
+        gl.Uniform(slot, MemoryMarshal.AsBytes(data));
+
+    private static void Downsample(GlassDevice gl, uint pyramid, int width, int height,
+        int levels, CancellationToken token)
+    {
+        if (levels == 1) return;
+        // Never read a texture attached to the draw framebuffer.
+        uint scratch = gl.Texture(Math.Max(1, width / 2), Math.Max(1, height / 2), levels - 1);
+        try
+        {
+            for (int level = 1; level < levels; level++)
+            {
+                token.ThrowIfCancellationRequested();
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
+                gl.Bind(3, pyramid, level - 1, level - 1);
+                Floats(gl, 1, [1f / width, 1f / height, 0, 0]);
+                gl.Draw(Blur, scratch, level - 1);
+                gl.Copy(scratch, level - 1, pyramid, level);
+            }
+        }
+        finally { gl.Delete(scratch); }
+    }
+
+    // Opaque ARGB input and output. The full pane, including the pixels outside
+    // the continuous corners, is composited onto the original backdrop.
+    internal static uint[] Render(GlassDevice gl, int width, int height, float radius, GlassRole role,
+        bool light, ReadOnlySpan<uint> backdrop, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var material = GlassMaterial.Create(width, height, light, role);
+        if (backdrop.Length != width * height || backdrop.Length > 1_600_000)
+            throw new ArgumentException("Invalid glass panel size.", nameof(backdrop));
+        if (!float.IsFinite(radius) || radius < 0 || radius > 4096)
+            throw new ArgumentOutOfRangeException(nameof(radius));
+
+        var pixels = GC.AllocateUninitializedArray<float>(backdrop.Length * 4);
+        for (int i = 0; i < backdrop.Length; i++)
+        {
+            uint color = backdrop[i];
+            pixels[4 * i] = Linear[(byte)(color >> 16)];
+            pixels[4 * i + 1] = Linear[(byte)(color >> 8)];
+            pixels[4 * i + 2] = Linear[(byte)color];
+            pixels[4 * i + 3] = 1;
+        }
+
+        uint sdf = 0, pyramid = 0, output = 0;
+        float[] layer;
+        try
+        {
+            sdf = gl.Texture(width, height);
+            Floats(gl, 1, GlassPass.Geometry(width, height, radius));
+            Floats(gl, 10, GlassPass.Transform(width, height));
+            gl.Draw(Distance, sdf, vertex: GlassPass.GeometryVertex);
+
+            pyramid = gl.Texture(width, height, material.BlurLevels);
+            gl.Upload(pyramid, pixels);
+            Downsample(gl, pyramid, width, height, material.BlurLevels, token);
+
+            output = gl.Texture(width, height);
+            gl.Bind(3, pyramid);
+            gl.Bind(4, sdf, nearest: true);
+            gl.Uniform(1, material.Uniforms);
+            Floats(gl, 6, [1, 0, 0, 0]); // SDR
+            Span<byte> extension = stackalloc byte[32];
+            extension.Clear();
+            material.Extension.CopyTo(extension);
+            gl.Uniform(9, extension);
+            gl.Draw(Material, output);
+            layer = gl.Read(output);
+        }
+        finally
+        {
+            gl.Delete(output);
+            gl.Delete(pyramid);
+            gl.Delete(sdf);
+        }
+
+        var result = GC.AllocateUninitializedArray<uint>(backdrop.Length);
+        for (int i = 0; i < result.Length; i++)
+        {
+            if ((i & 8191) == 0) token.ThrowIfCancellationRequested();
+            int j = i * 4;
+            float alpha = layer[j + 3];
+            result[i] = 0xff000000 | Channel(layer[j], pixels[j], alpha) << 16
+                | Channel(layer[j + 1], pixels[j + 1], alpha) << 8 | Channel(layer[j + 2], pixels[j + 2], alpha);
+        }
+        return result;
+    }
+
+    private static uint Channel(float front, float back, float alpha)
+    {
+        float encoded = GlassPass.Encode(GlassPass.Over(front, back, alpha));
+        return (uint)MathF.Round(Math.Clamp(encoded, 0, 1) * 255, MidpointRounding.AwayFromZero);
+    }
+}

@@ -2,7 +2,7 @@
 using System.Numerics;
 using static System.Buffers.Binary.BinaryPrimitives;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class Studio
 {

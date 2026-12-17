@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Cider Marketplace packages are ES modules plus a small manifest. Never
 // extract a supplied path or evaluate JavaScript while inspecting a package.

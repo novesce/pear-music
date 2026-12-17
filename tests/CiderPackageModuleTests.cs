@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text;
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class CiderPackageModuleTests
 {
@@ -46,7 +46,7 @@ internal static class CiderPackageModuleTests
                 ["meta.json"] = "{}"u8.ToArray()
             });
         string init = CiderSession.Bootstrap(package, new(), new());
-        var bootstrap = JsonNode.Parse(init)!["girlie"]!;
+        var bootstrap = JsonNode.Parse(init)!["pear"]!;
         var map = bootstrap["modules"]!.AsObject();
         var files = bootstrap["files"]!.AsObject();
         string Script(string path)
@@ -57,10 +57,10 @@ internal static class CiderPackageModuleTests
         if (map.Count != 6 || !map.Select(p => (string)p.Value!).Order().SequenceEqual(
                 new[] { "chunks/lazy.js", "chunks/page.mjs", "chunks/register.js", "chunks/untouched.js", "plugin.js", "shared.js" }) ||
             !Script("plugin.js").Contains("@ciderapp/pluginkit") || Script("plugin.js").Contains("./chunks/") ||
-            !Script("chunks/page.mjs").Contains("@girlie/bundle/") || !Script("chunks/lazy.js").Contains("@girlie/bundle/") ||
+            !Script("chunks/page.mjs").Contains("@pear/bundle/") || !Script("chunks/lazy.js").Contains("@pear/bundle/") ||
             Script("chunks/untouched.js") != literals || !package.Files["plugin.js"].SequenceEqual(Main))
             throw new Exception("Cider package imports lost a dependency or modified unrelated data.");
-        if (Environment.GetEnvironmentVariable("GIRLIE_TEST_CIDER") == "1") Isolated(init).GetAwaiter().GetResult();
+        if (Environment.GetEnvironmentVariable("PEAR_TEST_CIDER") == "1") Isolated(init).GetAwaiter().GetResult();
     }
 
     // Execute only this synthetic fixture through the production sandbox.

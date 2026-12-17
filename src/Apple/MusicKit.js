@@ -2,7 +2,7 @@
 // Keep queue operations and live metadata on the same MusicKit instance.
 (() => {
     if (location.origin !== 'https://music.apple.com' || (typeof window !== 'undefined' && window.top !== window)) return false;
-    if (globalThis.girlieKit) return true;
+    if (globalThis.pearKit) return true;
     let pending = null, last = 0, busy = false, phase = 'idle';
     const instance = () => {
         try { return globalThis.MusicKit?.getInstance?.(); }
@@ -240,7 +240,7 @@
             videoWidth: pixels(video.videoWidth), videoHeight: pixels(video.videoHeight)
         };
     }
-    globalThis.girlieKit = {
+    globalThis.pearKit = {
         read(serial, id, previews, stationId = '', videoId = '', volume = null, rate = null) {
             const m = instance();
             const ready = typeof m?.isAuthorized === 'boolean' && typeof m.setQueue === 'function';

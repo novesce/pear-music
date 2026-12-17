@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Reuse the same mappings with either a direct REST connection or the
 // signed-in player. A connection never retries requests through the other.

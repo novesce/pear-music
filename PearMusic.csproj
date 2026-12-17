@@ -2,8 +2,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>girlie-music</AssemblyName>
-    <RootNamespace>GirlieMusic</RootNamespace>
+    <AssemblyName>pear-music</AssemblyName>
+    <RootNamespace>PearMusic</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -16,8 +16,10 @@
     <Compile Include="src/*.cs" />
     <EmbeddedResource Include="src/Apple/*.js" />
     <EmbeddedResource Include="src/Cider/*.js" />
-    <EmbeddedResource Include="decoder/assets/kemar-7.1.4.f32le" LogicalName="GirlieMusic.Kemar" />
-    <EmbeddedResource Include="assets/girlie-music.png" />
+    <EmbeddedResource Include="third_party/liquid-glass-core/shaders/*.frag" LogicalName="Pear.Glass.%(Filename)%(Extension)" />
+    <None Update="third_party/liquid-glass-core/LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="decoder/assets/kemar-7.1.4.f32le" LogicalName="PearMusic.Kemar" />
+    <EmbeddedResource Include="assets/pear-music.png" />
     <EmbeddedResource Include="assets/plugins/*.json" />
     <PackageReference Include="Sharpcaster" Version="3.0.0" />
     <AvaloniaResource Include="assets/fonts/GoogleSans.ttf" />

@@ -6,7 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -218,7 +218,7 @@ internal sealed partial class MainWindow
             PageNote("KEMAR spatial rendering for stereo songs · " + (spatial.Output?.Label ?? "System default") +
                 ". This works independently of Auto Mix and does not decode Atmos.", size: 13),
             advanced) },
-            Line("*,Auto", PageNote("Applies only to Girlie’s output.", size: 13), save)), 520);
+            Line("*,Auto", PageNote("Applies only to Pear’s output.", size: 13), save)), 520);
     }
 
     private sealed class MixPreview(IBrush accent) : Control

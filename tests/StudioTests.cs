@@ -2,7 +2,7 @@
 using System.Numerics;
 using static System.Buffers.Binary.BinaryPrimitives;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class StudioTests
 {
@@ -51,9 +51,9 @@ internal static class StudioTests
         Array.Clear(pcm);
         Studio.Spectrum(pcm, temp, levels);
         if (levels.Any(x => x != 0)) throw new Exception("Nonzero silent spectrum.");
-        string sink = "girlie-" + Guid.NewGuid().ToString("N");
+        string sink = "pear-" + Guid.NewGuid().ToString("N");
         if (StudioMonitor.Sink(sink + ".monitor") != sink) throw new Exception("Invalid private monitor.");
-        foreach (var device in new[] { "", "default", "@DEFAULT_SOURCE@", "alsa_input.0", "girlie-x.monitor", sink })
+        foreach (var device in new[] { "", "default", "@DEFAULT_SOURCE@", "alsa_input.0", "pear-x.monitor", sink })
         {
             try { StudioMonitor.Sink(device); throw new Exception("Unsafe monitor accepted."); }
             catch (InvalidDataException) { }

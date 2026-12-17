@@ -3,7 +3,7 @@ using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -133,7 +133,7 @@ internal sealed partial class MainWindow
         var finish = Btn("Finish", () => Run(ChangeLastFm("Connecting…", Finish)), primary: true);
         var again = Btn("Start over", () => { approval = null; lastFmStatus = ""; lastFmChanged?.Invoke(); });
         var setup = Col(10,
-            PageNote("Create a Last.fm API account for desktop use. Paste the API key and shared secret here, then approve Girlie in your browser."),
+            PageNote("Create a Last.fm API account for desktop use. Paste the API key and shared secret here, then approve Pear in your browser."),
             create, key, secret, authorize, Row(8, again, finish));
         var connected = Col(12, name,
             Card(Col(6,
@@ -176,7 +176,7 @@ internal sealed partial class MainWindow
             Line("*,Auto", DisplayText("Scrobbling", 30), Btn("", CloseDialog, "close", hint: "Close")),
             PageNote("Choose a service to manage. You can use several at once.", size: 13),
             selector, Col(0, pages),
-            PageNote("Sharing is optional. Girlie sends song, artist, album and duration for Apple Music catalog songs over 30 seconds. Scrobbles also include the start time. Local files, radio, previews and videos stay private.", size: 13),
+            PageNote("Sharing is optional. Pear sends song, artist, album and duration for Apple Music catalog songs over 30 seconds. Scrobbles also include the start time. Local files, radio, previews and videos stay private.", size: 13),
             PageNote("Credentials and sharing choices are saved in your desktop keyring.", size: 13));
         panel.DetachedFromVisualTree += (_, _) =>
         {

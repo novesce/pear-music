@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, IMediaEvents
 {
@@ -13,7 +13,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
     private int document;
     public event Action? DocumentChanged;
     public event Action? MediaChanged;
-    private const string Channel = "Girlie.Media";
+    private const string Channel = "Pear.Media";
     private string? observerRealm;
     private bool signals, observing;
     public bool IsOpen => connection?.Running == true && tab != null;
@@ -26,7 +26,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         ["/usr/bin/firefox-nightly", "/opt/firefox-nightly/firefox", "/usr/bin/firefox", "/usr/bin/firefox-esr"];
     internal static string PrivateRuntimePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "girlie-music", "gecko", "current", "firefox");
+        "pear-music", "gecko", "current", "firefox");
 
     // Use only known install locations unless the user explicitly selected an
     // executable. A broken override must never silently open a different browser.
@@ -49,14 +49,14 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
     }
 
     private static (string Executable, string Name, string Profile)? Firefox() =>
-        ResolveFirefox(Environment.GetEnvironmentVariable("GIRLIE_FIREFOX"), PrivateRuntimePath, File.Exists);
+        ResolveFirefox(Environment.GetEnvironmentVariable("PEAR_FIREFOX"), PrivateRuntimePath, File.Exists);
 
     internal static string BrowserName => Firefox()?.Name ?? "Firefox";
 
     private string Profile(string channel)
     {
         var profile = Path.Combine(profileRoot ?? Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData), "girlie-music"), channel);
+            Environment.SpecialFolder.LocalApplicationData), "pear-music"), channel);
         if (OperatingSystem.IsLinux()) Directory.CreateDirectory(profile, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         InitializeProfile(profile);
         return profile;
@@ -64,7 +64,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
 
     internal static void InitializeProfile(string profile)
     {
-        // Upgrade only Girlie's exact defaults. Preserve custom preferences.
+        // Upgrade only Pear's exact defaults. Preserve custom preferences.
         var file = new FileInfo(Path.Combine(profile, "user.js"));
         if (file.LinkTarget != null) throw new IOException();
         const string original = """
@@ -103,7 +103,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         ObjectDisposedException.ThrowIf(disposed, this);
         Interactive = interactive;
         var ui = SynchronizationContext.Current;
-        var browser = Firefox() ?? throw new FileNotFoundException("Install Firefox or check GIRLIE_FIREFOX.");
+        var browser = Firefox() ?? throw new FileNotFoundException("Install Firefox or check PEAR_FIREFOX.");
         var c = new FirefoxConnection(browser.Executable, Profile(browser.Profile), interactive);
         connection = c;
         void Handle(string method, JsonObject args)
@@ -173,7 +173,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         var target = new JsonObject { ["context"] = tab };
         if (isolated)
         {
-            target["sandbox"] = "Girlie.Transport";
+            target["sandbox"] = "Pear.Transport";
             if (signals && !observing)
             {
                 observing = true;
@@ -183,7 +183,7 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
                     {
                         target, awaitPromise = false,
                         functionDeclaration = "(notify) => { if (location.origin !== 'https://music.apple.com' || window !== window.top) return; " +
-                            "globalThis.girlieMediaChanged = notify;\n" + MediaObserver.Install + "\n}",
+                            "globalThis.pearMediaChanged = notify;\n" + MediaObserver.Install + "\n}",
                         arguments = new[] { new { type = "channel", value = new { channel = Channel } } }
                     });
                     if (before != document || !musicPage || disposed) return null;

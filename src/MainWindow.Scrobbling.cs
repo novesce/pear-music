@@ -2,7 +2,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -75,7 +75,7 @@ internal sealed partial class MainWindow
         var connect = Btn(libre ? "Authorize in browser" : "Save server", () => Run(ChangeCommunity(service, Connect)), primary: true);
         var finish = Btn("Finish", () => Run(ChangeCommunity(service, Connect)), primary: true);
         var restart = Btn("Start over", () => { approval = null; service.Status = ""; service.Changed?.Invoke(); });
-        var setup = libre ? Col(10, PageNote("Approve Girlie on Libre.fm, then come back here and choose Finish."), connect,
+        var setup = libre ? Col(10, PageNote("Approve Pear on Libre.fm, then come back here and choose Finish."), connect,
             Row(8, restart, finish)) : Col(10,
             PageNote("Enter your trusted Maloja server’s base URL and a dedicated API key. Use HTTPS or a local loopback address."),
             server, key, connect);

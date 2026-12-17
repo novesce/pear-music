@@ -5,7 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -23,7 +23,7 @@ internal sealed partial class MainWindow
         };
         AutomationProperties.SetName(mode, "Local Atmos rendering mode");
         var source = PageNote(file == null ? "No track selected" : Path.GetFileName(file), Accent);
-        var note = PageNote("Choose an unprotected track up to 30 minutes long. Girlie checks for spatial metadata before playback.", size: 13);
+        var note = PageNote("Choose an unprotected track up to 30 minutes long. Pear checks for spatial metadata before playback.", size: 13);
         Button start = null!;
         start = Btn("Render and play", () =>
         {
@@ -69,7 +69,7 @@ internal sealed partial class MainWindow
             Card(Col(10, source, Btn("Choose track", Choose, "open"), note)),
             Line("*,Auto", Caption("Output"), Btn("Change", OpenOutputs, "sound")),
             Txt(spatial.Output?.Label ?? "System default", 18, bold: true), mode,
-            PageNote("Girlie remembers this mode for the selected output. Both modes produce two channels. Changing output during a track keeps the current render.", size: 13),
+            PageNote("Pear remembers this mode for the selected output. Both modes produce two channels. Changing output during a track keeps the current render.", size: 13),
             PreferenceRule(),
             PageNote("Apple Music streams use Apple’s player. The catalog can list Atmos even when the stream is stereo.", size: 13),
             start) }, 500);

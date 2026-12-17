@@ -2,7 +2,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class ListeningTests
 {
@@ -30,7 +30,7 @@ internal static class ListeningTests
             LyricLine.Current(lines, 200) == 2 && LyricLine.Current(lines, 10) == 1, "follow, boundary and backward seek");
         Check(LyricLine.Parse("[offset:-100]\n[00:00.04]start").Single().Milliseconds == 140, "negative offset");
 
-        var root = Directory.CreateTempSubdirectory("girlie-lyrics-");
+        var root = Directory.CreateTempSubdirectory("pear-lyrics-");
         try
         {
             var store = new LyricStore(root.FullName);

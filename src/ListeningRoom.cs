@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Ephemeral remote. No filesystem server, cookies, proxying, or audio transfer.
 // The invite is a fragment. Only the page's same-origin API requests carry it.
@@ -81,7 +81,7 @@ internal sealed class ListeningRoom : IDisposable
             if (page) text = Page;
             else
             {
-                var secret = q.Headers["X-Girlie-Key"];
+                var secret = q.Headers["X-Pear-Key"];
                 if (secret?.Length != key.Length || !CryptographicOperations.FixedTimeEquals(
                     Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(secret))) return;
                 string command = (q.RawUrl ?? "").TrimStart('/');
@@ -91,14 +91,14 @@ internal sealed class ListeningRoom : IDisposable
                 string id = "";
                 if (command == "suggest")
                 {
-                    string input = q.Headers["X-Girlie-Song"] ?? "";
+                    string input = q.Headers["X-Pear-Song"] ?? "";
                     if (input.Length is > 0 and <= 20 && input[0] != '0' && input.All(char.IsAsciiDigit)) id = input;
                     else if (input.Length > 1024 || CatalogLink.Parse(input, out id) != CatalogTarget.Song)
                     { r.StatusCode = 400; return; }
                 }
                 else if (command is "play-queued" or "up" or "down" or "remove" or "seek" or "volume")
                 {
-                    id = q.Headers["X-Girlie-Value"] ?? "";
+                    id = q.Headers["X-Pear-Value"] ?? "";
                     if (!RemoteInput.Parse(command, id, out _)) { r.StatusCode = 400; return; }
                 }
                 text = await action(this, command, id);
@@ -124,7 +124,7 @@ internal sealed class ListeningRoom : IDisposable
 
     private const string Page = """
         <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Girlie Music · Listening room</title>
+        <title>Pear Music · Listening room</title>
         <style>
         *{box-sizing:border-box}[hidden]{display:none!important}
         body{background:linear-gradient(#2b1a2a,#101014 28rem) no-repeat #101014;color:#fff6fc;font:1rem system-ui;margin:0 auto;max-width:35rem;padding:1rem;overflow-wrap:anywhere}
@@ -158,7 +158,7 @@ internal sealed class ListeningRoom : IDisposable
         input[type=search],#song{font-size:1rem}#more{width:100%}
         @media(max-width:370px){.row{display:grid;grid-template-columns:1fr repeat(3,44px)}.row .track{grid-row:1;grid-column:1/-1}}
         </style>
-        <header>Girlie Music <span class="badge">Listening room</span></header>
+        <header>Pear Music <span class="badge">Listening room</span></header>
         <main>
           <div id="art"><span>♫</span><img hidden id="cover" alt=""></div>
           <h1 id="title">Connecting…</h1><p id="artist"></p>
@@ -183,9 +183,9 @@ internal sealed class ListeningRoom : IDisposable
         let state, stopped=false, serial=0, queue, limit=25, cover='', dragging='', seekId='';
         const clock=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
         function request(cmd,value){
-          const headers={'X-Girlie-Key':key};
-          if(cmd==='suggest')headers['X-Girlie-Song']=encodeURI(el('song').value.trim());
-          if(value!=null)headers['X-Girlie-Value']=String(value);
+          const headers={'X-Pear-Key':key};
+          if(cmd==='suggest')headers['X-Pear-Song']=encodeURI(el('song').value.trim());
+          if(value!=null)headers['X-Pear-Value']=String(value);
           return fetch('/'+cmd,{method:['state','cover','queue'].includes(cmd)?'GET':'POST',headers,credentials:'omit',redirect:'error'});
         }
         function renderQueue(){

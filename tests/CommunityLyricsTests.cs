@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text;
-using GirlieMusic;
+using PearMusic;
 
 internal static class CommunityLyricsTests
 {
@@ -29,6 +29,9 @@ internal static class CommunityLyricsTests
         {
             byte[] bytes = item.Encode();
             var copy = CommunityLyrics.Read(new MemoryStream(bytes));
+            var old = Encoding.UTF8.GetString(bytes).Replace("[pear-", "[girlie-");
+            Check(CommunityLyrics.Read(new MemoryStream(Encoding.UTF8.GetBytes(old))).Encode().SequenceEqual(bytes),
+                $"preserve Girlie lyric metadata for {item.Kind}");
             Check(copy.Encode().SequenceEqual(bytes), $"round trip for {item.Kind}");
             Check(LyricLine.Parse(Encoding.UTF8.GetString(bytes)).SequenceEqual(item.Lines), $"standard LRC for {item.Kind}");
         }
@@ -64,8 +67,8 @@ internal static class CommunityLyricsTests
         var imported = Read("\uFEFF[ar:Artist]\r\n[ti:private]\r\n[by:Sam]\r\n[offset:100]\r\n[00:01][00:02]Hello");
         Check(imported.Credit == "Sam" && imported.Lines.SequenceEqual([new(900, "Hello"), new(1900, "Hello")]) &&
             !Encoding.UTF8.GetString(imported.Encode()).Contains("private"), "third-party LRC normalization");
-        foreach (string bad in new[] { "[by:test]\n[BY:other]", "[girlie-kind:Suggestion]", "[girlie-kind:Unknown]",
-            "[girlie-kind:4]", "[girlie-base:broken]", "text", "[00:77]bad timestamp" })
+        foreach (string bad in new[] { "[by:test]\n[BY:other]", "[pear-kind:Suggestion]", "[pear-kind:Unknown]",
+            "[pear-kind:4]", "[pear-base:broken]", "text", "[00:77]bad timestamp" })
             Reject(() => Read(bad + "\n[00:00]words"), "invalid metadata or cue " + bad);
         Reject(() => CommunityLyrics.Read(new MemoryStream([0xff])), "malformed UTF-8");
         Reject(() => CommunityLyrics.Read(new MemoryStream(new byte[LyricStore.MaxBytes + 1])), "large file");
@@ -91,7 +94,7 @@ internal static class CommunityLyricsTests
 
     private static void CheckStore(CommunityLyrics first, CommunityLyrics second)
     {
-        var root = Directory.CreateTempSubdirectory("girlie-community-");
+        var root = Directory.CreateTempSubdirectory("pear-community-");
         const string key = "source/https://example.invalid/track?token=private";
         try
         {

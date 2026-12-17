@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 using System.Xml;
 using System.Xml.Linq;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed record LastFmAccount(string Key, string Secret, string Session, string Username,
     bool Scrobble = false, bool NowPlaying = false)
@@ -144,7 +144,7 @@ internal sealed class LastFmApi(HttpClient client, string key, string secret)
         using var request = method.StartsWith("auth.", StringComparison.Ordinal)
             ? new HttpRequestMessage(HttpMethod.Get, endpoint + "?" + await form.ReadAsStringAsync(token))
             : new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = form };
-        request.Headers.UserAgent.ParseAdd("GirlieMusic/1.0");
+        request.Headers.UserAgent.ParseAdd("PearMusic/1.0");
         using var response = await client.SendAsync(request, token).ConfigureAwait(false);
         using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });

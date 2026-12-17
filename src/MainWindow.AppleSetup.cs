@@ -5,7 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -55,7 +55,7 @@ internal sealed partial class MainWindow
 
         var accountPage = Col(13,
             Txt("Use your Apple Music sign-in", 21, bold: true),
-            PageNote("Girlie automatically uses Firefox for your library, favorites and playlists without API keys. Use the same Apple Music sign-in as playback."),
+            PageNote("Pear automatically uses Firefox for your library, favorites and playlists without API keys. Use the same Apple Music sign-in as playback."),
             Row(7, Btn("Use Firefox", UseFirefox, "music", true),
                 Btn("Skip setup", CloseDialog)),
             Card(Col(9, Caption("Optional · Direct API access", Accent),
@@ -72,8 +72,8 @@ internal sealed partial class MainWindow
                 Link("Apple’s guide", "help/account/capabilities/create-a-media-identifier-and-private-key/")),
             Card(Col(12,
                 Step("1", "Under Identifiers, choose +, select Media IDs, then continue."),
-                Step("2", "Name the app Girlie Music. You’ll see that description when you authorize library access."),
-                Step("3", "Enter a unique reverse-domain identifier, such as com.yourdomain.girlie. Enable MusicKit and register the identifier.")
+                Step("2", "Name the app Pear Music. You’ll see that description when you authorize library access."),
+                Step("3", "Enter a unique reverse-domain identifier, such as com.yourdomain.pear. Enable MusicKit and register the identifier.")
             ), padding: 16),
             PageNote("The Media ID identifies the app. Keep the Team ID from Membership details for signing.", size: 13),
             Foot(0, "Next", () => ShowStep(2)));
@@ -84,7 +84,7 @@ internal sealed partial class MainWindow
             Row(6, Link("Open Keys", "account/resources/authkeys/list"),
                 Link("Key instructions", "help/account/keys/create-a-private-key/")),
             Card(Col(9,
-                PageNote("Download the .p8 file once and keep it safe. Girlie signs on this PC. The private key stays in its original file.", size: 13),
+                PageNote("Download the .p8 file once and keep it safe. Pear signs on this PC. The private key stays in its original file.", size: 13),
                 Line("Auto,*", Btn("Choose .p8 key", ChooseKey, "open"), picker),
                 Line("*,*", Col(4, Txt("Team ID", bold: true), signingTeam), Col(4, Txt("Key ID", bold: true), key))
             ), padding: 15),
@@ -256,7 +256,7 @@ internal sealed partial class MainWindow
                 status.Text = "Checking the developer token with Apple…";
                 await new AppleApi(dev, "").ValidateAsync(Market, request.Token);
                 request.Token.ThrowIfCancellationRequested();
-                status.Text = "Approve access on Apple’s page in your browser. Keep Girlie open.";
+                status.Text = "Approve access on Apple’s page in your browser. Keep Pear open.";
                 string result = await AppleConsent.AuthorizeAsync(dev, uri => Launcher.LaunchUriAsync(uri), request.Token);
                 request.Token.ThrowIfCancellationRequested();
                 await new AppleApi(dev, result).ValidateAsync(Market, request.Token);

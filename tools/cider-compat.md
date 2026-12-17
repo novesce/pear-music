@@ -1,6 +1,6 @@
 # Checking a Cider PluginKit plugin
 
-Run the checker from a trusted Girlie Music checkout with Node.js 22.13
+Run the checker from a trusted Pear Music checkout with Node.js 22.13
 or newer. It needs no npm packages, Cider installation, Apple account or
 network access. Use the plugin’s unbundled source directory when possible.
 
@@ -25,7 +25,7 @@ each. JSON lists all matching files. Treat findings as leads for testing.
 With `--strict`, gaps, review items or an empty report return exit code 1.
 Usage and read errors return 2. A successful scan cannot establish
 compatibility, safety, correct UI rendering or working audio. Verify needed
-features in Girlie’s isolated plugin worker with the intended permissions.
+features in Pear’s isolated plugin worker with the intended permissions.
 A single feature can appear under multiple names, such as a Vue tag and
 a renderer. Avoid interpreting counts as a percentage of working plugins.
 
@@ -35,7 +35,7 @@ The reference sources used to develop this checker were [PluginKit
 1.0.1](https://github.com/ciderapp/PluginKit/tree/bff8733dd59a1fd5e2ab172c13f87670b308cfae)
 and the [Cider plugin template](https://github.com/ciderapp/plugin-template/tree/01129d6bacc3a4ee4fc44a71b62fc54fadcd5acb).
 For comparison across revisions, keep both checkouts at the same commits
-and record the Girlie revision and Node version alongside the reports.
+and record the Pear revision and Node version alongside the reports.
 Run `--sdk` against the PluginKit source tree and the regular scan against
 the template’s `src` folder. The SDK scan reads runtime re-exports from
 `src/index.ts`, AppleMusic static members, dialog and context menu declarations,
@@ -72,7 +72,7 @@ permission requirements separately.
 
 For built ZIP packages you trust, use the optional [plugin runtime](../README.md#cider-plugins)
 and a fresh virtual X display. This separate test runs plugin code in
-Girlie’s isolated WebKitGTK worker. It sends a synthetic catalog song
+Pear’s isolated WebKitGTK worker. It sends a synthetic catalog song
 and no playback, catalog, spectrum or library permissions. The normal
 test suite never discovers or executes user packages.
 

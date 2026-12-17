@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A user-initiated file transfer. This client never shares the MusicKit session,
 // and neither a source URL nor an authorization query is put in the library.
@@ -26,7 +26,12 @@ internal sealed class Downloads
     internal Downloads(string musicUrl, HttpClient? http = null)
     {
         var music = LocalPath(musicUrl);
-        folder = Path.Combine(music, "Girlie Music");
+        folder = Path.Combine(music, LegacyData.CurrentName);
+        // Keep using an existing index so older launchers see new associations.
+        var current = new FileInfo(Path.Combine(folder, ".pear-tracks.json"));
+        var legacy = new FileInfo(Path.Combine(folder, LegacyData.LegacyIndex));
+        IndexPath = !current.Exists && current.LinkTarget == null && (legacy.Exists || legacy.LinkTarget != null)
+            ? legacy.FullName : current.FullName;
         client = http ?? Shared;
     }
 
@@ -48,7 +53,7 @@ internal sealed class Downloads
 
     // Keep associations outside the audio. Only the catalog ID and a fingerprint
     // of the local filename, size and timestamp belong in the private index.
-    private string IndexPath => Path.Combine(folder, ".girlie-tracks.json");
+    private string IndexPath { get; }
     private const int MaxIndexBytes = 4 * 1024 * 1024;
     private static bool ValidId(string? id) =>
         id is { Length: > 0 and <= 24 } && id[0] != '0' && id.All(char.IsAsciiDigit);

@@ -4,9 +4,9 @@ using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Threading;
-using Entry = GirlieMusic.CiderStore.Entry;
+using Entry = PearMusic.CiderStore.Entry;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -224,7 +224,7 @@ internal sealed partial class MainWindow
             string text = value!.GetValue<string>();
             if (action == "panel")
             {
-                // Show Girlie's own picker. The plugin never selects an
+                // Show Pear's own picker. The plugin never selects an
                 // output, edits a playlist or gets a list of local devices.
                 switch (text)
                 {
@@ -292,7 +292,7 @@ internal sealed partial class MainWindow
                 else if (now >= item.NextPrompt && !overlay.IsVisible)
                 {
                     item.NextPrompt = now + 3000;
-                    ConfirmPreference("Raise volume?", $"{item.Package.Name} wants to raise Girlie’s volume to {level:P0}.",
+                    ConfirmPreference("Raise volume?", $"{item.Package.Name} wants to raise Pear’s volume to {level:P0}.",
                         "Raise volume", () => { if (IsCiderActive(item)) SetVolume(level); });
                 }
                 break;

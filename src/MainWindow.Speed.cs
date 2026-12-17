@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using Avalonia.Automation;
 using Avalonia.Controls;
-using static GirlieMusic.DesktopMedia;
+using static PearMusic.DesktopMedia;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text;
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class CiderRuntimeTests
 {
@@ -55,7 +55,7 @@ internal static class CiderRuntimeTests
         var source = """
             import { addMainMenuEntry, AppleMusic, useMusicKit, getURLParam, useRouter,
                 ContextMenuAPI, DialogAPI, definePluginContext } from '@ciderapp/pluginkit';
-            export default definePluginContext({identifier:'test.girlie', ce_prefix:'demo',
+            export default definePluginContext({identifier:'test.pear', ce_prefix:'demo',
                 CustomElements:{ page:class extends HTMLElement {}, panel:class extends HTMLElement {} }, async setup(){
                 customElements.define('demo-page', this.CustomElements.page);
                 __PLUGINSYS__.PAPIInstance.addEventListener('app:ready', () => {
@@ -85,12 +85,12 @@ internal static class CiderRuntimeTests
                 addMainMenuEntry({label:'Play', onClick:()=>transport.querySelector('button').click()});
             }});
             """;
-        var package = new CiderPackage("test.girlie", "Example", "1", "Test", "", "plugin.js",
+        var package = new CiderPackage("test.pear", "Example", "1", "Test", "", "plugin.js",
             new Dictionary<string, byte[]> { ["plugin.js"] = Encoding.UTF8.GetBytes(source), ["test.wav"] = [21, 22] });
         var init = CiderSession.Bootstrap(package, new(), new(){ ["title"] = "Initial", ["id"] = "123",
             ["queue"] = queue.Songs, ["position"] = 3 });
         Check(init.Contains("data:text/javascript;base64,") && !init.Contains("data:audio"));
-        if (Environment.GetEnvironmentVariable("GIRLIE_TEST_CIDER") != "1") return;
+        if (Environment.GetEnvironmentVariable("PEAR_TEST_CIDER") != "1") return;
 
         using var session = new CiderSession();
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

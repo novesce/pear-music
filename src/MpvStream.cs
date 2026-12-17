@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Runtime.InteropServices;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // mpv knows only an opaque per-selection URI. A demux thread can block waiting
 // for the next chunk, so none of these callbacks may acquire the player lock
 // or call libmpv. The caller owns the ProgressiveAudio and its producer.
 internal sealed class MpvStream
 {
-    private const string Scheme = "girlie";
+    private const string Scheme = "pear";
     private const int LoadingFailed = -13, Unsupported = -18, Generic = -20;
     [StructLayout(LayoutKind.Sequential)]
     private struct Info

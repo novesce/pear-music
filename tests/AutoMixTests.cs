@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-using GirlieMusic;
+using PearMusic;
 using System.Text.Json.Nodes;
 
 internal static class AutoMixTests
@@ -10,7 +10,7 @@ internal static class AutoMixTests
     }
 
     // Map public Cider API shapes into the very same draft and decision
-    // functions used by Girlie. No Cider process or account required.
+    // functions used by Pear. No Cider process or account required.
     internal static void Run()
     {
         var original = new MixSettings();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
@@ -10,8 +10,8 @@ internal sealed partial class MainWindow
     private readonly Dictionary<(string Category, string Id, bool Favorites), AppleCollection> collections = [];
     private AppleCollection? loadingCollection;
     private long? preloadExpires;
-    private bool IsCloudPage => page is "Apple Music" or "Girlie favorites";
-    private bool FavoritesOnly => page == "Girlie favorites" && appleView.Root;
+    private bool IsCloudPage => page is "Apple Music" or "Pear favorites";
+    private bool FavoritesOnly => page == "Pear favorites" && appleView.Root;
     private bool ShowRelated => FavoritesOnly && appleView.Kind is "albums" or "artists";
     private AppleCollection Collection
     {

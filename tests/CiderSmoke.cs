@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 // Opt-in startup check for a built third-party package. No account, stored
 // plugin data, app commands, clipboard, microphone or network broker.

@@ -8,7 +8,7 @@ using Tmds.DBus;
 
 [assembly: InternalsVisibleTo(Connection.DynamicAssemblyName)]
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 [DBusInterface("org.mpris.MediaPlayer2")]
 internal interface IMediaRoot : IDBusObject
@@ -44,8 +44,8 @@ internal sealed class MediaIdentity
     [Property(Access = PropertyAccess.Read)] public bool CanQuit = true;
     [Property(Access = PropertyAccess.Read)] public bool CanRaise = true;
     [Property(Access = PropertyAccess.Read)] public bool HasTrackList = false;
-    [Property(Access = PropertyAccess.Read)] public string Identity = "Girlie Music";
-    [Property(Access = PropertyAccess.Read)] public string DesktopEntry = "girlie-music";
+    [Property(Access = PropertyAccess.Read)] public string Identity = "Pear Music";
+    [Property(Access = PropertyAccess.Read)] public string DesktopEntry = "pear-music";
     [Property(Access = PropertyAccess.Read)] public string[] SupportedUriSchemes = [];
     [Property(Access = PropertyAccess.Read)] public string[] SupportedMimeTypes = [];
 }
@@ -103,7 +103,7 @@ internal sealed class DesktopMedia : IMediaRoot, IMediaTransport, IDisposable
         {
             await connection.ConnectAsync().ConfigureAwait(false);
             await connection.RegisterObjectAsync(this).ConfigureAwait(false);
-            await connection.RegisterServiceAsync("org.mpris.MediaPlayer2.girlie_music", ServiceRegistrationOptions.None)
+            await connection.RegisterServiceAsync("org.mpris.MediaPlayer2.pear_music", ServiceRegistrationOptions.None)
                 .ConfigureAwait(false);
         }
         catch (Exception e)
@@ -134,7 +134,7 @@ internal sealed class DesktopMedia : IMediaRoot, IMediaTransport, IDisposable
     public Task PlayPauseAsync() => Send("toggle");
     public Task StopAsync() => Send("stop");
     public Task OpenUriAsync(string uri) => Task.FromException(
-        new DBusException("org.freedesktop.DBus.Error.NotSupported", "Open music from Girlie Music."));
+        new DBusException("org.freedesktop.DBus.Error.NotSupported", "Open music from Pear Music."));
 
     public Task SeekAsync(long offset)
     {

@@ -2,7 +2,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal enum ContributionKind { Version, Suggestion, Translation, Pronunciation }
 
@@ -70,8 +70,8 @@ internal sealed record CommunityLyrics(ContributionKind Kind, string Credit, str
         if (Credit != "") text.Append("[by:").Append(Credit).Append("]\n");
         if (Language != "") text.Append("[lang:").Append(Language).Append("]\n");
         if (Note != "") text.Append("[note:").Append(Note).Append("]\n");
-        text.Append("[girlie-kind:").Append(Kind).Append("]\n");
-        if (Basis != "") text.Append("[girlie-base:").Append(Basis).Append("]\n");
+        text.Append("[pear-kind:").Append(Kind).Append("]\n");
+        if (Basis != "") text.Append("[pear-base:").Append(Basis).Append("]\n");
         // Reject ambiguous separators and line breaks rather than silently
         // changing imported words or splitting one layer into several.
         var body = Encoding.UTF8.GetString(LyricDraft.Encode(LyricDraft.FromLines(Lines)));
@@ -95,16 +95,17 @@ internal sealed record CommunityLyrics(ContributionKind Kind, string Credit, str
             if (!line.StartsWith('[') || !line.EndsWith(']') || colon < 2 || char.IsAsciiDigit(line[1]))
                 throw new InvalidDataException("Check the LRC file for untimed lines or invalid timestamps.");
             var key = line[1..colon].ToLowerInvariant();
-            if (key is "by" or "lang" or "note" or "girlie-kind" or "girlie-base" &&
+            key = key switch { "girlie-kind" => "pear-kind", "girlie-base" => "pear-base", _ => key };
+            if (key is "by" or "lang" or "note" or "pear-kind" or "pear-base" &&
                 !tags.TryAdd(key, line[(colon + 1)..^1].Trim()))
                 throw new InvalidDataException("This file contains duplicate version information.");
         }
         string Tag(string name) => tags.GetValueOrDefault(name, "");
-        var type = tags.GetValueOrDefault("girlie-kind", "Version");
+        var type = tags.GetValueOrDefault("pear-kind", "Version");
         if (!Enum.TryParse<ContributionKind>(type, out var kind) || kind.ToString() != type)
             throw new InvalidDataException("Unknown lyric contribution type.");
         var result = new CommunityLyrics(kind, Tag("by"), Tag("lang"), Tag("note"),
-            Tag("girlie-base"), LyricLine.Parse(text));
+            Tag("pear-base"), LyricLine.Parse(text));
         _ = result.Encode();
         return result;
     }

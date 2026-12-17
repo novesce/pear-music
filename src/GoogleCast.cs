@@ -6,7 +6,7 @@ using Sharpcaster;
 using Sharpcaster.Models;
 using Sharpcaster.Models.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One connection per explicit Cast selection. Discovery does not connect to
 // receivers. Cast names are untrusted mDNS data, never destinations or URLs.
@@ -70,7 +70,7 @@ internal sealed class GoogleCast : IDisposable
             !Lan(host, url.Port) || url.OriginalString != $"http://{host}:{url.Port}{url.AbsolutePath}" ||
             url.AbsolutePath.Length is < 21 or > 133 || !url.AbsolutePath.EndsWith(".mp3", StringComparison.Ordinal) ||
             !url.AbsolutePath[1..^4].All(char.IsAsciiHexDigit))
-            throw new ArgumentException("Choose a local Girlie audio relay.");
+            throw new ArgumentException("Choose a local Pear audio relay.");
         return new Media
         {
             ContentUrl = url.AbsoluteUri, ContentId = url.AbsoluteUri,

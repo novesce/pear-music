@@ -3,7 +3,7 @@ use std::{env, path::Path, process::ExitCode};
 
 mod render;
 
-const USAGE: &str = "Usage: girlie-atmos <binaural|stereo> INPUT OUTPUT.wav";
+const USAGE: &str = "Usage: pear-atmos <binaural|stereo> INPUT OUTPUT.wav";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("girlie-atmos: {error:#}");
+            eprintln!("pear-atmos: {error:#}");
             ExitCode::FAILURE
         }
     }

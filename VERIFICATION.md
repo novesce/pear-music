@@ -10,7 +10,7 @@ From the repository root, install the dependencies in the
 [README](README.md), plus Node.js for the JavaScript tests. Run both commands.
 
 ```bash
-GIRLIE_TEST_MEDIA=1 ./build.sh
+PEAR_TEST_MEDIA=1 ./build.sh
 ./tests/check-player.sh
 ```
 
@@ -75,7 +75,7 @@ the Cider bridge with in-memory plugin fixtures.
 ## C# playback engine
 
 `PlaybackEngineTests` checks rapid selections, Stop during a delayed
-player launch and repeated end notifications. With `GIRLIE_TEST_MEDIA=1`,
+player launch and repeated end notifications. With `PEAR_TEST_MEDIA=1`,
 the engine overlaps two silent local decks, checks speed and volume
 during the handoff, retires the first deck and seeks while paused.
 These tests use a simulated subscription session.
@@ -86,10 +86,10 @@ channel is isolated from the page, and triggers a media event with a silent
 canvas stream. It leaves the signed-in profile alone and plays no song.
 
 ```bash
-GIRLIE_TEST_FIREFOX=1 dotnet run --project tests/Tests.csproj -c Release -- --check-surfaces
+PEAR_TEST_FIREFOX=1 dotnet run --project tests/Tests.csproj -c Release -- --check-surfaces
 ```
 
-To check a subscription separately, start a song in Girlie and press
+To check a subscription separately, start a song in Pear and press
 **Ctrl+I**. Look for Firefox under **Engine**. Check that playback
 continues past the preview, try a pause and a seek, then switch tracks
 twice. A guest check alone cannot verify subscription playback.
@@ -106,7 +106,7 @@ With a warm, authorized in-memory `IMusicSurface`, we timed 11 requests
 per condition from `ApplePlayer.PlayTrack` to the matching playing state.
 The median recognition time with a simulated 150 ms readiness delay fell
 from 301 to 181 ms. At 350 ms it fell from 601 to 361 ms. An immediately
-ready player stayed at 0.2 ms. Girlie polls more frequently during the
+ready player stayed at 0.2 ms. Pear polls more frequently during the
 first 1.5 seconds of an authorized start and near the end of a song.
 These measurements exclude the network, actual playback and rendering.
 
@@ -121,17 +121,17 @@ verification. `GeckoScheduleTests` checks the timer, launcher paths,
 retry limits and protection of unrelated unit files. These tests use fixtures.
 
 On a systemd desktop, enable monthly checks in **Preferences → Private Gecko**.
-Use `systemctl --user list-timers girlie-music-gecko-update.timer` to verify
+Use `systemctl --user list-timers pear-music-gecko-update.timer` to verify
 the first day of the next month. Disable and re-enable the timer to check
 that the setting persists. The following checks validate the generated
 units and the local schedule without triggering an update.
 
 ```sh
-systemd-analyze --user verify girlie-music-gecko-update.timer girlie-music-gecko-update.service
+systemd-analyze --user verify pear-music-gecko-update.timer pear-music-gecko-update.service
 systemd-analyze calendar --iterations=3 '*-*-01 00:00:00'
 ```
 
-For a live installation test, run `girlie-music --install-gecko` under
+For a live installation test, run `pear-music --install-gecko` under
 a fresh user data directory. Check that the `current` symlink resolves
 to a verified Nightly release. Repeating the install should keep that
 build selected. On a signed-in desktop the private Nightly build
@@ -140,10 +140,10 @@ did not test protected playback.
 
 ## Firefox library fallback
 
-With no developer credentials, start `girlie-music --library`. A saved
+With no developer credentials, start `pear-music --library`. A saved
 player sign-in should load your library without a visible browser or
 autoplay. Check the Songs, Albums, Artists and Playlists tabs, then
-Girlie favorites and Radio. For a signed-out profile, expect an Apple
+Pear favorites and Radio. For a signed-out profile, expect an Apple
 sign-in action and access to local favorites. Opening a view sends no
 library changes.
 
@@ -152,7 +152,7 @@ discarding replies after a disconnect. `AppleSessionTests` uses synthetic
 responses for library, favorites and playlist requests, including cancellation
 and failed writes. `tests/session.test.mjs` runs the browser adapter against
 a simulated MusicKit instance and checks the allowed routes, account changes
-and data returned to Girlie.
+and data returned to Pear.
 
 A read-only test with a signed-in Firefox profile and no API keys loaded
 songs, albums, artists, playlists, favorites and regional stations. It also
@@ -181,7 +181,7 @@ MusicKit key, desktop keyring or connection to Apple.
   credentials. It checks origin and session validation, encrypted replies,
   replay rejection, cancellation, denial and cleanup.
   `tests/consent.test.mjs` simulates the browser and MusicKit, including
-  the click to authorize and the encrypted return to Girlie. Neither test
+  the click to authorize and the encrypted return to Pear. Neither test
   confirms that Apple accepts a particular developer token or browser origin.
 - `AppleApiCollectionsTests` exercises resource IDs, pagination, incomplete
   favorites and delayed confirmation of adds and removals.
@@ -206,7 +206,7 @@ For an optional live check, open **Preferences → Set up API**. Try a
 developer token with **Use once**, check catalog search, then quit and
 reopen. A preexisting saved connection should be unchanged. To test
 personal access, choose **Authorize with Apple**, allow the popup and
-approve access on Apple's page. Return to Girlie, select **Use once** and
+approve access on Apple's page. Return to Pear, select **Use once** and
 open **Apple Library**. Check that changing the chart region leaves your
 library intact. Use a separate test keyring for **Check and save**,
 **Load saved** and **Forget**. Check that a locked keyring lets startup
@@ -215,7 +215,7 @@ keys out of screenshots, shell commands and test fixtures.
 
 ## Studio and signal routing
 
-`StudioTests` generates a 48 kHz stereo impulse, opens it with Girlie’s
+`StudioTests` generates a 48 kHz stereo impulse, opens it with Pear’s
 impulse reader and checks identical channels and the calibrated response
 of all ten bands against the selected curve within 0.25 dB. The spectrum
 test feeds opposite-polarity 1 kHz stereo samples and silence directly to
@@ -223,12 +223,12 @@ the FFT. It also rejects invalid monitor names and checks the capture
 command for disabled automatic links, fallback and reconnection. These
 tests never start a recorder or connect to the desktop sound server.
 
-For a manual check with a test audio session, play a local file in Girlie.
+For a manual check with a test audio session, play a local file in Pear.
 Open **Music tools → Audio studio**, choose **Warm** and press **Apply EQ**. Reopen Studio
 and check the ten slider positions. Start **Live spectrum**. In the
 PipeWire graph, confirm that the meter’s only inputs come from the left
-and right monitor ports on Girlie’s private effect sink. A separate app
-playing to its normal output should stay on that output. Minimize Girlie
+and right monitor ports on Pear’s private effect sink. A separate app
+playing to its normal output should stay on that output. Minimize Pear
 or close Studio and check that the meter disappears. Repeat with
 **Bypass** and verify that the spectrum is unavailable until an effect
 is active again.
@@ -259,7 +259,7 @@ They run without a PipeWire session.
 
 For a manual check, use a test PipeWire session with `pw-cli`, `pw-link`,
 `pw-loopback`, `pactl` and `setpriv`. After building, run
-`./build/managed/girlie-music --mix` or press **Ctrl+Alt+M**.
+`./build/managed/pear-music --mix` or press **Ctrl+Alt+M**.
 
 1. Enable **Auto Mix**, set four seconds and press **Apply**. Play two
    downloaded songs from different albums with autoplay on and repeat-one
@@ -280,7 +280,7 @@ For a manual check, use a test PipeWire session with `pw-cli`, `pw-link`,
    **KEMAR · stereo**. Compare another output with its switch off,
    then switch back. Local tracks and radio should bypass the effect.
 5. Use `pw-link -l` to inspect the mixer links. The inputs should come
-   from Girlie’s two deck monitors. Other applications should retain
+   from Pear’s two deck monitors. Other applications should retain
    their outputs. Turn both switches off and press **Apply**. Check
    that the temporary deck nodes disappear.
 
@@ -307,7 +307,7 @@ output permissions. If offline Cargo metadata is unavailable, set
 `OADEC_ROOT` to the [pinned checkout](decoder/README.md#source-and-credits).
 
 For a desktop check, press **Ctrl+Alt+A** or launch
-`girlie-music --atmos "/absolute/path/to/track.mka"`. Confirm that the
+`pear-music --atmos "/absolute/path/to/track.mka"`. Confirm that the
 file is preselected and playback waits for **Render and play**. Use
 an unprotected 48 kHz object track. Test **Headphones · Binaural** and
 **Speakers · Stereo** on separate outputs. Check **Ctrl+I** for the
@@ -329,10 +329,10 @@ checks, stream tags, stereo WAV validation, gain calibration and seeking
 when Firefox reports an infinite media duration.
 
 In a separate live check, Firefox 162 played a guest sample in headless
-mode. With an authorized Firefox session and previews disabled, Girlie
+mode. With an authorized Firefox session and previews disabled, Pear
 reported protected playback of a 429-second song. Seeking to 102 seconds
 advanced past 104 seconds and the player paused. Firefox initially
-reported an infinite duration on the audio element. Girlie used the
+reported an infinite duration on the audio element. Pear used the
 MusicKit playback timeline until the element exposed a finite length.
 This test used an isolated PipeWire output.
 
@@ -377,20 +377,20 @@ exercised the album grid, track list and back navigation without copying
 account data into the repository.
 
 A separate signed-in Firefox test loaded seven regional stations. With
-previews disabled, Girlie played Apple Music 1, paused, rejoined the
+previews disabled, Pear played Apple Music 1, paused, rejoined the
 broadcast and switched to a second live station. An isolated PipeWire
 output showed audio during playback and zero connected streams after
 each pause. Checking the output caught a case where pausing the media
 element briefly changed the controls while the broadcast kept playing.
 The test confirmed that pausing through MusicKit stopped the live stream.
 
-On two live stations, Girlie received timed song metadata, matched the
+On two live stations, Pear received timed song metadata, matched the
 song against the subscription catalog and read its favorite status.
 Switching stations and pausing cleared the previous song. Rejoining
 restored the current song. These radio checks made no account changes.
 
 An isolated desktop test with a simulated Apple account saved a radio
-song using the player heart, checked it in Girlie favorites and toggled
+song using the player heart, checked it in Pear favorites and toggled
 it with **Ctrl+L** in the mini player. Adapter tests cover multiple
 editions, missing or ambiguous IDs and a late catalog response after a
 song change, station switch or stop.
@@ -403,7 +403,7 @@ Japanese, Chinese and Korean to Noto Sans CJK JP on the test system.
 ### Desktop playback
 
 On KDE Wayland, a cold launch with a saved Apple session followed by Play
-and Next registered only the Girlie window with the window manager.
+and Next registered only the Pear window with the window manager.
 PipeWire reported active, unmuted stereo output for both selections.
 Playback was paused after the check. An independent test with a fresh
 profile and `--sign-in` opened the Apple form in a visible window.
@@ -435,7 +435,7 @@ and seek.
 Use the [compatibility checker](tools/cider-compat.md) for per-plugin
 findings. Static REA analysis of six selected JavaScript modules from
 Cider 4.0.17 for Linux identified plugin registration, component
-registries, the event bus and the shape of the host API. Girlie uses
+registries, the event bus and the shape of the host API. Pear uses
 independent implementations. No Cider code or account is needed.
 Static inspection did not measure Cider at runtime or prove that a
 particular plugin works. The isolated worker tests also cover local
@@ -449,6 +449,10 @@ underlying colors, with the text and controls remaining sharp. Switch
 the effect off to restore the regular sidebar and player. The managed
 tests check edge coverage, variable strength, light and dark shading,
 artwork influence, cancellation, size bounds and theme round trips.
+The [glass harness](tools/glass/README.md) checks generated source and
+compares each rendered pixel with the pinned Rust library. Run
+`tools/glass/check-flash.sh` after publishing the app locally to check
+the background during repeated sidebar selections and shuffle changes.
 
 The managed suite checks Cider manifests, archive paths, storage, removal,
 sandbox arguments and command validation. Queue tests check catalog
@@ -467,7 +471,7 @@ requests without using an Apple account, live playback or the clipboard.
 
 ```bash
 node --test tests/cider.test.mjs
-GIRLIE_TEST_CIDER=1 dotnet run --project tests/Tests.csproj --configuration Release
+PEAR_TEST_CIDER=1 dotnet run --project tests/Tests.csproj --configuration Release
 ```
 
 - Press **Ctrl+Alt+X**, use **Open folder** on [Phrase tools](examples/cider)
@@ -479,7 +483,7 @@ GIRLIE_TEST_CIDER=1 dotnet run --project tests/Tests.csproj --configuration Rele
 - In an offline WebKitGTK worker on Xvfb, [Centered Lyrics](https://marketplace.cider.sh/plugins/20)
   showed the current and upcoming synthetic lyric lines and
   [Better Visualizer](https://marketplace.cider.sh/plugins/30) drew six bars
-  from simulated spectrum levels. To test live levels, apply a Girlie EQ
+  from simulated spectrum levels. To test live levels, apply a Pear EQ
   or spatial effect, allow spectrum sharing and open **Now Playing**.
 - Under **Preferences → Appearance → Customize**, edit a swatch, press
   **Esc** and confirm the draft was discarded. Apply a new palette, enable
@@ -538,7 +542,7 @@ GIRLIE_TEST_CIDER=1 dotnet run --project tests/Tests.csproj --configuration Rele
   Repeat **Find devices** and check that stale Cast results disappear.
   Try **Cancel** during connection, **Stop casting** during playback
   and disconnecting the receiver during a separate run. Check that
-  Girlie returns to the previous output when available and that other
+  Pear returns to the previous output when available and that other
   desktop apps retain their outputs. Stop AirPlay discovery after
   switching away from its speaker. Verify that the temporary nodes
   are gone and the system default is unchanged.

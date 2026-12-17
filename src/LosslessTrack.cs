@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Only a user-supplied file or direct HTTPS link enters this path. The player
 // gets a local file or a byte reader, never the link or an Apple session.

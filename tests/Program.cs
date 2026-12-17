@@ -1,4 +1,4 @@
-using GirlieMusic;
+using PearMusic;
 
 if (args is ["--check-cider", _, ..])
 {
@@ -12,6 +12,14 @@ if (args is ["--check-surfaces"])
     return;
 }
 
+if (args is ["--check-glass", ..])
+{
+    if (args.Length != 2) throw new ArgumentException("Expected --check-glass <fixture-directory>.");
+    GlassParity.Run(args[1]);
+    return;
+}
+
+LegacyDataTests.Run();
 LibraryTests.Run();
 FavoriteSongsTests.Run();
 ImpulseResponseTests.Run();
@@ -62,4 +70,4 @@ SignInTests.Run();
 FlacEncoderTests.Run();
 DownloadsTests.Run().GetAwaiter().GetResult();
 DiscordTests.Run();
-Console.WriteLine("Girlie Music checks passed.");
+Console.WriteLine("Pear Music checks passed.");

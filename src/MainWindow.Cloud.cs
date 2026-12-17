@@ -6,18 +6,18 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed partial class MainWindow
 {
     private Control CloudHeading()
     {
-        bool favorites = page == "Girlie favorites";
-        var actions = Row(5, Btn(favorites ? "Library" : "Girlie favorites",
-            () => Navigate(favorites ? "Apple Music" : "Girlie favorites", new AppleView(appleView.Tab)),
+        bool favorites = page == "Pear favorites";
+        var actions = Row(5, Btn(favorites ? "Library" : "Pear favorites",
+            () => Navigate(favorites ? "Apple Music" : "Pear favorites", new AppleView(appleView.Tab)),
             favorites ? "music" : "star"));
         if (directApi != null) actions.Children.Add(Btn("API", OpenApiSetup, "user"));
-        Control title = Col(2, Caption("Apple Music", Accent), DisplayText(favorites ? "girlie favorites" : "your library", 42));
+        Control title = Col(2, Caption("Apple Music", Accent), DisplayText(favorites ? "pear favorites" : "your library", 42));
         if (!appleView.Root && CanBrowse)
         {
             var label = appleView.Title;
@@ -174,7 +174,7 @@ internal sealed partial class MainWindow
             }
             if (loadingCollection == appleFavorites) body.Children.Add(PageNote("Loading favorite songs…"));
             else if (appleFavorites.Error != "" || appleFavorites.NextOffset.HasValue)
-                body.Children.Add(Btn("Show favorite songs", () => Navigate("Girlie favorites"), "star"));
+                body.Children.Add(Btn("Show favorite songs", () => Navigate("Pear favorites"), "star"));
         }
         return new ScrollViewer { Content = body };
     }

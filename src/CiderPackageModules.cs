@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // A data: module has no hierarchical base for ./chunk.js. Give each
 // packaged module a short import-map name. The archive remains byte-for-byte
@@ -15,7 +15,7 @@ internal static class CiderPackageModules
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var path in package.Files.Keys)
             if (Path.GetExtension(path).ToLowerInvariant() is ".js" or ".mjs" && files.ContainsKey(path))
-                names[path] = "@girlie/bundle/" + names.Count;
+                names[path] = "@pear/bundle/" + names.Count;
         if (names.Count <= 1) return [];
         var imports = new Dictionary<string, string>();
         // Only scan modules reachable from the declared entry, including

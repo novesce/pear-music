@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Text.Json.Nodes;
-using GirlieMusic;
+using PearMusic;
 
 internal static class SignInTests
 {
@@ -22,7 +22,7 @@ internal static class SignInTests
         var assembly = typeof(ApplePlayer).Assembly;
         foreach (var name in new[] { "MusicKit", "Transport", "Session" })
         {
-            using var stream = assembly.GetManifestResourceStream($"GirlieMusic.src.Apple.{name}.js");
+            using var stream = assembly.GetManifestResourceStream($"PearMusic.src.Apple.{name}.js");
             Check(stream is { Length: > 0 }, "embedded " + name);
         }
         PlayerFlow().GetAwaiter().GetResult();
@@ -102,7 +102,7 @@ internal static class SignInTests
             {
                 return Value(true);
             }
-            if (isolated && script.StartsWith("globalThis.girlie?.read("))
+            if (isolated && script.StartsWith("globalThis.pear?.read("))
             {
                 var args = JsonNode.Parse("[" + script.Split('(')[1][..^1] + "]")!.AsArray();
                 AudioSpeed = (double?)args[2];
@@ -118,7 +118,7 @@ internal static class SignInTests
                     ["protectedAudio"] = Playing && Authorized
                 });
             }
-            if (!isolated && script.StartsWith("globalThis.girlieKit?.read("))
+            if (!isolated && script.StartsWith("globalThis.pearKit?.read("))
             {
                 var args = JsonNode.Parse("[" + script.Split('(')[1][..^1] + "]")!.AsArray();
                 var phase = "idle";
@@ -166,7 +166,7 @@ internal static class SignInTests
                     ["storefront"] = "us"
                 });
             }
-            if (!isolated && VideoLoaded && script.StartsWith("globalThis.girlieKit?.videoControl("))
+            if (!isolated && VideoLoaded && script.StartsWith("globalThis.pearKit?.videoControl("))
             {
                 var args = JsonNode.Parse("[" + script.Split('(')[1][..^1].Replace('\'', '"') + "]")!.AsArray();
                 switch ((string?)args[0])
@@ -178,13 +178,13 @@ internal static class SignInTests
                 }
                 return Value(true);
             }
-            if (!isolated && script == "globalThis.girlieKit?.stopStation()")
+            if (!isolated && script == "globalThis.pearKit?.stopStation()")
             {
                 StationStops++;
                 Playing = false;
                 return Value(true);
             }
-            if (isolated && script.StartsWith("globalThis.girlie?.control('pause'"))
+            if (isolated && script.StartsWith("globalThis.pear?.control('pause'"))
             {
                 Playing = false;
                 return Value(true);

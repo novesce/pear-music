@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // One decoded image per cover. A larger image also serves its smaller
 // thumbnails. Keep active requests out of the eviction pool.

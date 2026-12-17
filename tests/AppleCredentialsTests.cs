@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class AppleCredentialsTests
 {
@@ -15,7 +15,8 @@ internal static class AppleCredentialsTests
             var cmd = AppleCredentials.Command(action);
             if (cmd.FileName != "/usr/bin/secret-tool" || cmd.UseShellExecute || !cmd.RedirectStandardInput ||
                 !cmd.RedirectStandardOutput || !cmd.RedirectStandardError || cmd.ArgumentList[0] != action ||
-                !cmd.ArgumentList.TakeLast(4).SequenceEqual(["application", "girlie-music", "service", "apple-music-api"]) ||
+                cmd.ArgumentList.TakeLast(4).ToArray() is not
+                    ["application", LegacyData.CurrentId or LegacyData.LegacyId, "service", "apple-music-api"] ||
                 cmd.ArgumentList.Count != (action == "store" ? 6 : 5))
                 throw new Exception("Unexpected Secret Service invocation.");
         }

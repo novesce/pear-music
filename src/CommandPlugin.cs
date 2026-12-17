@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // User-initiated actions only. Packs have no code, HTML, file or URL handlers.
 internal sealed record CommandPlugin(int Format, string Id, string Name, string Description, CommandPlugin.Item[] Commands)

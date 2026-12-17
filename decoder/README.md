@@ -1,6 +1,6 @@
-# Girlie Atmos
+# Pear Atmos
 
-`girlie-atmos` decodes the object audio in a local, unprotected TrueHD Atmos or
+`pear-atmos` decodes the object audio in a local, unprotected TrueHD Atmos or
 E-AC-3 JOC track and renders a two-channel WAV on the CPU. Choose `binaural`
 for headphones or `stereo` for speakers. Rendering finishes before playback.
 The helper has no account, network or GPU requirements.
@@ -13,8 +13,8 @@ MP4 and Matroska input also needs `ffmpeg` and `ffprobe` on your path.
 
 ```sh
 cargo build --locked --release
-./target/release/girlie-atmos binaural "track.mka" "headphones.wav"
-./target/release/girlie-atmos stereo "track.ec3" "speakers.wav"
+./target/release/pear-atmos binaural "track.mka" "headphones.wav"
+./target/release/pear-atmos stereo "track.ec3" "speakers.wav"
 ```
 
 The three arguments are the render mode, input file and new output path.
@@ -41,7 +41,7 @@ code 1 with a diagnostic on standard error.
   0.89, both channels receive the same constant attenuation.
 * The output directory must exist and have space for the temporary
   render, an extracted stream for container input and a second WAV if
-  attenuation is needed. Girlie stages files in a private directory,
+  attenuation is needed. Pear stages files in a private directory,
   checks every sample and publishes a new file with owner-only access
   on Linux. Existing files and symlinks are never overwritten.
 

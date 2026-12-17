@@ -3,7 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal sealed record CommunityAccount(string Service, string Destination, string Token,
     bool Scrobble = false, bool NowPlaying = false)

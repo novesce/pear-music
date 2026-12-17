@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // Only explicit user sources are indexed. The catalog supplies identifiers,
 // never a preview URL. No source is fetched, decoded or logged during indexing.
@@ -14,7 +14,7 @@ internal sealed partial class DownloadSources
     private readonly Dictionary<string, string> links = [];
     private readonly Dictionary<string, string?> files = [];
     private const string InvalidManifest = "Choose a JSON object mapping unique numeric song IDs to direct HTTPS audio links.";
-    private const string InvalidFolder = "Choose a readable music source folder outside Girlie Music.";
+    private const string InvalidFolder = "Choose a readable music source folder outside Pear Music.";
     public int Count { get; private set; }
 
     public static Task<DownloadSources> Load(string folder, string manifest, CancellationToken token) =>
@@ -77,7 +77,8 @@ internal sealed partial class DownloadSources
     }
 
     private static bool Excluded(DirectoryInfo folder) =>
-        folder.Name.StartsWith('.') || folder.Name.Equals("Girlie Music", StringComparison.OrdinalIgnoreCase);
+        folder.Name.StartsWith('.') || folder.Name.Equals("Pear Music", StringComparison.OrdinalIgnoreCase) ||
+        folder.Name.Equals("Girlie Music", StringComparison.OrdinalIgnoreCase);
 
     private static bool Audio(FileInfo file) =>
         file.Extension.ToLowerInvariant() is (".flac" or ".wav" or ".aif" or ".aiff" or ".m4a" or ".alac"

@@ -1,7 +1,7 @@
-# Girlie command plugins
+# Pear command plugins
 
 A plugin adds choices to the command palette and the Plugins panel.
-Girlie runs one action per click. Plugins cannot run scripts, read files
+Pear runs one action per click. Plugins cannot run scripts, read files
 or specify network endpoints. Import a local JSON file to install it.
 Review the actual actions alongside the titles before enabling it.
 

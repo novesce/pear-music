@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Girlie Music
+Name=Pear Music
 GenericName=Apple Music Client
 Comment=Stream Apple Music, tune in to live radio, watch music videos and play local files
-Exec=girlie-music
-Icon=girlie-music
+Exec=pear-music
+Icon=pear-music
 Terminal=false
 Categories=AudioVideo;Audio;Music;Player;
 Keywords=Apple Music;Radio;Music Videos;Favorites;Playlists;FLAC;Offline;Audio;
-StartupWMClass=girlie-music
+StartupWMClass=pear-music

@@ -7,7 +7,7 @@ use std::{
     process::Command,
 };
 
-const TOOL: &str = env!("CARGO_BIN_EXE_girlie-atmos");
+const TOOL: &str = env!("CARGO_BIN_EXE_pear-atmos");
 
 #[test]
 fn failures_leave_no_audio_and_never_replace_an_existing_path() -> Result<()> {

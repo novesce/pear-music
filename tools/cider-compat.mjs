@@ -172,7 +172,7 @@ function classify(key, bridge) {
     if (['tag','event','component'].includes(group)) {
         const found = bridge[group+'s'].has(path.join('.'));
         if (group === 'event') return found ? ['exposed','emitted by the probe'] : ['review','not observed in the probe'];
-        return found ? ['limited','Girlie renderer, check props and appearance'] : ['gap','no renderer registered'];
+        return found ? ['limited','Pear renderer, check props and appearance'] : ['gap','no renderer registered'];
     }
     let obj=bridge.roots[group];
     for (const prop of path) {

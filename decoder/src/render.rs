@@ -280,7 +280,7 @@ pub(crate) fn render(input: &Path, output: &Path, mode: Mode) -> Result<Value> {
         use std::os::unix::fs::PermissionsExt;
         staging.permissions(fs::Permissions::from_mode(0o700));
     }
-    let staging = staging.prefix(".girlie-atmos-").tempdir_in(dir)?;
+    let staging = staging.prefix(".pear-atmos-").tempdir_in(dir)?;
     let dir = staging.path();
     let track = match ext.as_str() {
         "thd" | "truehd" | "mlp" | "eac3" | "ec3" => None,

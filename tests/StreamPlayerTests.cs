@@ -2,7 +2,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 internal static class StreamPlayerTests
 {
@@ -30,8 +30,8 @@ internal static class StreamPlayerTests
 
     internal static async Task Run()
     {
-        if (Environment.GetEnvironmentVariable("GIRLIE_TEST_MEDIA") != "1") return;
-        var folder = Directory.CreateTempSubdirectory("girlie-stream-");
+        if (Environment.GetEnvironmentVariable("PEAR_TEST_MEDIA") != "1") return;
+        var folder = Directory.CreateTempSubdirectory("pear-stream-");
         try
         {
             var start = new ProcessStartInfo("/usr/bin/ffmpeg") { UseShellExecute = false, WorkingDirectory = folder.FullName };

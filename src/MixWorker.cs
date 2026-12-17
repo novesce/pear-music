@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System.Runtime.InteropServices;
 
-namespace GirlieMusic;
+namespace PearMusic;
 
 // This private child has no account or file IPC. It receives only mix
 // settings and deck changes. Its six planar ports use PipeWire's DSP ABI.
@@ -73,7 +73,7 @@ internal sealed class MixWorker
     internal static int Run(string key)
     {
         if (!Guid.TryParseExact(key, "N", out _) || IntPtr.Size != 8 || !OperatingSystem.IsLinux()) return 2;
-        try { return new MixWorker().Start("girlie-engine-" + key); }
+        try { return new MixWorker().Start("pear-engine-" + key); }
         catch (Exception) { return 1; }
     }
 
@@ -91,7 +91,7 @@ internal sealed class MixWorker
         nint filter = 0;
         try
         {
-            var props = pw_properties_new_string("node.name=" + name + " node.description=\"Girlie Music mix\" " +
+            var props = pw_properties_new_string("node.name=" + name + " node.description=\"Pear Music mix\" " +
                 "media.class=Audio/Filter media.type=Audio media.category=Filter media.role=DSP " +
                 "node.autoconnect=false node.virtual=true audio.channels=2 audio.position=[ FL FR ]");
             filter = pw_filter_new_simple(pw_main_loop_get_loop(loop), name, props, events, 0);
