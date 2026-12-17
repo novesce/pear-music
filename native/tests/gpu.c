@@ -9,6 +9,7 @@
 
 enum { MAX_W = 349, MAX_H = 237, PIXELS = MAX_W*MAX_H };
 static uint32_t bg[PIXELS], overlay[PIXELS], out[PIXELS], reference[PIXELS];
+static bool in_place;
 
 #define REQUIRE(cond) do { if (!(cond)) { \
     fprintf(stderr,"GPU regression at %s:%d: %s\n",__FILE__,__LINE__,#cond); \
@@ -24,7 +25,9 @@ static bool frame(struct pear_gpu *g, bool update, const struct lens *lenses, un
     return true;
 }
 
-static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct lens *lens)
+// src is either the client's own overlay or one kept in the GPU's upload
+// memory (gpu_ui_memory), which uploads in place without a CPU copy.
+static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct lens *lens,uint32_t *src)
 {
     const int32_t rects[][4]={
         { 7, 11, 18, 20 },                         // odd width, nonzero stride
@@ -43,21 +46,21 @@ static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct
         const int32_t *r=rects[j];
         for (int32_t y=0;y<(int32_t)h;y++) for (int32_t x=0;x<(int32_t)w;x++) {
             unsigned i=(unsigned)y*w+(unsigned)x;
-            overlay[i]=0xff000000u | ((j*0x204031u+i*11u)&0xffffffu);
-            if (x>=r[0] && x<r[2] && y>=r[1] && y<r[3]) reference[i]=overlay[i];
+            src[i]=0xff000000u | ((j*0x204031u+i*11u)&0xffffffu);
+            if (x>=r[0] && x<r[2] && y>=r[1] && y<r[3]) reference[i]=src[i];
         }
-        int fd=gpu_draw_region(g,NULL,overlay,lens,1,r);
+        int fd=gpu_draw_region(g,NULL,src,lens,1,r);
         REQUIRE(fd>=-1);
         bool ok=gpu_readback(g,out);
         if (fd>=0) close(fd);
         REQUIRE(ok && !memcmp(reference,out,bytes));
     }
     // An empty region cannot suppress a full upload after a background change.
-    int fd=gpu_draw_region(g,bg,overlay,lens,1,rects[4]);
+    int fd=gpu_draw_region(g,bg,src,lens,1,rects[4]);
     REQUIRE(fd>=-1);
     bool ok=gpu_readback(g,out);
     if (fd>=0) close(fd);
-    REQUIRE(ok && !memcmp(overlay,out,bytes));
+    REQUIRE(ok && !memcmp(src,out,bytes));
     return true;
 }
 
@@ -86,7 +89,10 @@ static bool exercise(struct pear_gpu *g,unsigned w,unsigned h)
     REQUIRE(out[center]!=bg[center]);
     REQUIRE(out[center-79*w-89]==bg[center]); // rounded corner
     REQUIRE(out[center-79*w]!=bg[center]);      // straight edge
-    REQUIRE(partial_frames(g,w,h,lenses));
+    REQUIRE(partial_frames(g,w,h,lenses,overlay));
+    uint32_t *resident=gpu_ui_memory(g);
+    if (resident) REQUIRE(partial_frames(g,w,h,lenses,resident));
+    in_place|=resident!=NULL;
     memset(overlay,0,n*sizeof *overlay);
 
     // Every other source texel is white. Blurred interiors must converge
@@ -234,6 +240,7 @@ int main(int argc,char **argv)
             exercise(g,264,196) && exercise(g,257,199) && materials(g) && surfaces(g);
     gpu_close(g);
     if (!ok) return 1;
-    puts("GPU readback passed: glass styles, 12 overlapping surfaces, diffusion, premultiplied alpha, checkerboard, cache, dirty rectangles, resize and lens bounds.");
+    printf("GPU readback passed: glass styles, 12 overlapping surfaces, diffusion, premultiplied alpha, checkerboard, cache, dirty rectangles%s, resize and lens bounds.\n",
+           in_place ? " (copied and in place)" : "");
     return 0;
 }

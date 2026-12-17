@@ -828,6 +828,13 @@ static bool present(struct view *v) {
         wl_surface_set_buffer_scale(v->surface, (int)sc);
         v->resize = v->uploaded = false;
     }
+    // Draw straight into the GPU's upload memory when the CPU caches it: the
+    // overlay is then never copied. Compose only runs with no draw in flight.
+    uint32_t *resident = gpu_ui_memory(v->gpu);
+    if (resident && a->overlay != resident) {
+        a->overlay = resident;
+        v->uploaded = false;
+    }
     uint64_t start = v->stats ? stats_ns() : 0;
     if (v->stats && v->stats->callback) {
         stats_add(v->stats, STAT_DISPATCH, start - v->stats->callback);

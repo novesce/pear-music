@@ -35,6 +35,7 @@ struct buffer {
     VkDeviceAddress address;
     void *guard;
     size_t reservation, mapped_size;
+    bool cached; // host memory the CPU caches, so it can be drawn into
 };
 struct image {
     VkImage handle;
@@ -304,7 +305,8 @@ static bool allocate(struct pear_gpu *g, const VkMemoryRequirements *r, VkMemory
     return true;
 }
 
-static bool new_buffer(struct pear_gpu *g, struct buffer *b, size_t size, VkBufferUsageFlags usage)
+static bool new_buffer(struct pear_gpu *g, struct buffer *b, size_t size, VkBufferUsageFlags usage,
+                       bool cached)
 {
     VkBufferCreateInfo info = { INIT(BUFFER_CREATE_INFO), .size=size,
         .usage = usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT };
@@ -312,8 +314,9 @@ static bool new_buffer(struct pear_gpu *g, struct buffer *b, size_t size, VkBuff
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g->dev,b->handle,&r);
     if (g->map_align) r.size = align_up(r.size,g->map_align);
-    if (!allocate(g,&r,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                  true,&b->memory)) return false;
+    VkMemoryPropertyFlags host=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    b->cached=cached && allocate(g,&r,host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,true,&b->memory);
+    if (!b->cached && !allocate(g,&r,host,true,&b->memory)) return false;
     CHECK(vkBindBufferMemory(g->dev,b->handle,b->memory,0));
     VkBufferDeviceAddressInfo address = { INIT(BUFFER_DEVICE_ADDRESS_INFO), .buffer=b->handle };
     b->address = vkGetBufferDeviceAddress(g->dev,&address);
@@ -371,7 +374,7 @@ static bool make_heap(struct pear_gpu *g, bool sampler)
     if (!sampler && p->bufferDescriptorAlignment > alignment) alignment = p->bufferDescriptorAlignment;
     VkDeviceSize end = align_up(stride * (sampler ? 1 : 2*N_IMAGES), alignment);
     if (end > max || reserved > max-end ||
-        !new_buffer(g,b,end+reserved,VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT) ||
+        !new_buffer(g,b,end+reserved,VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT,false) ||
         b->address % base || b->address % alignment) return false;
     *binding = (VkBindHeapInfoEXT){ INIT(BIND_HEAP_INFO_EXT),
         .heapRange={b->address,end+reserved}, .reservedRangeOffset=end,.reservedRangeSize=reserved };
@@ -824,8 +827,11 @@ bool gpu_resize(struct pear_gpu *g,unsigned w,unsigned h)
     g->plane = align_up((uint64_t)w*h*4,64);
     g->lens_offset = g->plane*2;
     size_t masks=(groups(w)+groups(h))*sizeof(uint32_t);
+    // Prefer cached host memory: the overlay is then drawn straight into the
+    // upload plane and never copied. The GPU snoops it on integrated parts.
     if (!new_buffer(g,&g->staging,g->lens_offset + MAX_LENSES*sizeof(struct lens) + masks,
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        true)
         || (g->staging.address & 15)) return false;
     for (unsigned i=0;i<(g->direct ? N_IMAGES : OUT+1);i++) {
         unsigned scale = (i>=HALF && i<=EIGHTH) ? 1u<<(i-HALF+1) : 1;
@@ -855,6 +861,8 @@ static VkBufferImageCopy stage_ui(struct pear_gpu *g, const uint32_t *overlay,
     VkExtent3D size = g->textures[UI].extent;
     VkBufferImageCopy copy = { .bufferOffset=g->plane, .imageSubresource=layer,
                                .imageExtent=size };
+    // Drawn in place: point the copy at the changed rows, no CPU copy.
+    bool resident = overlay == (const uint32_t *)((unsigned char *)g->staging.mapped + g->plane);
     if (region) {
         int32_t x0=region[0]<0 ? 0 : region[0];
         int32_t y0=region[1]<0 ? 0 : region[1];
@@ -863,8 +871,14 @@ static VkBufferImageCopy stage_ui(struct pear_gpu *g, const uint32_t *overlay,
         if (x1<=x0 || y1<=y0) return (VkBufferImageCopy){0};
         copy.imageOffset = (VkOffset3D){x0,y0,0};
         copy.imageExtent = (VkExtent3D){(uint32_t)(x1-x0),(uint32_t)(y1-y0),1};
+        if (resident) {
+            copy.bufferOffset += ((size_t)y0*size.width + (size_t)x0)*sizeof *overlay;
+            copy.bufferRowLength = size.width;
+            return copy;
+        }
         overlay += (size_t)y0*size.width + (size_t)x0;
     }
+    if (resident) return copy;
     unsigned char *dst=(unsigned char *)g->staging.mapped + g->plane;
     size_t row=(size_t)copy.imageExtent.width*sizeof *overlay;
     // Staging memory is write-combined: several cores fill it faster.
@@ -1095,6 +1109,12 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     int fd;
     if (g->fence_fd(g->dev,&fd_info,&fd)!=VK_SUCCESS) return -2;
     return fd;
+}
+
+uint32_t *gpu_ui_memory(struct pear_gpu *g)
+{
+    if (!g || !g->valid || !g->staging.mapped || !g->staging.cached) return NULL;
+    return (uint32_t *)((unsigned char *)g->staging.mapped + g->plane);
 }
 
 bool gpu_readback(struct pear_gpu *g,uint32_t *dst)

@@ -161,6 +161,9 @@ static void span_part(void *ctx, int first, int end) {
     size_t lo = (size_t)first * BLOCK, hi = (size_t)end * BLOCK;
     if (hi > s->bytes) hi = s->bytes;
     memcpy(s->dst + lo, s->src + lo, hi - lo);
+#if defined(__x86_64__)
+    __asm__ volatile("sfence" ::: "memory"); // drain write-combining buffers
+#endif
 }
 
 void raster_copy(void *dst, const void *src, size_t bytes) {
