@@ -58,7 +58,7 @@ internal sealed partial class MainWindow
     private IBrush ContentInk(string role)
     {
         if (role == "on-accent")
-            return Ink(Accent == ThemeColors.Pink ? "#30162d" : ThemeColors.On(Accent));
+            return Ink(Accent == ThemeColors.Pear ? "#1c290d" : ThemeColors.On(Accent));
         if (role == Accent || colors == ThemeColors.Default) return Ink(role);
         return Ink(role switch
         {
@@ -160,8 +160,8 @@ internal sealed partial class MainWindow
         };
         if (primary)
         {
-            button.Resources["ButtonBackgroundPointerOver"] = Ink(Accent == ThemeColors.Pink ? "#ffe1f1" : Accent);
-            button.Resources["ButtonBackgroundPressed"] = Ink(Accent == ThemeColors.Pink ? "#e5c5df" : Accent);
+            button.Resources["ButtonBackgroundPointerOver"] = Ink(Accent == ThemeColors.Pear ? "#eaff9e" : Accent);
+            button.Resources["ButtonBackgroundPressed"] = Ink(Accent == ThemeColors.Pear ? "#b3df46" : Accent);
         }
         button.Click += (_, e) => { e.Handled = true; click(); };
         AutomationProperties.SetName(button, hint != "" ? hint : text);

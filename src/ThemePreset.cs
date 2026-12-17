@@ -9,7 +9,8 @@ namespace PearMusic;
 internal sealed record ThemeColors(string Background, string Sidebar, string Panel, string Player, string Text, string Muted)
 {
     internal static readonly ThemeColors Default = new("#0c0b0f", "#2a2831", "#19181e", "#121116", "#f8f4fb", "#bcb8c2");
-    internal const string Pink = "#ffadd3";
+    internal const string Pear = "#d9fa60";
+    internal const string Rose = "#ffadd3";
     internal static bool Hex(string? value) => value is { Length: 7 } && value[0] == '#' && value.Skip(1).All(char.IsAsciiHexDigit);
     internal bool Valid => Hex(Background) && Hex(Sidebar) && Hex(Panel) && Hex(Player) && Hex(Text) && Hex(Muted);
     internal bool Light => Luminance(Background) > .179;
@@ -73,7 +74,7 @@ internal sealed record ThemeColors(string Background, string Sidebar, string Pan
             Adjust(Muted, ink, 3, Background, sidebar, panel, player));
     }
 
-    internal string ReadableAccent(string raw) => Adjust(Hex(raw) ? raw : Pink, On(Background), 3,
+    internal string ReadableAccent(string raw) => Adjust(Hex(raw) ? raw : Pear, On(Background), 3,
         Background, Sidebar, Panel, Player);
 }
 
@@ -118,7 +119,7 @@ internal sealed record ThemePreset(int Version, string Accent, int ScalePercent,
         bool glass = (bool?)prefs["liquidGlass"] ?? false;
         int amount = Number("glassAmount", 70);
         bool extended = glass || amount != 70;
-        var theme = new ThemePreset(extended ? 3 : 2, (string?)prefs["accent"] ?? ThemeColors.Pink,
+        var theme = new ThemePreset(extended ? 3 : 2, (string?)prefs["accent"] ?? ThemeColors.Pear,
             Number("scalePercent", 100), Number("sidebarOpacity", 50),
             (bool?)prefs["showSide"] ?? true, (bool?)prefs["showHero"] ?? true,
             (bool?)prefs["compact"] ?? false, ThemeColors.Read(prefs),

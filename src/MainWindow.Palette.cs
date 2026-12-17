@@ -15,8 +15,8 @@ internal sealed partial class MainWindow
         string[] roles = ["Accent", "Window", "Sidebar", "Panels", "Player", "Text", "Muted"];
         static string[] Palette(string accent, ThemeColors c) =>
             [accent, c.Background, c.Sidebar, c.Panel, c.Player, c.Text, c.Muted];
-        var draft = Palette(TextOf(prefs, "accent", ThemeColors.Pink), ThemeColors.Read(prefs));
-        if (!ThemeColors.Hex(draft[0])) draft[0] = ThemeColors.Pink;
+        var draft = Palette(TextOf(prefs, "accent", ThemeColors.Pear), ThemeColors.Read(prefs));
+        if (!ThemeColors.Hex(draft[0])) draft[0] = ThemeColors.Pear;
         ThemeColors DraftColors() => new(draft[1], draft[2], draft[3], draft[4], draft[5], draft[6]);
         var preview = new Border { CornerRadius = new(5), ClipToBounds = true };
         var note = PageNote("", size: 13);
@@ -72,7 +72,7 @@ internal sealed partial class MainWindow
             if (!candidate.StartsWith('#')) candidate = "#" + candidate;
             if (!ThemeColors.Hex(candidate))
             {
-                note.Text = "Use six hexadecimal digits, such as #FFADD3.";
+                note.Text = "Use six hexadecimal digits, such as #D9FA60.";
                 apply.IsEnabled = false;
                 return;
             }
@@ -127,7 +127,7 @@ internal sealed partial class MainWindow
                 Width = 16, Height = 16 }, Txt(name, 13, bold: true));
             palettes.Children.Add(btn);
         }
-        Add("Default", ThemeColors.Pink, ThemeColors.Default);
+        Add("Default", ThemeColors.Pear, ThemeColors.Default);
         Add("Midnight", "#beb3ff", new("#0e1024", "#262444", "#1f1e3a", "#15162f", "#f7f6ff", "#c3c0e6"));
         Add("Ocean", "#66d3fa", new("#021621", "#124257", "#0e2c3b", "#0a2330", "#ddf7ff", "#a3cbd8"));
         Add("Forest", "#a5eb9c", new("#111c19", "#314638", "#20312a", "#1b2822", "#f3ffe6", "#b3ceb7"));

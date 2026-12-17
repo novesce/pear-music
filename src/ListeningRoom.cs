@@ -129,27 +129,27 @@ internal sealed class ListeningRoom : IDisposable
         *{box-sizing:border-box}[hidden]{display:none!important}
         body{background:linear-gradient(#2b1a2a,#101014 28rem) no-repeat #101014;color:#fff6fc;font:1rem system-ui;margin:0 auto;max-width:35rem;padding:1rem;overflow-wrap:anywhere}
         header,.row,.inline{display:flex;align-items:center;gap:.55rem}
-        header{justify-content:space-between;padding:1rem 0 1.75rem;color:#ffbfdb;font-weight:600}
+        header{justify-content:space-between;padding:1rem 0 1.75rem;color:#d9fa60;font-weight:600}
         .badge,h2{letter-spacing:.12em;text-transform:uppercase;font-size:.73rem}
         main{text-align:center}h1{font-size:clamp(1.6rem,6vw,2rem);line-height:1.1;letter-spacing:-.04em;margin:1rem 0 .4rem}
         #art{margin:auto;display:grid;place-items:center;position:relative;overflow:hidden;width:min(56vw,30vh,16rem);aspect-ratio:1;border-radius:1.25rem;
-          background:repeating-radial-gradient(circle,#3b2344 0 3px,#44294b 4px 5px);box-shadow:0 12px 28px #0004}
-        #art span{display:grid;place-items:center;width:44%;aspect-ratio:1;border-radius:50%;color:#291923;background:#ffbad9;font:bold 2rem system-ui}
+          background:repeating-radial-gradient(circle,#263422 0 3px,#32402a 4px 5px);box-shadow:0 12px 28px #0004}
+        #art span{display:grid;place-items:center;width:44%;aspect-ratio:1;border-radius:50%;color:#1c290d;background:#d9fa60;font:bold 2rem system-ui}
         img{position:absolute;width:100%;height:100%}
         p,small,#clock{color:#c9bfd2;margin:.35rem 0 .9rem}#clock{font-size:.85rem;font-variant-numeric:tabular-nums}
-        #lyric{font-size:1.12rem;color:#ffbfdb;margin:1rem 0;line-height:1.35}
+        #lyric{font-size:1.12rem;color:#d9fa60;margin:1rem 0;line-height:1.35}
         section{background:#201d27;padding:1rem;border-radius:1rem;margin-bottom:1rem}
-        h2{margin:0 0 .7rem;color:#ffbfdb}
+        h2{margin:0 0 .7rem;color:#d9fa60}
         button,input{padding:.72rem;border:0;border-radius:.8rem;font:inherit;min-height:44px}
-        input{width:100%;min-width:0;background:#100f14;color:white;accent-color:#ffaecd}
+        input{width:100%;min-width:0;background:#100f14;color:white;accent-color:#d9fa60}
         button{background:#3c3446;color:white;cursor:pointer;touch-action:manipulation}
-        button:disabled{opacity:.36;cursor:default}button:active{background:#654866}
-        button.primary{color:#291923;background:#ffbad9;font-weight:600}
+        button:disabled{opacity:.36;cursor:default}button:active{background:#465333}
+        button.primary{color:#1c290d;background:#d9fa60;font-weight:600}
         #controls{display:flex;justify-content:center;gap:.6rem;margin:.75rem 0}
         #controls button{border-radius:3rem;width:30%;padding:.88rem 0}
         input[type=range]{padding:0;margin:0;background:none}
         .inline{font-size:.9rem;color:#ded4e4;white-space:nowrap}.inline input{flex:1;width:0}.inline button{flex-shrink:0}#level{min-width:3rem;text-align:right}
-        #notice{display:block;text-align:center;margin:.4rem 0;color:#ffbfdb;min-height:1.4rem}
+        #notice{display:block;text-align:center;margin:.4rem 0;color:#d9fa60;min-height:1.4rem}
         .row{gap:.25rem;border-bottom:1px solid #39323f;padding:.55rem 0}
         .row:last-child{border:none}.row button{width:44px;flex-shrink:0;padding:0;font-size:1.25rem}
         .row .track{flex:1;min-width:0;display:grid;text-align:left;font-size:.95rem;background:none;padding:0}

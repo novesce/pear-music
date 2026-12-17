@@ -12,7 +12,8 @@ internal static class Settings
     public static JsonObject Defaults() => new()
     {
         ["market"] = "th",
-        ["accent"] = ThemeColors.Pink,
+        ["accent"] = ThemeColors.Pear,
+        ["accentVersion"] = 2,
         ["themeColors"] = JsonSerializer.SerializeToNode(ThemeColors.Default, ThemePreset.Options),
         ["translucent"] = false,
         ["liquidGlass"] = false,
@@ -40,6 +41,18 @@ internal static class Settings
         ["discordArt"] = true,
         ["discordId"] = "1582405750058254399"
     };
+    // Older builds saved the default as a literal color. Upgrade that one
+    // palette once, so choosing Rose again or importing a theme still sticks.
+    internal static void UpgradeAccent(JsonObject settings)
+    {
+        if (settings.ContainsKey("accentVersion")) return;
+        if (settings["accent"] is JsonValue value && value.TryGetValue<string>(out var color) &&
+            string.Equals(color, ThemeColors.Rose, StringComparison.OrdinalIgnoreCase) &&
+            ThemeColors.Read(settings) == ThemeColors.Default)
+            settings["accent"] = ThemeColors.Pear;
+        settings["accentVersion"] = 2;
+    }
+
     public static JsonObject Read()
     {
         var settings = Defaults();
@@ -49,6 +62,7 @@ internal static class Settings
             {
                 if (JsonNode.Parse(File.ReadAllText(FileName)) is JsonObject data)
                 {
+                    UpgradeAccent(data);
                     foreach (var entry in data)
                         if (entry.Value != null && (settings[entry.Key] == null ||
                             entry.Value.GetValueKind() == settings[entry.Key]!.GetValueKind() ||

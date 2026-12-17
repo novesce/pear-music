@@ -35,7 +35,7 @@ internal sealed partial class MainWindow : Window
     private long sleepAt;
     private double scale => mini ? 1 : Math.Clamp(Num(prefs, "scalePercent", 100) / 100, .85, 1.25);
     private string Market => TextOf(prefs, "market", "th");
-    private string Accent { get; set; } = ThemeColors.Pink;
+    private string Accent { get; set; } = ThemeColors.Pear;
     private string KeyFor(string id) => TextOf(prefs["keys"], id, Shortcuts[id].Key);
     private static readonly Dictionary<string, string> Markets = new()
     {

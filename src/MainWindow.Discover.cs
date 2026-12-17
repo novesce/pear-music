@@ -144,20 +144,21 @@ internal sealed partial class MainWindow
                 StartPoint = RelativePoint.TopLeft, EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
                 GradientStops = [
                     new GradientStop(Veil("#17121c", "ff"), 0),
-                    new GradientStop(Veil("#241626", "ff"), .37),
-                    new GradientStop(Veil("#e1211423", "ef"), .46),
-                    new GradientStop(Veil("#68130819", "68"), .62),
+                    new GradientStop(Veil("#20241c", "ff"), .37),
+                    new GradientStop(Veil("#e11d2119", "ef"), .46),
+                    new GradientStop(Veil("#6811150f", "68"), .62),
                     new GradientStop(Veil("#00100818", "00"), .83)
                 ]
             }
         };
         var lines = new Canvas { Width = 1200, Height = 320 };
-        void Band(string data, string from, string to) => lines.Children.Add(
-            new PathShape { Data = Geometry.Parse(data), Fill = PageGradient(from, to) });
-        Band("M300 320L462 0H643L481 320Z", "#03f574bd", "#20ea326e");
-        Band("M483 320L645 0H690L528 320Z", "#1af74986", "#48f84c82");
-        Band("M540 320L702 0H714L552 320Z", "#31ffb9a3", "#a3fd6284");
-        Band("M569 320L731 0H950L788 320Z", "#18f26c94", "#00ff5088");
+        string BandColor(byte opacity) => $"#{opacity:x2}{Accent[1..]}";
+        void Band(string data, byte from, byte to) => lines.Children.Add(
+            new PathShape { Data = Geometry.Parse(data), Fill = PageGradient(BandColor(from), BandColor(to)) });
+        Band("M300 320L462 0H643L481 320Z", 0x03, 0x20);
+        Band("M483 320L645 0H690L528 320Z", 0x1a, 0x48);
+        Band("M540 320L702 0H714L552 320Z", 0x31, 0xa3);
+        Band("M569 320L731 0H950L788 320Z", 0x18, 0x00);
         var motif = new Viewbox { Child = lines, Stretch = Stretch.Fill, IsHitTestVisible = false };
         var feature = new Grid { Background = Ink("#19131c"), ClipToBounds = true };
         feature.Children.Add(background);

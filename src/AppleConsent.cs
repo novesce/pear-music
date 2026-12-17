@@ -169,10 +169,10 @@ internal static class AppleConsent
         <style>
         :root{color-scheme:dark;font:16px/1.55 system-ui,sans-serif;color:#f8f4fb;background:#111015}
         body{margin:0;min-height:100vh;display:grid;place-items:center}
-        main{max-width:27rem;padding:2rem}small{color:#ffadd3;letter-spacing:.12em;font-weight:600}
+        main{max-width:27rem;padding:2rem}small{color:#d9fa60;letter-spacing:.12em;font-weight:600}
         h1{font-weight:400;font-size:2.25rem;line-height:1.1;margin:.65em 0}
         p{color:#d2cdd7}button{font:inherit;font-weight:600;padding:.7em 1.2em;border:0;border-radius:5px;
-        color:#2b1824;background:#ffadd3;cursor:pointer}button:disabled{opacity:.52;cursor:default}
+        color:#1c290d;background:#d9fa60;cursor:pointer}button:disabled{opacity:.52;cursor:default}
         </style></head><body><main>
         <small>PEAR MUSIC</small><h1>Connect Apple Music</h1>
         <p>Allow Pear Music on this computer to access your Apple Music library, favorites and playlists.

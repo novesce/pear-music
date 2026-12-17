@@ -8,6 +8,18 @@ internal static class ThemeTests
     internal static void Run()
     {
         var source = Settings.Defaults();
+        if ((string?)source["accent"] != "#d9fa60" || ThemeColors.Default.ReadableAccent("") != ThemeColors.Pear ||
+            ThemeColors.Contrast(ThemeColors.Pear, "#1c290d") < 4.5)
+            throw new Exception("Pear accent and readable fallback required.");
+        var previous = new JsonObject { ["accent"] = ThemeColors.Rose };
+        Settings.UpgradeAccent(previous);
+        if ((string?)previous["accent"] != ThemeColors.Pear) throw new Exception("Old default retained.");
+        previous["accent"] = ThemeColors.Rose;
+        Settings.UpgradeAccent(previous);
+        if ((string?)previous["accent"] != ThemeColors.Rose) throw new Exception("Rose selection lost.");
+        var custom = new JsonObject { ["accent"] = "#00aa77" };
+        Settings.UpgradeAccent(custom);
+        if ((string?)custom["accent"] != "#00aa77") throw new Exception("Custom accent changed.");
         source["accent"] = "#fe119B";
         source["scalePercent"] = 95;
         source["sidebarOpacity"] = 0;
@@ -18,6 +30,10 @@ internal static class ThemeTests
         source["windowOpacity"] = 77;
         var palette = new ThemeColors("#f5f1ef", "#e2d5d4", "#ffffff", "#efe7e4", "#332a35", "#695962");
         palette.Save(source);
+        custom = new JsonObject { ["accent"] = ThemeColors.Rose };
+        palette.Save(custom);
+        Settings.UpgradeAccent(custom);
+        if ((string?)custom["accent"] != ThemeColors.Rose) throw new Exception("Custom palette changed.");
         source["manifest"] = "private";
         source["discordEnabled"] = true;
         source["minimizeToTray"] = true;

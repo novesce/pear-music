@@ -93,8 +93,8 @@ internal sealed partial class MainWindow
 
     private Control AppearanceSection()
     {
-        var hex = Input("#FFADD3");
-        hex.Text = TextOf(prefs, "accent", "#ffadd3").ToUpperInvariant();
+        var hex = Input("#D9FA60");
+        hex.Text = TextOf(prefs, "accent", ThemeColors.Pear).ToUpperInvariant();
         hex.Width = 105;
         hex.Padding = new Thickness(9, 6);
         hex.MaxLength = 7;
@@ -102,13 +102,13 @@ internal sealed partial class MainWindow
         void Select(string value)
         {
             var code = value.Trim().TrimStart('#');
-            if (code.Length != 6 || !code.All(char.IsAsciiHexDigit)) { Toast("Enter six hex digits, such as #FFADD3."); return; }
+            if (code.Length != 6 || !code.All(char.IsAsciiHexDigit)) { Toast("Enter six hex digits, such as #D9FA60."); return; }
             prefs["accent"] = "#" + code.ToLowerInvariant();
             ApplySettings();
         }
         hex.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Select(hex.Text ?? ""); } };
         var swatches = Row(6);
-        foreach (var (name, color) in new[] { ("Rose", "#ffadd3"), ("Peach", "#ffbe99"), ("Honey", "#f8d47f"),
+        foreach (var (name, color) in new[] { ("Pear", ThemeColors.Pear), ("Rose", ThemeColors.Rose), ("Peach", "#ffbe99"), ("Honey", "#f8d47f"),
                      ("Mint", "#86e1be"), ("Sky", "#8fceff"), ("Lilac", "#c1acff") })
         {
             var swatch = Btn("", () => Select(color), hint: name);

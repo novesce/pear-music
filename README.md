@@ -892,7 +892,8 @@ preview choice and Discord settings alone.
 In **Preferences → Appearance**, choose **Customize** next to **Window and
 text colors**. Start with Default, Midnight, Ocean, Forest, Paper or Retro.
 Select a swatch for the accent, window, sidebar, panels,
-player, text or muted text. Enter a hex color such as `#FFADD3` or use the
+player, text or muted text. The default accent is **Pear** (`#D9FA60`),
+from the logo. **Rose** remains available. Enter a hex color or use the
 RGB sliders. The preview adjusts low-contrast combinations for readability.
 **Apply colors** saves your original picks. **Esc** discards the draft.
 

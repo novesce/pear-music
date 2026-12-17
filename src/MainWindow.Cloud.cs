@@ -122,7 +122,7 @@ internal sealed partial class MainWindow
             Btn("", () => FetchLibrary(), "reload", hint: "Refresh " + kind), playAll);
         var load = Btn(next, Retry, "down");
         load.IsVisible = !fetching && (failed || source.NextOffset.HasValue);
-        var more = Line("*,Auto", PageNote(message, "#eab3cc", 13), load);
+        var more = Line("*,Auto", PageNote(message, Accent, 13), load);
         more.IsVisible = message != "" || load.IsVisible;
         var result = Rows("Auto,Auto,*,Auto", heading, actions, list, more);
         result.RowSpacing = 12;
