@@ -6,6 +6,7 @@
 #include "raster.h"
 #include <vulkan/vulkan.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,7 +22,10 @@
 #define CHECK(expr) do { VkResult result_ = (expr); if (result_ != VK_SUCCESS) { \
     fprintf(stderr,"Pear GPU: %s failed (%d)\n", #expr, result_); return false; } } while (0)
 
-enum { BG, UI, HALF, QUARTER, EIGHTH, SOFT, OUT, DMA_COUNT = 3, N_IMAGES = OUT + DMA_COUNT, MAX_SWAP = 16, MAX_LENSES = 256 };
+// The overlay has no image: the glass pass reads it from the upload plane.
+// Heap slots past N_IMAGES hold storage descriptors for swapchain images.
+enum { BG, HALF, QUARTER, EIGHTH, SOFT, OUT, DMA_COUNT = 3, N_IMAGES = OUT + DMA_COUNT, MAX_SWAP = 16,
+       HEAP_IMAGES = N_IMAGES + MAX_SWAP, MAX_LENSES = 256 };
 enum { MAX_EDGE = 16384, LENS_GROUP = 8, MASKED_LENSES = 32 };
 _Static_assert(MAX_LENSES * sizeof(struct lens) == 8192, "glass shader mask offset");
 static const VkFormat rgba = VK_FORMAT_R8G8B8A8_UNORM;
@@ -82,6 +86,7 @@ struct pear_gpu {
     size_t plane, lens_offset;
     bool valid, recreate, painted, blurred;
     bool premultiplied;
+    bool storage; // the glass pass writes swapchain images itself, no blit
     float softness, dock_softness, strength, look, spread, fill, scale;
 
     PFN_vkWriteResourceDescriptorsEXT write_resources;
@@ -372,7 +377,7 @@ static bool make_heap(struct pear_gpu *g, bool sampler)
     // Interleaved [sampled, storage] image descriptors at the start. The
     // driver-only tail is outside the entire address range written by us.
     if (!sampler && p->bufferDescriptorAlignment > alignment) alignment = p->bufferDescriptorAlignment;
-    VkDeviceSize end = align_up(stride * (sampler ? 1 : 2*N_IMAGES), alignment);
+    VkDeviceSize end = align_up(stride * (sampler ? 1 : 2*HEAP_IMAGES), alignment);
     if (end > max || reserved > max-end ||
         !new_buffer(g,b,end+reserved,VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT,false) ||
         b->address % base || b->address % alignment) return false;
@@ -556,6 +561,27 @@ static void ownership(struct pear_gpu *g, unsigned index, bool acquire)
                          0,0,NULL,0,NULL,1,&b);
 }
 
+// Write heap slot's [sampled, storage] descriptor pair; outputs need only
+// the storage one.
+static bool describe(struct pear_gpu *g, VkImage image, unsigned slot, bool sampled)
+{
+    VkImageViewCreateInfo view = { INIT(IMAGE_VIEW_CREATE_INFO), .image=image,
+        .viewType=VK_IMAGE_VIEW_TYPE_2D, .format=rgba, .subresourceRange=color };
+    VkImageDescriptorInfoEXT img = { INIT(IMAGE_DESCRIPTOR_INFO_EXT),
+        .pView=&view, .layout=VK_IMAGE_LAYOUT_GENERAL };
+    for (unsigned kind=!sampled;kind<2;kind++) {
+        VkResourceDescriptorInfoEXT desc = { INIT(RESOURCE_DESCRIPTOR_INFO_EXT),
+            .type = kind ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .data.pImage = &img };
+        size_t stride = g->limits.imageDescriptorSize;
+        size_t offset = (2*slot+kind)*stride;
+        if (offset+stride > g->res_bind.reservedRangeOffset) return false;
+        VkHostAddressRangeEXT dst = { (unsigned char *)g->resources.mapped + offset, stride };
+        CHECK(g->write_resources(g->dev,1,&desc,&dst));
+    }
+    return true;
+}
+
 static bool make_texture(struct pear_gpu *g, unsigned i, unsigned w, unsigned h)
 {
     struct image *t = &g->textures[i];
@@ -567,28 +593,14 @@ static bool make_texture(struct pear_gpu *g, unsigned i, unsigned w, unsigned h)
             .format = rgba, .extent=t->extent, .mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
             .usage=VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                 (i==OUT ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0) |
-                (i<=UI ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0) };
+                (i==BG ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0) };
         CHECK(vkCreateImage(g->dev,&info,NULL,&t->handle));
         VkMemoryRequirements r;
         vkGetImageMemoryRequirements(g->dev,t->handle,&r);
         if (!allocate(g,&r,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,false,&t->memory)) return false;
         CHECK(vkBindImageMemory(g->dev,t->handle,t->memory,0));
     }
-    VkImageViewCreateInfo view = { INIT(IMAGE_VIEW_CREATE_INFO), .image=t->handle,
-        .viewType=VK_IMAGE_VIEW_TYPE_2D, .format=rgba, .subresourceRange=color };
-    VkImageDescriptorInfoEXT img = { INIT(IMAGE_DESCRIPTOR_INFO_EXT),
-        .pView=&view, .layout=VK_IMAGE_LAYOUT_GENERAL };
-    for (unsigned kind=(i>=OUT);kind<2;kind++) {
-        VkResourceDescriptorInfoEXT desc = { INIT(RESOURCE_DESCRIPTOR_INFO_EXT),
-            .type = kind ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            .data.pImage = &img };
-        size_t stride = g->limits.imageDescriptorSize;
-        size_t offset = (2*i+kind)*stride;
-        if (offset+stride > g->res_bind.reservedRangeOffset) return false;
-        VkHostAddressRangeEXT dst = { (unsigned char *)g->resources.mapped + offset, stride };
-        CHECK(g->write_resources(g->dev,1,&desc,&dst));
-    }
-    return true;
+    return describe(g,t->handle,i,i<OUT);
 }
 
 static bool pipeline(struct pear_gpu *g, const void *code, size_t len, VkPipeline *out)
@@ -668,7 +680,7 @@ struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,
 
 static void drop_size(struct pear_gpu *g)
 {
-    g->valid=g->painted=g->recreate=g->blurred=false;
+    g->valid=g->painted=g->recreate=g->blurred=g->storage=false;
     for (unsigned i=0;i<DMA_COUNT;i++) {
         struct exported *slot = &g->slots[i];
         if (slot->params) zwp_linux_buffer_params_v1_destroy(slot->params);
@@ -759,23 +771,34 @@ static bool make_chain(struct pear_gpu *g,unsigned w,unsigned h)
     uint32_t n=LEN(formats);
     CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->physical,g->surface,&caps));
     CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(g->physical,g->surface,&n,formats));
-    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
-    uint32_t i;
+    // The glass pass can write an RGBA swapchain image itself; otherwise it
+    // renders offscreen and the result is blitted into the swapchain.
+    VkFormatProperties fmt;
+    vkGetPhysicalDeviceFormatProperties(g->physical,rgba,&fmt);
+    bool store=(caps.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT) &&
+               (fmt.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+    uint32_t i, pick=n;
     for (i=0;i<n;i++) {
         // Inputs already contain display-referred sRGB values.
-        if ((formats[i].format == VK_FORMAT_B8G8R8A8_UNORM || formats[i].format == rgba) &&
-            formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) break;
+        if ((formats[i].format != VK_FORMAT_B8G8R8A8_UNORM && formats[i].format != rgba) ||
+            formats[i].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) continue;
+        if (pick==n || (store && formats[i].format==rgba)) pick=i;
     }
-    if (i==n) return false;
-    VkFormatProperties fmt;
-    vkGetPhysicalDeviceFormatProperties(g->physical,formats[i].format,&fmt);
-    if (!(fmt.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) return false;
+    if (pick==n) return false;
+    i=pick;
     g->viewport = caps.currentExtent;
     if (caps.currentExtent.width == UINT32_MAX)
         g->viewport = (VkExtent2D){
             clamp_u(w,caps.minImageExtent.width,caps.maxImageExtent.width),
             clamp_u(h,caps.minImageExtent.height,caps.maxImageExtent.height) };
     if (!g->viewport.width || !g->viewport.height) return false;
+    g->storage = store && formats[i].format==rgba && !getenv("PEAR_GPU_BLIT") &&
+                 g->viewport.width==w && g->viewport.height==h;
+    if (!g->storage) {
+        vkGetPhysicalDeviceFormatProperties(g->physical,formats[i].format,&fmt);
+        if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            !(fmt.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) return false;
+    }
     // Always request premultiplied presentation if offered so the window
     // opacity slider never forces swapchain rebuilds while dragging.
     g->premultiplied=(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)!=0;
@@ -796,13 +819,16 @@ static bool make_chain(struct pear_gpu *g,unsigned w,unsigned h)
         .surface=g->surface,.minImageCount=images,
         .imageFormat=formats[i].format, .imageColorSpace=formats[i].colorSpace,
         .imageExtent=g->viewport, .imageArrayLayers=1,
-        .imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT, .preTransform=caps.currentTransform,
+        .imageUsage=g->storage ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .preTransform=caps.currentTransform,
         .compositeAlpha=g->premultiplied ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR :
             caps.supportedCompositeAlpha & (0u-caps.supportedCompositeAlpha),
         .presentMode=mode,.clipped=VK_TRUE };
     CHECK(vkCreateSwapchainKHR(g->dev,&sc,NULL,&g->chain));
     g->views=MAX_SWAP;
     CHECK(vkGetSwapchainImagesKHR(g->dev,g->chain,&g->views,g->swap));
+    for (i=0;g->storage && i<g->views;i++)
+        if (!describe(g,g->swap[i],N_IMAGES+i,false)) return false;
     VkSemaphoreCreateInfo info = { INIT(SEMAPHORE_CREATE_INFO) };
     CHECK(vkCreateSemaphore(g->dev,&info,NULL,&g->acquire));
     // A present wait semaphore can only safely be reused once that particular
@@ -833,7 +859,9 @@ bool gpu_resize(struct pear_gpu *g,unsigned w,unsigned h)
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         true)
         || (g->staging.address & 15)) return false;
-    for (unsigned i=0;i<(g->direct ? N_IMAGES : OUT+1);i++) {
+    // Writing swapchain images directly leaves no use for an offscreen output.
+    g->textures[OUT].extent = (VkExtent3D){w,h,1};
+    for (unsigned i=0;i<(g->direct ? N_IMAGES : g->storage ? OUT : OUT+1);i++) {
         unsigned scale = (i>=HALF && i<=EIGHTH) ? 1u<<(i-HALF+1) : 1;
         if (!make_texture(g,i,(w+scale-1)/scale,(h+scale-1)/scale)) return false;
     }
@@ -852,40 +880,30 @@ static void transition(struct pear_gpu *g,VkImage image,VkImageLayout before,VkI
     vkCmdPipelineBarrier(g->cmd,from,to,0,0,NULL,0,NULL,1,&bar);
 }
 
-// Pack changed rows tightly at the same aligned staging offset on every
-// submit. Do all clipping before subtraction or pointer arithmetic, even
-// when the expanded bounds are close to INT32_MIN or INT32_MAX.
-static VkBufferImageCopy stage_ui(struct pear_gpu *g, const uint32_t *overlay,
-                                  const int32_t region[4])
+// The glass pass reads the overlay from the upload plane. One drawn in place
+// is already there. Otherwise copy the changed rows to their own place in
+// the plane, which keeps every other pixel from earlier frames. Do all
+// clipping before subtraction or pointer arithmetic, even when the expanded
+// bounds are close to INT32_MIN or INT32_MAX.
+static void stage_ui(struct pear_gpu *g, const uint32_t *overlay, const int32_t region[4])
 {
-    VkExtent3D size = g->textures[UI].extent;
-    VkBufferImageCopy copy = { .bufferOffset=g->plane, .imageSubresource=layer,
-                               .imageExtent=size };
-    // Drawn in place: point the copy at the changed rows, no CPU copy.
-    bool resident = overlay == (const uint32_t *)((unsigned char *)g->staging.mapped + g->plane);
+    uint32_t *plane = (uint32_t *)((unsigned char *)g->staging.mapped + g->plane);
+    if (overlay == plane) return;
+    VkExtent3D size = g->textures[OUT].extent;
+    size_t x0=0, y0=0, w=size.width, h=size.height;
     if (region) {
-        int32_t x0=region[0]<0 ? 0 : region[0];
-        int32_t y0=region[1]<0 ? 0 : region[1];
-        int32_t x1=region[2]>(int32_t)size.width ? (int32_t)size.width : region[2];
-        int32_t y1=region[3]>(int32_t)size.height ? (int32_t)size.height : region[3];
-        if (x1<=x0 || y1<=y0) return (VkBufferImageCopy){0};
-        copy.imageOffset = (VkOffset3D){x0,y0,0};
-        copy.imageExtent = (VkExtent3D){(uint32_t)(x1-x0),(uint32_t)(y1-y0),1};
-        if (resident) {
-            copy.bufferOffset += ((size_t)y0*size.width + (size_t)x0)*sizeof *overlay;
-            copy.bufferRowLength = size.width;
-            return copy;
-        }
-        overlay += (size_t)y0*size.width + (size_t)x0;
+        int32_t l=region[0]<0 ? 0 : region[0];
+        int32_t t=region[1]<0 ? 0 : region[1];
+        int32_t r=region[2]>(int32_t)size.width ? (int32_t)size.width : region[2];
+        int32_t b=region[3]>(int32_t)size.height ? (int32_t)size.height : region[3];
+        if (r<=l || b<=t) return;
+        x0=(size_t)l; y0=(size_t)t; w=(size_t)(r-l); h=(size_t)(b-t);
     }
-    if (resident) return copy;
-    unsigned char *dst=(unsigned char *)g->staging.mapped + g->plane;
-    size_t row=(size_t)copy.imageExtent.width*sizeof *overlay;
+    size_t start=y0*size.width+x0;
     // Staging memory is write-combined: several cores fill it faster.
-    if (size.width==copy.imageExtent.width) raster_copy(dst,overlay,row*copy.imageExtent.height);
-    else for (size_t y=0;y<copy.imageExtent.height;y++)
-        memcpy(dst+y*row,overlay+y*size.width,row);
-    return copy;
+    if (w==size.width) raster_copy(plane+start,overlay+start,w*h*sizeof *overlay);
+    else for (size_t y=0;y<h;y++)
+        memcpy(plane+start+y*size.width,overlay+start+y*size.width,w*sizeof *overlay);
 }
 
 // Intersect one horizontal and one vertical bitset per workgroup. Even on a
@@ -917,25 +935,17 @@ static void stage_lenses(unsigned char *dst,VkExtent3D size,const struct lens *l
     memcpy(dst+MAX_LENSES*sizeof *lenses,mask,bytes);
 }
 
-static void upload(struct pear_gpu *g,bool changed,bool blur,const VkBufferImageCopy *ui)
+static void upload(struct pear_gpu *g,bool changed,bool blur)
 {
-    for (unsigned i=0;i<(g->direct ? OUT : OUT+1);i++) {
+    for (unsigned i=0;i<(g->direct || g->storage ? OUT : OUT+1);i++) {
         if ((i==BG && !changed) || (i>=HALF && i<=SOFT && !blur)) continue;
         struct image *t=&g->textures[i];
-        if (i<=UI) {
-            if (i==UI && !ui->imageExtent.width) continue;
-            // Partial updates must preserve every unmodified texel. The
-            // previous dispatch sampled this image in GENERAL layout.
-            bool keep=i==UI && (ui->imageExtent.width!=t->extent.width ||
-                                ui->imageExtent.height!=t->extent.height);
-            transition(g,t->handle,keep ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                keep ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                keep ? VK_ACCESS_SHADER_READ_BIT : 0,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+        if (i==BG) {
+            transition(g,t->handle,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,0,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
             VkBufferImageCopy bg = { .imageSubresource=layer,.imageExtent=t->extent };
             vkCmdCopyBufferToImage(g->cmd,g->staging.handle,t->handle,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,i==UI ? ui : &bg);
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&bg);
             transition(g,t->handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
@@ -948,9 +958,12 @@ static void upload(struct pear_gpu *g,bool changed,bool blur,const VkBufferImage
 
 static void dispatch(struct pear_gpu *g,unsigned src,unsigned dst,unsigned mode,unsigned count)
 {
-    VkExtent3D in=g->textures[src].extent, out=g->textures[dst].extent;
+    // Output slots past OUT (exported or swapchain images) share its size.
+    VkExtent3D in=g->textures[src].extent, out=g->textures[dst<OUT ? dst : OUT].extent;
+    // The overlay word is the byte distance from the overlay back to the
+    // lens records: both live in the upload buffer.
     struct push args = {
-        .src=2*src, .dst=2*dst+1, .overlay=2*UI, .sampler_index=0,
+        .src=2*src, .dst=2*dst+1, .overlay=(uint32_t)(g->lens_offset-g->plane), .sampler_index=0,
         .width=out.width, .height=out.height, .mode=mode, .count=count,
         .dx=1.f/(float)in.width,.dy=1.f/(float)in.height,.radius=mode ? g->spread : 1.f,
         .lenses=g->staging.address + g->lens_offset };
@@ -978,6 +991,12 @@ static void dispatch(struct pear_gpu *g,unsigned src,unsigned dst,unsigned mode,
 
 static void finish(struct pear_gpu *g, unsigned index)
 {
+    if (g->storage) {
+        transition(g,g->swap[index],VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0);
+        return;
+    }
     struct image *t=&g->textures[OUT];
     transition(g,t->handle,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
@@ -1006,8 +1025,7 @@ static void finish(struct pear_gpu *g, unsigned index)
         VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0);
 }
 
-static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed,
-                   const VkBufferImageCopy *ui)
+static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed)
 {
     CHECK(vkResetCommandBuffer(g->cmd,0));
     VkCommandBufferBeginInfo begin = { INIT(COMMAND_BUFFER_BEGIN_INFO),
@@ -1016,7 +1034,7 @@ static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed
     // Playback progress, hover and text changes update only the overlay.
     // Keep the background and pyramid entirely device-resident.
     bool blur=count && (changed || !g->blurred);
-    upload(g,changed,blur,ui);
+    upload(g,changed,blur);
     g->bind_resources(g->cmd,&g->res_bind);
     g->bind_samplers(g->cmd,&g->samp_bind);
     if (blur) {
@@ -1030,7 +1048,13 @@ static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed
     }
     vkCmdBindPipeline(g->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,g->glass);
     if (g->direct) ownership(g,index,true);
-    dispatch(g,count ? SOFT : BG,OUT+(g->direct ? index : 0),2*BG,count);
+    // The acquire semaphore wait covers compute work: chain the layout
+    // change after it.
+    else if (g->storage)
+        transition(g,g->swap[index],VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+    unsigned out=g->direct ? OUT+index : g->storage ? N_IMAGES+index : OUT;
+    dispatch(g,count ? SOFT : BG,out,2*BG,count);
     if (g->direct) ownership(g,index,false);
     else finish(g,index);
     CHECK(vkEndCommandBuffer(g->cmd));
@@ -1039,7 +1063,8 @@ static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed
 
 static bool submit(struct pear_gpu *g,unsigned index)
 {
-    VkPipelineStageFlags stage = g->direct ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags stage = g->direct ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT :
+        g->storage ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSemaphore signals[] = { g->timeline,g->present[g->direct ? 0 : index] };
     uint64_t values[] = { g->serial+1,0 };
     uint32_t waits = g->surface || g->direct ? 1 : 0;
@@ -1097,10 +1122,10 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     VkExtent3D size=g->textures[OUT].extent;
     size_t bytes=(size_t)size.width*size.height*4;
     if (background) raster_copy(dst,background,bytes);
-    VkBufferImageCopy ui=stage_ui(g,overlay,background ? NULL : region);
+    stage_ui(g,overlay,background ? NULL : region);
     if (count) stage_lenses(dst+g->lens_offset,size,lenses,count);
 
-    if (!record(g,index,count,background!=NULL,&ui) || !submit(g,index)) return -2;
+    if (!record(g,index,count,background!=NULL) || !submit(g,index)) return -2;
     if (background || count) g->blurred=count!=0;
     // SYNC_FD exports consume the fence payload. Reuse after completion is
     // safe without resetting the fence or waiting on the queue here.

@@ -33,8 +33,8 @@ int gpu_draw_region(struct pear_gpu *, const uint32_t *background, const uint32_
 bool gpu_readback(struct pear_gpu *, uint32_t *dst);
 // Cached host memory sized for the overlay after the last resize, or NULL.
 // A renderer may keep its overlay here between draws instead of in its own
-// memory: draws then upload it in place, without a CPU copy. Write it only
-// while no draw is in flight, and look it up again after each resize.
+// memory: the GPU then reads it in place, all of it, whatever the region.
+// Write it only while no draw is in flight; look it up again after resizes.
 uint32_t *gpu_ui_memory(struct pear_gpu *);
 void gpu_close(struct pear_gpu *);
 // Optional direct compositor path. Bind during registry enumeration, then

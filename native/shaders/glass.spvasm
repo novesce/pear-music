@@ -21,6 +21,7 @@ OpDecorateId %images ArrayStrideIdEXT %imageSize
 OpDecorateId %filters ArrayStrideIdEXT %samplerSize
 OpDecorate %LensArray ArrayStride 32
 OpDecorate %Masks ArrayStride 4
+OpDecorate %MaskPtr ArrayStride 4
 OpMemberDecorate %Lens 0 Offset 0
 OpMemberDecorate %Lens 1 Offset 16
 OpDecorate %Lenses Block
@@ -60,7 +61,8 @@ OpMemberDecorate %Params 4 Offset 56
 %LensList = OpTypePointer PhysicalStorageBuffer %Lenses
 %LensPtr = OpTypePointer PhysicalStorageBuffer %Lens
 %MaskPtr = OpTypePointer PhysicalStorageBuffer %u
-; Push words 0..3 = blurred source, output, overlay, sampler.
+; Push words 0..3 = blurred source, output, bytes from the overlay to the
+; lens records, sampler.
 ; Words 4..7 = output width, height, unfiltered source and lens count.
 ; Words 8..11 = face diffusion, dock diffusion, amount, native look.
 ; Words 12..13 = lens pointer. Words 14..15 = window alpha, pixel scale.
@@ -86,6 +88,7 @@ OpMemberDecorate %Params 4 Offset 56
 %half = OpConstant %f 0.5
 %center = OpConstantComposite %f2 %half %half
 %uint1 = OpConstant %u 1
+%uint2 = OpConstant %u 2
 %uint3 = OpConstant %u 3
 %uint7 = OpConstant %u 7
 %uint32 = OpConstant %u 32
@@ -169,9 +172,20 @@ OpBranchConditional %inside %render %exit
 %base = OpImageFetch %f4 %original %xy Lod %uint0
 ; Opaque foreground pixels already have their final color. Otherwise
 ; intersect both axis masks to visit only lenses touching this 8x8 tile.
-%pOverlay = OpUntypedAccessChainKHR %heap %textures %resources %overlay
-%ui = OpLoad %texType %pOverlay
-%fg = OpImageFetch %f4 %ui %xy Lod %uint0
+; The premultiplied RGBA8 overlay stays where the CPU drew it, in the
+; upload buffer %overlay bytes before the lens records. Read it in place:
+; no copy into a texture first. The element index is signed.
+%fgX = OpCompositeExtract %u %xy 0
+%fgY = OpCompositeExtract %u %xy 1
+%fgPitch = OpCompositeExtract %u %size 0
+%fgRow = OpIMul %u %fgY %fgPitch
+%fgTexel = OpIAdd %u %fgRow %fgX
+%fgBack = OpShiftRightLogical %u %overlay %uint2
+%fgElement = OpISub %u %fgTexel %fgBack
+%fgBase = OpBitcast %MaskPtr %lenses
+%fgPtr = OpPtrAccessChain %MaskPtr %fgBase %fgElement
+%fgPacked = OpLoad %u %fgPtr Aligned 4
+%fg = OpExtInst %f4 %gl UnpackUnorm4x8 %fgPacked
 %mask = OpCompositeExtract %f %fg 3
 %opaque = OpFOrdEqual %bool %mask %one
 %count = OpSelect %u %opaque %uint0 %submitted

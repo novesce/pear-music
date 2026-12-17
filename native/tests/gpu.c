@@ -26,9 +26,11 @@ static bool frame(struct pear_gpu *g, bool update, const struct lens *lenses, un
 }
 
 // src is either the client's own overlay or one kept in the GPU's upload
-// memory (gpu_ui_memory), which uploads in place without a CPU copy.
+// memory (gpu_ui_memory). That one is read in place, all of it: a region
+// only limits what is copied from a client overlay.
 static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct lens *lens,uint32_t *src)
 {
+    bool resident=src==gpu_ui_memory(g);
     const int32_t rects[][4]={
         { 7, 11, 18, 20 },                         // odd width, nonzero stride
         { INT32_MIN, -200, 5, 3 },                 // clip at upper left
@@ -47,7 +49,7 @@ static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct
         for (int32_t y=0;y<(int32_t)h;y++) for (int32_t x=0;x<(int32_t)w;x++) {
             unsigned i=(unsigned)y*w+(unsigned)x;
             src[i]=0xff000000u | ((j*0x204031u+i*11u)&0xffffffu);
-            if (x>=r[0] && x<r[2] && y>=r[1] && y<r[3]) reference[i]=src[i];
+            if (resident || (x>=r[0] && x<r[2] && y>=r[1] && y<r[3])) reference[i]=src[i];
         }
         int fd=gpu_draw_region(g,NULL,src,lens,1,r);
         REQUIRE(fd>=-1);
