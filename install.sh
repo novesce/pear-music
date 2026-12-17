@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Per-user installation. Do not stop playback or fetch a browser.
+# Build the native player and install it for the current user under ~/.local.
+# Do not stop playback or fetch a browser.
 set -euo pipefail
 cd "$(dirname -- "$0")"
+build=$(cd native && realpath -m -- "${BUILD:-build}")
 case "${1:-}" in
-  "") ./build.sh ;;
+  "") make -C native -j"$(nproc)" all workers ;;
   --no-build) ;;
   *) echo 'Usage: ./install.sh [--no-build]' >&2; exit 2 ;;
 esac
-if [[ ! -x build/managed/pear-music ]]; then
-    echo 'Missing managed build. Run ./build.sh first.' >&2
-    exit 1
-fi
-for file in pear-atmos MIT-KEMAR-data.txt THIRD-PARTY-NOTICES.txt pear-music.dll pear-music.deps.json pear-music.runtimeconfig.json Avalonia.Base.dll; do
-    if [[ ! -s build/managed/$file ]]; then
+for file in pear-native pear-cider-worker pear-studio-worker; do
+    if [[ ! -x $build/$file ]]; then
         echo "Incomplete build. Rebuild before installing ($file is missing)." >&2
         exit 1
     fi
@@ -26,7 +24,9 @@ app="$data/applications/pear-music.desktop"
 icons="$data/icons/hicolor"
 mkdir -p "$lib/releases" "$bin" "$data/applications" "$icons/scalable/apps" "$icons/256x256/apps"
 release=$(mktemp -d "$lib/releases/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
-cp -R -- build/managed/. "$release/"
+install -m755 -t "$release" "$build"/pear-{native,cider-worker,studio-worker}
+# The player looks for the Atmos decoder in current/ (see native/download.c).
+./build-decoder.sh "$release"
 chmod 700 "$release"
 # Every process uses a real release directory. A switch of the current link
 # cannot change a running process's dependencies or overwrite its executable.

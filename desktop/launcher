@@ -1,16 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
 set -eu
-if [ -z "${DOTNET_ROOT:-}" ] && [ -x "$HOME/.dotnet/dotnet" ]; then
-    export DOTNET_ROOT="$HOME/.dotnet"
-fi
 lib="$HOME/.local/lib/pear-music"
 case "${PEAR_RELEASE:-current}" in
     current|previous) dir=$(readlink -f -- "$lib/${PEAR_RELEASE:-current}") ;;
     *) echo 'Choose current or previous for PEAR_RELEASE.' >&2; exit 2 ;;
 esac
-if [ ! -x "$dir/pear-music" ]; then
+if [ ! -x "$dir/pear-native" ]; then
     echo 'The requested Pear Music release is not installed.' >&2
     exit 1
 fi
-exec "$dir/pear-music" "$@"
+# Run from the real release directory so the workers beside it are found.
+exec "$dir/pear-native" "$@"

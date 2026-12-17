@@ -743,7 +743,7 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     xdg_surface_add_listener(v->xdg, &configure_listen, v);
     v->top = xdg_surface_get_toplevel(v->xdg);
     xdg_toplevel_add_listener(v->top, &top_listen, v);
-    xdg_toplevel_set_app_id(v->top, "pear-music-native");
+    xdg_toplevel_set_app_id(v->top, "pear-music");
     xdg_toplevel_set_title(v->top, "Pear Music");
     if (v->decorations) {
         v->decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(v->decorations, v->top);

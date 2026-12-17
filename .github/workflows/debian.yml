@@ -1,4 +1,4 @@
-name: Build Pear Music Debian packages
+name: Test and build Pear Music Debian packages
 
 on:
   push:
@@ -39,6 +39,30 @@ jobs:
           fi
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
 
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run the native suites that need no GPU or desktop session
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          native/tools/ubuntu-deps.sh
+          make -C native -j"$(nproc)" check-cpu
+      - name: Test the Apple and Cider page adapters
+        run: tests/check-player.sh
+      - name: Test the local Atmos decoder
+        run: |
+          rustup update stable --no-self-update
+          cargo +stable test --locked --release --manifest-path decoder/Cargo.toml
+
   deb:
     needs: revisions
     runs-on: ubuntu-latest
@@ -58,12 +82,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: novesce/avernella-packaging
-          ref: 9600b4598f2c23ef43551d76a397981ae4a3466f
+          ref: 9d588e7a9c9c8bc2af153ce228a052d51563910e
           path: packaging
           persist-credentials: false
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
-        with:
-          dotnet-version: '10.0.x'
       - name: Build and verify the Debian package on ubuntu-latest
         env:
           SHA: ${{ matrix.sha }}
@@ -71,14 +92,12 @@ jobs:
           set -euo pipefail
           source /etc/os-release
           test "$ID" = ubuntu
-          dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
           test "$(git -C source rev-parse HEAD)" = "$SHA"
           version="0.1+git$(git -C source rev-list --count HEAD).${SHA:0:7}"
-          native=$(packaging/pear/native-version "$version")
-          if [[ "$native" == true ]]; then
-            sudo apt-get update
-            source/native/tools/ubuntu-deps.sh
-          fi
+          # This workflow only builds revisions after the C# client was removed.
+          test "$(packaging/pear/avalonia-version "$version")" = false
+          sudo apt-get update
+          source/native/tools/ubuntu-deps.sh
           rustup update stable --no-self-update
           export RUSTUP_TOOLCHAIN=stable
           packaging/pear/deb source "$version" out
@@ -89,21 +108,23 @@ jobs:
           stage="$RUNNER_TEMP/pear-deb"
           dpkg-deb --extract "$deb" "$stage"
           grep -Fxq "$SHA" "$stage/usr/share/doc/pear-music/source-commit"
+          test "$(readlink "$stage/usr/bin/pear-music")" = ../lib/pear-music/pear-native
           test -x "$stage/usr/bin/pear-music"
           test -x "$stage/usr/lib/pear-music/pear-atmos"
-          if [[ "$native" == true ]]; then
-            desktop-file-validate "$stage/usr/share/applications/pear-music-native.desktop"
-            for exe in pear-native pear-cider-worker pear-studio-worker; do
-              binary="$stage/usr/lib/pear-music/$exe"
-              test -x "$binary"
-              if readelf --notes "$binary" | grep -E 'x86 ISA needed:.*x86-64-v[234]'; then
-                echo "$exe requires CPU extensions beyond the x86-64 baseline." >&2
-                exit 1
-              fi
-            done
-            "$stage/usr/bin/pear-native" --help 2>&1 | grep '^Usage: pear-native '
-            echo 'Verified the C player, both workers and the native desktop entry.' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          test ! -e "$stage/usr/lib/pear-music/pear-music.dll"
+          test ! -e "$stage/usr/share/applications/pear-music-native.desktop"
+          desktop-file-validate "$stage/usr/share/applications/pear-music.desktop"
+          grep -Fxq 'Exec=pear-music' "$stage/usr/share/applications/pear-music.desktop"
+          for exe in pear-native pear-cider-worker pear-studio-worker; do
+            binary="$stage/usr/lib/pear-music/$exe"
+            test -x "$binary"
+            if readelf --notes "$binary" | grep -E 'x86 ISA needed:.*x86-64-v[234]'; then
+              echo "$exe requires CPU extensions beyond the x86-64 baseline." >&2
+              exit 1
+            fi
+          done
+          "$stage/usr/bin/pear-music" --help 2>&1 | grep '^Usage: pear-native '
+          echo 'Verified the native player, both workers, the decoder and the desktop entry.' >> "$GITHUB_STEP_SUMMARY"
           sha256sum "$deb" > SHA256SUMS
           printf 'Built and verified `%s` on **Ubuntu %s** (`ubuntu-latest`).\n' "$deb" "$VERSION_ID" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

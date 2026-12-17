@@ -2,10 +2,10 @@
 Type=Application
 Name=Pear Music
 GenericName=Apple Music Client
-Comment=Stream Apple Music, tune in to live radio, watch music videos and play local files
+Comment=Stream Apple Music, tune in to live radio and play local files
 Exec=pear-music
 Icon=pear-music
 Terminal=false
 Categories=AudioVideo;Audio;Music;Player;
-Keywords=Apple Music;Radio;Music Videos;Favorites;Playlists;FLAC;Offline;Audio;
+Keywords=Apple Music;Radio;Favorites;Playlists;FLAC;Offline;Audio;Wayland;
 StartupWMClass=pear-music

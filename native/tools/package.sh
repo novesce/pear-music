@@ -72,7 +72,7 @@ make -j4 BUILD="$build" CC="${compiler[*]}" ARCH=x86-64 TUNE=generic DBUS=1 JPEG
 "$build/style_import-test"
 "$build/scroll-test"
 "$build/frame_clock-test"
-desktop-file-validate ../desktop/pear-music-native.desktop
+desktop-file-validate ../desktop/pear-music.desktop
 app="$root/usr/lib/pear-music"
 for exe in pear-native pear-cider-worker pear-studio-worker; do
     install -Dm755 -s "$build/$exe" "$app/$exe"
@@ -81,6 +81,10 @@ for exe in pear-native pear-cider-worker pear-studio-worker; do
 done
 "$app/pear-native" --help 2>&1 | grep '^Usage: pear-native '
 install -Dm644 "$notice" "$root/usr/share/doc/pear-music/libjpeg-copyright"
-install -Dm644 ../desktop/pear-music-native.desktop "$root/usr/share/applications/pear-music-native.desktop"
+install -Dm644 ../desktop/pear-music.desktop "$root/usr/share/applications/pear-music.desktop"
+install -Dm644 ../assets/pear-music.svg "$root/usr/share/icons/hicolor/scalable/apps/pear-music.svg"
+install -Dm644 ../assets/pear-music.png "$root/usr/share/icons/hicolor/256x256/apps/pear-music.png"
 mkdir -p "$root/usr/bin"
+# pear-music is the only client. pear-native stays for existing launchers.
+ln -s ../lib/pear-music/pear-native "$root/usr/bin/pear-music"
 ln -s ../lib/pear-music/pear-native "$root/usr/bin/pear-native"

@@ -1,8 +1,9 @@
 # Pear Music for native Wayland
 
-This experimental C11 player opens its own xdg-shell window and composites
-the interface with Vulkan. It builds with GCC on glibc or musl. The
-Debian and AUR packages install both the native and Avalonia clients.
+This C11 player opens its own xdg-shell window and composites the
+interface with Vulkan. It builds with GCC on glibc or musl. It is the only
+Pear Music client: the C# and Avalonia app was retired after git43. The
+Debian and AUR packages install it as `pear-music`.
 
 ## Play music
 
@@ -208,22 +209,19 @@ unencrypted. Guests can request songs. The host verifies them against the
 public Apple catalog and approves or declines them. Remote playback
 controls are off by default on a LAN. The invitation expires after two hours.
 
-### Remaining desktop differences
+### Not yet available
 
 System tray integration, advanced cloud playlist editing, the complete
 theme import/export workflow, browser-based scrobbling setup, accessibility
-and complex text shaping still differ from the Avalonia app.
+and complex text shaping are not implemented yet. The retired C# app had them.
 
-## Conversion harness
+## Generated sources
 
-The native executable uses C and assembly. `tools/port.py` reads the
-desktop shortcut definitions, navigation, SVG icons, markets, rates,
-lyric lookup, color math and spotlight geometry. `tools/mix_port.py`
-translates the Auto Mix math. `tools/palettes.py` generates six color presets. The rest of the UI and event loop are native
-implementations. Generated files are included so a normal build needs no
-.NET runtime. Use `make port` after changes to the reference sources.
-`make port-check` verifies regeneration and compares the backdrop and
-mixed samples with C#. It requires Python 3, rsvg-convert and the .NET SDK.
+The native executable uses C and assembly. Shortcut definitions,
+navigation, SVG icons, markets, rates, lyric lookup, color math, spotlight
+geometry, the Auto Mix math and six color presets were once generated from
+the C# app. With that app retired, the checked-in files in `tools/` are the
+source of truth. Edit them directly.
 
 ## Build
 

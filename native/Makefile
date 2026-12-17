@@ -80,23 +80,15 @@ $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 SUITES := frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
-.PHONY: binaries port port-check
+.PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
-check: binaries
+# Everything that needs neither a GPU nor a desktop session. CI runs this.
+check-cpu: $(TESTS) $(BUILD)/ff-test
 	@set -e; for name in $(TESTS); do $(RUN) $$name; done
 	$(RUN) $(BUILD)/ff-test --unit
+check: binaries check-cpu
 	$(RUN) $(BUILD)/gpu-test
 	$(RUN) $(BUILD)/pear-native --test
-port:
-	python3 tools/port.py
-	python3 tools/mix_port.py
-	python3 tools/palettes.py
-port-check:
-	python3 tools/port.py --check
-	python3 tools/mix_port.py --check
-	python3 tools/palettes.py --check
-	python3 tests/mix-parity.py
-	python3 tests/backdrop-parity.py
 
 BASE_TEST := $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 LOCAL_TEST := $(BASE_TEST) $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o
