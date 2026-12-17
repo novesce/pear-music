@@ -43,7 +43,7 @@ internal sealed partial class MainWindow
 
     private readonly Border glassScene = new() { IsHitTestVisible = false };
     private string glassCover = "";
-    private uint[]? glassArt;
+    private System.Numerics.Vector3[]? glassArt;
     private CancellationTokenSource? glassJob;
     private readonly DispatcherTimer glassDelay = new() { Interval = TimeSpan.FromMilliseconds(65) };
     private readonly Dictionary<Border, Bitmap> surfaces = [];
@@ -51,6 +51,7 @@ internal sealed partial class MainWindow
 
     private void InitGlass()
     {
+        RenderOptions.SetBitmapInterpolationMode(glassScene, BitmapInterpolationMode.HighQuality);
         glassDelay.Tick += (_, _) => { glassDelay.Stop(); RenderGlass(); };
         foreach (var border in new[] { frame, footer, rail })
             border.SizeChanged += (_, _) => RefreshGlass();
@@ -88,7 +89,7 @@ internal sealed partial class MainWindow
         glassCover = url;
         // Keep the previous material while the next cover loads. Painting
         // the procedural fallback first used to flash between album colors.
-        uint[]? next = null;
+        System.Numerics.Vector3[]? next = null;
         if (url.Length != 0)
         {
             try
@@ -97,8 +98,9 @@ internal sealed partial class MainWindow
                 if (closing || !GlassEnabled || glassCover != url) return;
                 if (art != null)
                 {
-                    using var small = art.CreateScaledBitmap(new PixelSize(64, 64));
-                    next = Pixels(small);
+                    using var small = art.CreateScaledBitmap(new PixelSize(LiquidGlass.CoverSide, LiquidGlass.CoverSide),
+                        BitmapInterpolationMode.HighQuality);
+                    next = LiquidGlass.SoftenCover(Pixels(small));
                 }
             }
             catch (Exception) { /* The procedural backdrop also works offline. */ }

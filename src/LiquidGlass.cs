@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Buffers;
 using System.Numerics;
 
 namespace PearMusic;
@@ -7,6 +8,7 @@ namespace PearMusic;
 // use a reduced CPU blur and analytic lens so the UI remains usable.
 internal sealed class LiquidGlass
 {
+    internal const int CoverSide = 64;
     private readonly int width, height;
     private readonly Vector3[] sharp;
     private Vector3[]? fallback;
@@ -23,15 +25,24 @@ internal sealed class LiquidGlass
     private Vector3[] Frost()
     {
         var frost = new Vector3[sharp.Length];
-        var scratch = new Vector3[sharp.Length];
+        Soften(sharp, frost, width, height);
+        return frost;
+    }
+
+    private static void Soften(Vector3[] source, Vector3[] result, int width, int height)
+    {
         // Two separable boxes approximate a Gaussian. Extend edge pixels
         // rather than importing a dark fringe from outside the window.
-        for (int i = 0; i < 2; i++)
+        var scratch = ArrayPool<Vector3>.Shared.Rent(width * height);
+        try
         {
-            Blur(i == 0 ? sharp : frost, scratch, width, height, 1, width);
-            Blur(scratch, frost, height, width, width, 1);
+            for (int i = 0; i < 2; i++)
+            {
+                Blur(i == 0 ? source : result, scratch, width, height, 1, width);
+                Blur(scratch, result, height, width, width, 1);
+            }
         }
-        return frost;
+        finally { ArrayPool<Vector3>.Shared.Return(scratch); }
     }
 
     private static void Blur(Vector3[] from, Vector3[] to, int count, int rows, int dx, int dy)
@@ -58,7 +69,9 @@ internal sealed class LiquidGlass
         return (uint)alpha << 24 | (uint)c.X << 16 | (uint)c.Y << 8 | (uint)c.Z;
     }
 
-    private Vector3 Read(Vector3[] pixels, Vector2 uv)
+    private Vector3 Read(Vector3[] pixels, Vector2 uv) => Read(pixels, uv, width, height);
+
+    private static Vector3 Read(Vector3[] pixels, Vector2 uv, int width, int height)
     {
         float x = Math.Clamp(uv.X, 0, width - 1), y = Math.Clamp(uv.Y, 0, height - 1);
         int ix = Math.Min((int)x, width - 2), iy = Math.Min((int)y, height - 2);
@@ -67,14 +80,25 @@ internal sealed class LiquidGlass
             Vector3.Lerp(pixels[k + width], pixels[k + width + 1], x - ix), y - iy);
     }
 
+    // Filter once per cover, before magnifying its small color field across
+    // the window. The original cover and the glass lenses stay sharp.
+    internal static Vector3[] SoftenCover(uint[] pixels)
+    {
+        if (pixels.Length != CoverSide * CoverSide) throw new ArgumentException("Invalid cover dimensions.");
+        var colors = Array.ConvertAll(pixels, Rgb);
+        Soften(colors, colors, CoverSide, CoverSide);
+        return colors;
+    }
+
     // Keep a dim, continuous wash behind the controls. A cover is optional.
     // The procedural light bands give the lenses detail even when offline.
-    internal static uint[] Backdrop(int w, int h, uint background, uint accent, uint[]? art, float amount)
+    internal static uint[] Backdrop(int w, int h, uint background, uint accent, Vector3[]? art, float amount)
     {
         var ink = Rgb(background);
         var rose = Rgb(accent);
         var cool = new Vector3(rose.Z, rose.Y, rose.X);
         var field = new uint[checked(w * h)];
+        var step = new Vector2((float)CoverSide / w, (float)CoverSide / h);
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
@@ -83,9 +107,10 @@ internal sealed class LiquidGlass
             float band = MathF.Abs(v - .77f - curve);
             float glow = MathF.Exp(-band * 12) + .42f * MathF.Exp(-30 * MathF.Abs(u - .16f + curve));
             var hue = Vector3.Lerp(rose, cool, .5f - .5f * MathF.Cos(7 * u + 3 * v));
-            if (art is { Length: 4096 })
+            if (art != null)
             {
-                var cover = Rgb(art[(int)(v * 63) * 64 + (int)(u * 63)]);
+                var uv = new Vector2(x + .5f, y + .5f) * step - new Vector2(.5f);
+                var cover = Read(art, uv, CoverSide, CoverSide);
                 hue = Vector3.Lerp(hue, cover, .68f);
             }
             float edge = Math.Clamp(1.15f - 3 * u + .5f * v, 0, 1);

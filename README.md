@@ -79,10 +79,11 @@ may still take precedence. Run `/usr/bin/pear-music` to try the packaged
 version. Both installations use the same preferences and library.
 
 Each push to `main` starts a [Debian build](https://github.com/novesce/pear-music/actions/workflows/debian.yml)
-for each new first-parent commit, including multi-commit pushes. The separate
+on GitHub's `ubuntu-latest` runner for each new first-parent commit. The job
+summary records the Ubuntu version used to compile the package. The separate
 [Avernella workflow](https://github.com/novesce/avernella-packaging/actions/workflows/pear-music.yml)
-checks the queue on a five-minute schedule, tests and publishes revisions in
-order, and updates `pear-music-bin` on the AUR. Scheduling and tests can delay
+checks the queue every five minutes, builds and tests releases on
+`ubuntu-latest`, and updates `pear-music-bin` on the AUR. Scheduling and tests can delay
 publication. The AUR recipe checks the published Debian package's SHA-256 and
 repackages it for pacman.
 
