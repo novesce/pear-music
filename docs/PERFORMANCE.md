@@ -65,6 +65,15 @@ outside the sampled group, including a separately running PipeWire server.
 ## Phase 2 implementation
 
 The hidden player uses a document-start guard in the private Apple Music tab.
+On current Nightly it requests a 160 × 120 viewport. A transparent document
+root suppresses visible content while preserving the element geometry used
+by the isolated transport. Hiding the whole DOM with `display: none` broke
+guest detection in a temporary profile. With the transparent root, fresh US
+and Thai guest pages each produced a single-color viewport and no first
+contentful paint. Removing the rule in those test profiles triggered first
+contentful paint in both. This does not eliminate JavaScript, layout, all
+compositor work or audio decoding. Interactive windows skip both changes.
+
 Firefox closes after a 45-second quiet period with no selected track. A new
 document must report MusicKit authorization before a cached connection can
 submit a request. The adapter sends only method, route and body on subsequent
@@ -83,6 +92,8 @@ ends in a `finally` block, including cancellation. CPU-side panel pixel storage
 drops from 40 to 20 bytes per pixel. The warmed sidebar and player test measured
 14,409,384 managed bytes before and 1,442,976 after, including 1,440,680 bytes
 for the retained output. This excludes GPU memory and the native staging buffer.
+Shutdown cancels outstanding renders and awaits the active worker's context
+release before closing the UI dispatcher.
 Run the [pixel and allocation checks](../tools/glass/README.md) to reproduce.
 
 The [project](../PearMusic.csproj) enables `AllowUnsafeBlocks`, `TieredCompilation`

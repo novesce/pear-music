@@ -180,6 +180,11 @@ internal sealed partial class MainWindow : Window
         spatial.Dispose();
         try { await Task.WhenAll(engine.DisposeAsync().AsTask(), client.Close(), pluginWrites).WaitAsync(TimeSpan.FromSeconds(7)); }
         catch (Exception) { /* Exit even if an external process has stopped responding. */ }
+        // RefreshGlass cancels pending work, but the renderer may already
+        // be inside a native GL call. Keep the dispatcher alive until its
+        // worker releases the context. No new refresh can start while closing.
+        await glassWorker.WaitAsync();
+        glassWorker.Release();
         closed = true;
         Dispatcher.UIThread.Post(Close);
     }

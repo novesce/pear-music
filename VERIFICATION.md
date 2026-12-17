@@ -81,8 +81,10 @@ the engine overlaps two silent local decks, checks speed and volume
 during the handoff, retires the first deck and seeks while paused.
 These tests use a simulated subscription session.
 
-The optional Firefox check requires network access and uses a temporary
-profile. It loads the Apple Music home page, checks that the notification
+The optional Firefox check requires network access and a Firefox build
+supporting the WebDriver BiDi viewport command. It uses a temporary profile.
+It checks the Apple Music home page for a 160 × 120 viewport, no first
+contentful paint and detectable guest controls. It checks that the notification
 channel is isolated from the page, and checks the embedded library adapter.
 A canvas video stream must stay blocked while a muted Web Audio stream
 plays and delivers an event. The test suspends and relaunches Firefox,

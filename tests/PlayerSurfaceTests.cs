@@ -28,6 +28,19 @@ internal static class PlayerSurfaceTests
             "attach the validated library adapter once per document");
         Check((bool?)await player.Evaluate("Promise.resolve(window === window.top)") == true, "real async bridge");
         Check((bool?)await player.Evaluate("typeof globalThis.pearMediaChanged === 'undefined'") == true, "main world isolation");
+        Check((bool?)await player.Evaluate(ApplePlayer.Script("Transport"), true) == true, "attach guest transport");
+        Check((bool?)await player.Evaluate("""
+            (async () => {
+                for (let i = 0; i < 50; ++i) {
+                    if (globalThis.pear.read(.7, false).status === 'guest')
+                        return innerWidth === 160 && innerHeight === 120 &&
+                            getComputedStyle(document.documentElement).opacity === '0' &&
+                            !performance.getEntriesByName('first-contentful-paint', 'paint').length;
+                    await new Promise(done => setTimeout(done, 200));
+                }
+                return false;
+            })()
+            """, true) == true, "hidden viewport skips content paint while real guest controls retain layout");
         Check((bool?)await player.Evaluate("""
             (async () => {
                 const video = document.createElement('video');
@@ -60,8 +73,10 @@ internal static class PlayerSurfaceTests
         await player.SuspendAsync();
         Check(!player.IsOpen, "idle Firefox released");
         await player.Navigate("https://music.apple.com/us/home", false);
-        Check((bool?)await player.Evaluate("!!HTMLVideoElement.prototype[Symbol.for('Pear.HiddenMedia')]") == true,
-            "new hidden session keeps video disabled");
-        Console.WriteLine("Firefox passed hidden video, isolated audio, suspend and restart checks.");
+        Check((bool?)await player.Evaluate("""
+            !!HTMLVideoElement.prototype[Symbol.for('Pear.HiddenMedia')] &&
+            getComputedStyle(document.documentElement).opacity === '0'
+            """) == true, "new hidden session keeps video and painting disabled");
+        Console.WriteLine("Firefox passed hidden paint, guest controls, video, isolated audio, suspend and restart checks.");
     }
 }

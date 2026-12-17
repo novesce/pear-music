@@ -171,6 +171,16 @@ internal sealed class MusicSurface(string? profileRoot = null) : IMusicSurface, 
         transport = new(tab, true);
         if (!interactive)
         {
+            // The headless screen also contains Firefox chrome. Size just
+            // the content viewport while retaining usable control geometry.
+            try
+            {
+                await c.Call("browsingContext.setViewport", new
+                {
+                    context = tab, viewport = new { width = 160, height = 120 }
+                });
+            }
+            catch (IOException) when (c.Running) { /* Older Gecko keeps its default viewport. */ }
             // Install before navigation, including storefront redirects. Only
             // this private, audio-only tab receives the video guard.
             await c.Call("script.addPreloadScript", new

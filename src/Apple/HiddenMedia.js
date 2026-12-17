@@ -8,19 +8,22 @@
     if (video[installed]) return;
     Object.defineProperty(video, installed, { value: true });
 
-    // Pear draws its own covers and type. Avoid fetching or decoding a
-    // second set for the invisible page. Do not restrict media or API URLs.
-    function limitArtwork() {
+    function quietPage() {
         if (!document.head) return false;
+        // Suppress the page's pixels before first paint. Keep element boxes
+        // intact: Transport checks them to distinguish guests and previews.
+        document.documentElement.style.setProperty('opacity', '0', 'important');
+
+        // Pear draws its own covers and type. Do not restrict audio or APIs.
         const policy = document.createElement('meta');
         policy.httpEquiv = 'Content-Security-Policy';
         policy.content = "img-src data: blob:; font-src data:";
         document.head.prepend(policy);
         return true;
     }
-    if (!limitArtwork()) {
+    if (!quietPage()) {
         const head = new MutationObserver(() => {
-            if (limitArtwork()) head.disconnect();
+            if (quietPage()) head.disconnect();
         });
         head.observe(document, { childList: true, subtree: true });
     }

@@ -9,23 +9,32 @@ const origin = 'https://music.apple.com';
 const run = context => runInNewContext('(' + preload + '\n)()', context);
 
 test('never install in a popup, iframe, account page or lookalike origin', () => {
-    for (const domain of ['https://idmsa.apple.com', 'https://music.apple.com.invalid',
-        'http://music.apple.com', 'https://music.apple.com:8080']) {
-        const window = {};
-        window.top = window;
-        run({ location: { origin: domain }, window });
+    for (const options of [{ popup: true }, { frame: true }, { domain: 'https://idmsa.apple.com' },
+        { domain: 'https://music.apple.com.invalid' }, { domain: 'http://music.apple.com' },
+        { domain: 'https://music.apple.com:8080' }]) {
+        const { document, styles, observers, Video, nativePlay } = page(options);
+        assert.equal(document.head.children.length, 0);
+        assert.deepEqual(styles, []);
+        assert.equal(observers.size, 0);
+        assert.equal(Video.prototype.play, nativePlay);
     }
-    const popup = { opener: {} };
-    popup.top = popup;
-    run({ location: { origin }, window: popup });
-    run({ location: { origin }, window: { top: {} } });
 });
 
-function page() {
+function page({ domain = origin, frame = false, popup = false, early = false } = {}) {
     const observers = new Map();
     class MutationObserver {
-        constructor(callback) { this.observe = node => observers.set(node, callback); }
+        constructor(callback) { this.callback = callback; }
+        observe(node) {
+            if (!observers.has(node)) observers.set(node, new Set());
+            observers.get(node).add(this.callback);
+        }
+        disconnect() {
+            for (const listeners of observers.values()) listeners.delete(this.callback);
+        }
     }
+    const deliver = (root, ...records) => {
+        for (const callback of observers.get(root)) callback(records);
+    };
     class Element {
         nodeType = 1;
         children = [];
@@ -34,6 +43,7 @@ function page() {
         constructor(name) { this.localName = name; }
         get childElementCount() { return this.children.length; }
         append(child) { child.parentNode = this; this.children.push(child); return child; }
+        prepend(...children) { this.children.unshift(...children); }
         setAttribute(name, value) { this.attributes.set(name, value); }
         removeAttribute(name) { this.attributes.delete(name); }
         hasAttribute(name) { return this.attributes.has(name); }
@@ -63,17 +73,25 @@ function page() {
         set poster(url) { this.attributes.set('poster', url); }
     }
     const document = new Element('document');
-    document.head = {prepend(policy) { document.policy = policy; }};
+    const styles = [];
+    const addHead = () => {
+        const html = document.documentElement = document.append(new Element('html'));
+        html.style = { setProperty: (...args) => styles.push(args) };
+        document.head = html.append(new Element('head'));
+    };
+    if (!early) addHead();
     document.createElement = name => new Element(name);
     const window = {};
-    window.top = window;
-    const install = () => run({ location: { origin }, window, document,
+    window.top = frame ? {} : window;
+    if (popup) window.opener = {};
+    const install = () => run({ location: { origin: domain }, window, document,
         MutationObserver, HTMLVideoElement, HTMLMediaElement, Element });
     const attr = (target, attributeName) => ({ type: 'attributes', target, attributeName });
     const added = (...addedNodes) => ({ type: 'childList', addedNodes });
     const nativePlay = HTMLMediaElement.prototype.play;
     install();
-    return { document, observers, install, HTMLMediaElement, Element, Video: HTMLVideoElement, attr, added, nativePlay };
+    return { document, observers, deliver, install, styles, addHead, HTMLMediaElement, Element,
+        Video: HTMLVideoElement, attr, added, nativePlay };
 }
 
 test('block detached video assignments and repeated autoplay before the first load', async () => {
@@ -99,25 +117,24 @@ test('block detached video assignments and repeated autoplay before the first lo
 });
 
 test('parser videos, source changes and native play events release decoder state once', () => {
-    const { document, observers, Element, Video, attr, added } = page();
-    const deliver = observers.get(document);
+    const { document, deliver, Element, Video, attr, added } = page();
     const wrapper = new Element('div');
     const v = wrapper.append(new Video());
     const source = v.append(new Element('source'));
     source.setAttribute('src', 'cover.mp4');
     v.attributes.set('autoplay', '');
     Object.assign(v, { currentSrc: 'cover.mp4', paused: false, readyState: 3, stream: {} });
-    deliver([added(wrapper), attr(source, 'src'), attr(v, 'autoplay')]);
+    deliver(document, added(wrapper), attr(source, 'src'), attr(v, 'autoplay'));
     assert.ok(v.paused);
     assert.equal(v.srcObject, null);
     assert.equal(v.autoplay, false);
     assert.equal(source.hasAttribute('src'), false);
     assert.equal(v.loads, 1);
-    deliver([attr(source, 'src'), attr(v, 'autoplay')]);
+    deliver(document, attr(source, 'src'), attr(v, 'autoplay'));
     document.listeners.loadstart({ target: v });
     assert.equal(v.loads, 1);
     source.setAttribute('src', 'another.mp4');
-    deliver([attr(source, 'src')]);
+    deliver(document, attr(source, 'src'));
     assert.equal(v.loads, 2);
     v.paused = false;
     document.listeners.play({ target: v });
@@ -125,7 +142,7 @@ test('parser videos, source changes and native play events release decoder state
 });
 
 test('observe new closed shadow roots without changing protected audio, sources or transport', async () => {
-    const { observers, Element, Video, HTMLMediaElement, added, nativePlay } = page();
+    const { deliver, Element, Video, HTMLMediaElement, added, nativePlay } = page();
     const root = new Element('artwork').attachShadow({ mode: 'closed' });
     assert.equal(root.mode, 'closed');
     const v = root.append(new Video());
@@ -136,7 +153,7 @@ test('observe new closed shadow roots without changing protected audio, sources 
     a.src = 'blob:song';
     const keys = a.mediaKeys = {};
     await a.play();
-    observers.get(root)([added(a, v)]);
+    deliver(root, added(a, v));
     root.listeners.play({ target: a });
     assert.equal(v.src, '');
     assert.equal(a.src, 'blob:song');
@@ -147,8 +164,29 @@ test('observe new closed shadow roots without changing protected audio, sources 
     assert.equal(a.loads, 0);
 });
 
-test('only block artwork and web fonts in the audio document', () => {
-    const { document } = page();
-    assert.equal(document.policy.httpEquiv, 'Content-Security-Policy');
-    assert.equal(document.policy.content, 'img-src data: blob:; font-src data:');
-});
+for (const early of [false, true]) {
+    test(`suppress painting once while preserving layout with ${early ? 'a delayed' : 'an existing'} head`, () => {
+        const { document, styles, observers, deliver, install, addHead, added, Video } = page({ early });
+        install();
+        if (early) {
+            deliver(document, added());
+            assert.deepEqual(styles, []);
+            assert.equal(observers.get(document).size, 2);
+            addHead();
+            deliver(document, added(document.documentElement));
+        }
+        install();
+        // Only the media observer should remain. Late videos are still blocked.
+        assert.equal(observers.get(document).size, 1);
+        const v = new Video();
+        v.attributes.set('src', 'late.mp4');
+        deliver(document, added(v));
+        assert.equal(v.src, '');
+        assert.deepEqual(styles, [['opacity', '0', 'important']]);
+        assert.equal(document.head.children.length, 1);
+        const [policy] = document.head.children;
+        assert.equal(policy.localName, 'meta');
+        assert.equal(policy.httpEquiv, 'Content-Security-Policy');
+        assert.equal(policy.content, 'img-src data: blob:; font-src data:');
+    });
+}

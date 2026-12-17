@@ -345,9 +345,12 @@ the player in the background. Browsing public charts and searching do not.
 
 ### Background resource use
 
-The hidden player blocks video playback and skips remote artwork and fonts
-inside its Apple Music tab. Pear displays covers itself. Choosing a music
-video opens a regular player window where video works normally.
+During audio playback, Pear keeps the private Firefox tab visually blank.
+It asks Firefox for a 160 × 120 viewport, suppresses page painting and skips
+video, remote artwork and web fonts. Pear displays covers itself. Firefox
+still runs Apple's scripts, lays out controls for sign-in and preview detection,
+and decodes protected audio. Sign-in, browsing and music videos use a normal
+visible window with rendering enabled.
 
 After 45 seconds with no track selected or library requests in progress,
 Pear closes the hidden Firefox process. Your library stays on screen.
