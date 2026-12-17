@@ -1,6 +1,6 @@
 # Rebuild Pear’s glass renderer
 
-The conversion targets the three single-panel SDR materials used by Pear Music.
+The conversion covers Pear’s five glass looks for the sidebar, player and dialogs.
 It reads [SaMaili’s Linux renderer](https://github.com/SaMaili/liquid-glass-renderer/tree/255d1a1412f5eae789fd0a5bf3444fd57b378b59)
 at a fixed revision. Normal Pear builds use the checked-in C# and embedded GLSL.
 Only the developer tools compile the original Rust renderer.
@@ -29,10 +29,12 @@ To select the device explicitly on a GLVND system, set
 
 * `bindings.py` converts the GL and EGL declarations, constants and default
   vertex program in `gl.rs` and `lib.rs` into `src/GlassGL.g.cs`.
-* `materials.rs` resolves the regular, dock and popover recipes in both
-  appearances. `materials.py` specializes them at 96 points, 1× raster scale,
-  diffusion 0.5 and no additional tint. `src/GlassMaterial.g.cs` computes
-  raster-dependent values and mip counts in C#.
+* `materials.rs` resolves light and dark recipes. **Regular** (`Default` in
+  code) uses the regular, dock and popover roles. **Clear**, **Frosted**,
+  **Vivid** and **Crystal** override the material for all three roles.
+  `materials.py` specializes them at 96 points and 1× raster scale.
+  `src/GlassMaterial.g.cs` computes diffusion, raster-dependent values
+  and mip counts in C#.
 * `convert.py` translates the equal-radius continuous rectangle branch,
   sRGB transfer functions and opaque source-over composition into
   `src/GlassPass.g.cs`. It extracts the shape vertex shader and copies
@@ -46,16 +48,26 @@ To select the device explicitly on a GLVND system, set
 
 ## What the checks cover
 
-`--verify` compares the packed material bytes and mip counts on 24,774
-inputs. It then builds `reference.rs`, calls the original Rust
-`Frame::render_groups` and compares every output channel of every pixel to
-the app's C# renderer. Cases include narrow, full-sized and odd-sized
-panels, gradients, noise, sharp edges and fractional corner radii. Even a
-one-bit difference fails. Driver-specific results can vary. Comparisons
-are made at full intensity before Avalonia clips and scales the panel.
+`--verify` compares packed material bytes and mip counts for 33,864 inputs,
+including every integer diffusion setting from 0% to 100% for all five
+looks, three roles and both appearances.
+
+The pixel test uses `reference.rs` to render 102 frames with the original
+Rust `Frame::render_groups`. It compares every channel with the C# output
+at full intensity and zero accent tint, before Avalonia clips or scales
+the panel. Eight panel sizes cover gradients, noise, sharp edges and
+fractional radii. Two small panels exercise all five looks to keep the
+test lightweight. A one-bit difference fails the check. Results can vary
+between drivers.
 
 After `./build.sh`, run `tools/glass/check-flash.sh` to test the desktop UI.
 This requires Xvfb, xauth, xdotool, FFmpeg, Python 3 and a D-Bus session
 launcher. It uses a temporary home, private bus and virtual display.
 It clicks History, Downloads and Shuffle, checks that those controls changed,
 and compares two otherwise static areas over 120 frames.
+
+For this revision, both the RTX 5050 Laptop GPU and Mesa llvmpipe
+matched all 4,799,976 reference pixels over 102 frames per driver.
+The 33,864 material cases matched byte for byte, including blur counts.
+These checks cover the shared shader pipeline. Pear's final accent tint,
+window composition and reduced CPU fallback are separate.

@@ -44,8 +44,9 @@ the Cider bridge with in-memory plugin fixtures.
   Synthetic WAV and FLAC tracks exercise source sample rate and
   channels, pause, seek, replay, replacement,
   end-of-track and error recovery.
-- **Theme file tests** check palette and translucency round trips, legacy
-  imports, opacity bounds, contrast adjustments and exclusion of account data.
+- **Theme file tests** check palette, translucency and version 4 glass
+  settings, legacy imports, slider bounds, contrast adjustments and
+  exclusion of account data.
 - **Library and sharing** checks catalog responses, playlists, favorites,
   queue order, playback history and Discord activity over a test socket.
 - **Source matching** checks song IDs, Unicode file names, artist and
@@ -443,14 +444,18 @@ modules, cycles, re-exports and lazy imports. Catalog tests use simulated
 responses for each allowed resource, deny private routes and check that
 unapproved fields and credentials never reach plugins.
 
-Open **Preferences → Appearance → Liquid Ass**. Try both ends of the
-intensity slider, then open **Auto Mix**. The edge should bend the
-underlying colors, with the text and controls remaining sharp. Switch
-the effect off to restore the regular sidebar and player. The managed
-tests check edge coverage, variable strength, light and dark shading,
-artwork influence, cancellation, size bounds and theme round trips.
-The [glass harness](tools/glass/README.md) checks generated source and
-compares each rendered pixel with the pinned Rust library. Run
+Open **Preferences → Appearance → Liquid Ass**. A fresh install should start
+with **Regular** at 70% **Intensity**. Try **Clear**, **Frosted**, **Vivid**
+and **Crystal**, then open **Fine tune**. Change **Diffusion**,
+**Accent tint** and **Roundness**. Export the theme, choose **Reset**,
+then import the theme and check that the look and slider values return.
+Switch glass off and restart Pear. The standard layout should persist.
+Turn glass back on and check that your settings remain.
+
+Try both intensity limits and open **Auto Mix**. At full intensity the
+edges should bend the underlying colors while text stays sharp. The
+[glass harness](tools/glass/README.md) compares packed materials and
+rendered pixels with the pinned Rust library. Run
 `tools/glass/check-flash.sh` after publishing the app locally to check
 the background during repeated sidebar selections and shuffle changes.
 

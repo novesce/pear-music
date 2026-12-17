@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Render Pear's panel cases through the upstream Rust renderer.
-//! Each little-endian record contains width, height, radius, the source
-//! raster and six composited rasters. All pixels are 0xAARRGGBB.
+//! Each little-endian record contains width, height, radius, a count and
+//! list of (look, diffusion) byte pairs, the source raster, then six
+//! composited rasters per pair. All pixels are 0xAARRGGBB.
 mod materials;
 
 use liquid_glass_core::{
@@ -12,6 +13,7 @@ use liquid_glass_core::{
     scene::{Backdrop, Group, MaterialKind},
     shape::{Rectangle, affine_rectangle},
 };
+use materials::Look;
 use std::{
     env, fs,
     io::{BufWriter, Write},
@@ -56,21 +58,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&directory)?;
     let path = Path::new(&directory).join("reference.bin");
     let mut out = BufWriter::new(fs::File::create(path)?);
-    // Include mixed odd/even dimensions, strong edges, asymmetric colors,
-    // a portrait rail and a nearly pill-shaped continuous rectangle.
-    let cases = [
-        (172, 94, 22.5_f32, Pattern::Gradient),
-        (105, 77, 32.75, Pattern::Checks),
-        (64, 143, 23.0, Pattern::Noise),
-        (379, 82, 27.25, Pattern::Line),
-        (41, 25, 11.875, Pattern::Line),
-        (222, 837, 28.75, Pattern::Gradient),
-        (1520, 112, 35.0, Pattern::Checks),
-        (647, 527, 32.5, Pattern::Noise),
+    // Keep the original default on every panel. Exercise each look on the
+    // checkerboard and a diffusion limit on the smallest panel, reusing
+    // their source rasters and GL contexts.
+    const BASE: &[(Look, u8)] = &[(Look::Default, 50)];
+    const PRESETS: &[(Look, u8)] = &[
+        (Look::Default, 50),
+        (Look::Clear, 20),
+        (Look::Frosted, 85),
+        (Look::Vivid, 45),
+        (Look::Crystal, 0),
     ];
-    out.write_all(b"LGF1")?;
+    const LIMITS: &[(Look, u8)] = &[
+        (Look::Default, 50),
+        (Look::Default, 0),
+        (Look::Clear, 100),
+        (Look::Frosted, 0),
+        (Look::Vivid, 100),
+        (Look::Crystal, 100),
+    ];
+    let cases = [
+        (172, 94, 22.5_f32, Pattern::Gradient, BASE),
+        (105, 77, 32.75, Pattern::Checks, PRESETS),
+        (64, 143, 23.0, Pattern::Noise, BASE),
+        (379, 82, 27.25, Pattern::Line, BASE),
+        (41, 25, 11.875, Pattern::Line, LIMITS),
+        (222, 837, 28.75, Pattern::Gradient, BASE),
+        (1520, 112, 35.0, Pattern::Checks, BASE),
+        (647, 527, 32.5, Pattern::Noise, BASE),
+    ];
+    out.write_all(b"LGF2")?;
     out.write_all(&(cases.len() as u32).to_le_bytes())?;
-    for (width, height, radius, pattern) in cases {
+    for (width, height, radius, pattern, settings) in cases {
         let viewport = Viewport::new(width, height, Scale::One)?;
         let mut renderer = Renderer::new(viewport.pixels())?;
         let shape = affine_rectangle(
@@ -86,6 +105,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(&width.to_le_bytes())?;
         out.write_all(&height.to_le_bytes())?;
         out.write_all(&radius.to_le_bytes())?;
+        out.write_all(&[settings.len() as u8])?;
+        for &(look, diffusion) in settings {
+            out.write_all(&[look as u8, diffusion])?;
+        }
         let mut source = Vec::with_capacity(viewport.pixels().pixels());
         for y in 0..height {
             for x in 0..width {
@@ -95,26 +118,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let original = Frame::new(viewport, source)?;
-        for role in [RecipeRole::Regular, RecipeRole::Dock, RecipeRole::Popover] {
-            for light in [false, true] {
-                let mut frame = original.clone();
-                let prepared = materials::resolve(width, height, light, role)?;
-                let group = Group {
-                    shapes: &[shape],
-                    shape_tags: &[],
-                    tints: &[],
-                    material: prepared.material.material(MaterialKind::All)?,
-                    opacity: 1.0,
-                    smoothness: 0.0,
-                    blur_levels: prepared.blur_levels,
-                };
-                frame.render_groups(&mut renderer, Backdrop::Original, &[group])?;
-                for pixel in frame.pixels() {
-                    if !pixel.iter().all(|v| v.is_finite()) {
-                        return Err("non-finite reference pixel".into());
+        for &(look, diffusion) in settings {
+            for role in [RecipeRole::Regular, RecipeRole::Dock, RecipeRole::Popover] {
+                for light in [false, true] {
+                    let mut frame = original.clone();
+                    let prepared =
+                        materials::resolve_look(width, height, light, role, look, diffusion)?;
+                    let group = Group {
+                        shapes: &[shape],
+                        shape_tags: &[],
+                        tints: &[],
+                        material: prepared.material.material(MaterialKind::All)?,
+                        opacity: 1.0,
+                        smoothness: 0.0,
+                        blur_levels: prepared.blur_levels,
+                    };
+                    frame.render_groups(&mut renderer, Backdrop::Original, &[group])?;
+                    for pixel in frame.pixels() {
+                        if !pixel.iter().all(|v| v.is_finite()) {
+                            return Err("non-finite reference pixel".into());
+                        }
+                        let [r, g, b, a] = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+                        out.write_all(&[b, g, r, a])?;
                     }
-                    let [r, g, b, a] = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-                    out.write_all(&[b, g, r, a])?;
                 }
             }
         }

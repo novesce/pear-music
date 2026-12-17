@@ -48,10 +48,11 @@ internal static class GlassPipeline
     // Opaque ARGB input and output. The full pane, including the pixels outside
     // the continuous corners, is composited onto the original backdrop.
     internal static uint[] Render(GlassDevice gl, int width, int height, float radius, GlassRole role,
-        bool light, ReadOnlySpan<uint> backdrop, CancellationToken token = default)
+        bool light, ReadOnlySpan<uint> backdrop, CancellationToken token = default,
+        GlassLook look = GlassLook.Default, int diffusion = 50)
     {
         token.ThrowIfCancellationRequested();
-        var material = GlassMaterial.Create(width, height, light, role);
+        var material = GlassMaterial.Create(width, height, light, role, look, diffusion);
         if (backdrop.Length != width * height || backdrop.Length > 1_600_000)
             throw new ArgumentException("Invalid glass panel size.", nameof(backdrop));
         if (!float.IsFinite(radius) || radius < 0 || radius > 4096)

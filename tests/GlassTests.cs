@@ -22,5 +22,50 @@ internal static class GlassTests
         catch (OperationCanceledException) { }
         try { renderer.Render(face with { Width = 8000 }); throw new Exception("Surface not bounded."); }
         catch (ArgumentOutOfRangeException) { }
+
+        SoftwareLooks();
+    }
+
+    private static void SoftwareLooks()
+    {
+        // A small checkerboard exposes blur and edge dispersion without a GL
+        // context, album art, window system, or machine-specific golden image.
+        var chart = Enumerable.Range(0, 64 * 48)
+            .Select(i => ((i % 64 / 3 + i / 64 / 3) & 1) == 0 ? 0xffe4cfb8u : 0xff314075u).ToArray();
+        var renderer = new LiquidGlass(64, 48, chart);
+        var face = new LiquidGlass.Surface(64, 48, 12, new Vector2(-.5f), new(64, 48), 0x242839, 1, false,
+            Accent: 0xff0000);
+        const int center = 24 * 64 + 32;
+        foreach (bool light in new[] { false, true })
+        {
+            var frames = new Dictionary<GlassLook, uint[]>();
+            foreach (var look in Enum.GetValues<GlassLook>())
+            {
+                var panel = face with { Look = look, Light = light };
+                var image = renderer.Render(panel);
+                if (frames.Values.Any(other => other.SequenceEqual(image)))
+                    throw new Exception($"Indistinguishable software glass look {look}.");
+                frames.Add(look, image);
+                if (image.SequenceEqual(renderer.Render(panel with { Diffusion = 0 })) ||
+                    image.SequenceEqual(renderer.Render(panel with { Diffusion = 100 })))
+                    throw new Exception($"Software diffusion stalled for {look}.");
+
+                var tinted = renderer.Render(panel with { TintAmount = 1 });
+                if ((byte)(tinted[center] >> 16) <= (byte)(image[center] >> 16) ||
+                    (byte)(tinted[center] >> 8) >= (byte)(image[center] >> 8))
+                    throw new Exception($"Software accent tint missing for {look}.");
+                var off = renderer.Render(panel with { Strength = 0, TintAmount = 1 });
+                for (int i = 0; i < image.Length; i++)
+                {
+                    uint alpha = image[i] >> 24;
+                    if (alpha != tinted[i] >> 24 || alpha != off[i] >> 24 ||
+                        (alpha > 0 && (off[i] & 0xffffff) != panel.Tint))
+                        throw new Exception($"Glass intensity or tint changed coverage or left a lens at zero for {look}.");
+                }
+            }
+            static int Contrast(uint[] frame) => Math.Abs((byte)frame[center] - (byte)frame[center + 3]);
+            if (Contrast(frames[GlassLook.Frosted]) >= Contrast(frames[GlassLook.Clear]))
+                throw new Exception("Frosted software glass lost its softer focus.");
+        }
     }
 }

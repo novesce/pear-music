@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
 
     private Control PreferencesPage()
     {
-        var heading = Line("*,Auto,Auto", DisplayText("preferences", 44),
+        var heading = Line("*,Auto,Auto", DisplayText("Preferences", 44),
             Btn("Profiles", ProfileDialog, "user"),
             Btn("Restore defaults", () => ConfirmPreference("Restore default preferences?",
                 "This resets appearance, playback, privacy and shortcuts. Your saved profiles and music will stay on this computer.",
@@ -52,7 +52,7 @@ internal sealed partial class MainWindow
         heading.Margin = new Thickness(0, 0, 0, 6);
         var card = Card(Col(8, [heading, .. controls]), "#0effffff", 20);
         card.VerticalAlignment = VerticalAlignment.Top;
-        card.CornerRadius = new CornerRadius(4);
+        card.CornerRadius = new(GlassEnabled ? 19 : 4);
         card.BorderThickness = new Thickness(1);
         card.BorderBrush = OverlayInk(0x19);
         return card;
@@ -117,7 +117,7 @@ internal sealed partial class MainWindow
             swatch.Padding = new Thickness(0);
             swatch.HorizontalContentAlignment = HorizontalAlignment.Center;
             swatch.Background = Ink(color);
-            swatch.CornerRadius = new CornerRadius(3);
+            swatch.CornerRadius = new CornerRadius(GlassEnabled ? 14 : 3);
             swatch.Content = string.Equals(hex.Text, color, StringComparison.OrdinalIgnoreCase) ? Icon("check", 16, ThemeColors.On(color), fixedColor: true) : null;
             swatch.Resources["ButtonBackgroundPointerOver"] = Ink(color);
             swatch.Resources["ButtonBorderBrushPointerOver"] = Brushes.White;
@@ -139,7 +139,7 @@ internal sealed partial class MainWindow
             prefs["scalePercent"] = 85 + scale.SelectedIndex * 5;
             ApplySettings();
         };
-        return PreferenceCard("appearance", "sparkle",
+        return PreferenceCard("Appearance", "sparkle",
             Line("*,Auto,Auto", Txt("Theme preset"), Btn("Import", ImportTheme, "open"),
                 Btn("Export", ExportTheme, "download")),
             PreferenceRule(),
@@ -169,7 +169,7 @@ internal sealed partial class MainWindow
         {
             if (names.SelectedItem is string value) { prefs["downloadTemplate"] = value; SaveSettings(); }
         };
-        return PreferenceCard("lossless & offline", "download",
+        return PreferenceCard("Lossless & Offline", "download",
             OptionRow("preferLossless", "Prefer lossless copies", false),
             PageNote("Play saved tracks or matching FLAC, ALAC and PCM WAV sources first. Pear uses Apple Music when no copy works."),
             Btn("Manage sources", ManageSources, "link"),
@@ -179,7 +179,7 @@ internal sealed partial class MainWindow
 
     private Control PlaybackSection()
     {
-        return PreferenceCard("playback", "sound",
+        return PreferenceCard("Playback", "sound",
             Btn("Auto Mix", OpenMix, "shuffle"),
             OptionRow("autoplay", "Autoplay the next song", true),
             PreferenceRule(), OptionRow("allowPreviews", "Allow Apple Music previews", false),
@@ -251,6 +251,7 @@ internal sealed partial class MainWindow
         {
             var copy = new JsonObject { ["name"] = name };
             foreach (var key in ProfileFields) copy[key] = prefs[key]?.DeepClone();
+            Settings.CopyGlassOptions(prefs, copy);
             return copy;
         }
         var name = Input("Profile name, e.g. Desk or Travel");
@@ -292,6 +293,7 @@ internal sealed partial class MainWindow
                     }
                     else if (key != "keys" || value is JsonObject) prefs[key] = value.DeepClone();
                 }
+                Settings.CopyGlassOptions(saved, prefs);
                 CloseDialog();
                 ApplySettings();
                 Toast($"Applied profile “{title}”.");
@@ -310,7 +312,7 @@ internal sealed partial class MainWindow
             }), "close", hint: "Delete profile");
             list.Children.Add(Line("*,Auto,Auto,Auto", Txt(title, bold: true), apply, overwrite, remove));
         }
-        Dialog(Col(14, Line("*,Auto", DisplayText("profiles", 29), Btn("", CloseDialog, "close", hint: "Close")),
+        Dialog(Col(14, Line("*,Auto", DisplayText("Profiles", 29), Btn("", CloseDialog, "close", hint: "Close")),
             PageNote("Save appearance, playback settings and shortcuts. Account and Discord settings stay separate."),
             new ScrollViewer { MaxHeight = 240, Content = list, IsVisible = profiles.Count > 0 },
             Line("*,Auto", name, Btn("Save profile", Add, "plus", true))), 550);
@@ -404,7 +406,7 @@ internal sealed partial class MainWindow
         }
         Filter();
         filter.TextChanged += (_, _) => Filter();
-        return PreferenceCard("keyboard shortcuts", "command",
+        return PreferenceCard("Keyboard Shortcuts", "command",
             PageNote("Click a shortcut and press the new keys. Esc cancels.", size: 13), filter, rows, empty);
     }
 }

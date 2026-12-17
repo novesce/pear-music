@@ -9,12 +9,13 @@ internal static class GlassParity
     {
         using var file = File.OpenRead(Path.Combine(directory, "reference.bin"));
         using var reader = new BinaryReader(file);
-        if (!reader.ReadBytes(4).AsSpan().SequenceEqual("LGF1"u8))
+        if (!reader.ReadBytes(4).AsSpan().SequenceEqual("LGF2"u8))
             throw new InvalidDataException("Invalid glass fixture header.");
         int cases = reader.ReadInt32();
         if (cases is < 1 or > 100) throw new InvalidDataException("Invalid glass fixture count.");
 
         using var gl = new GlassDevice();
+        var tested = new HashSet<GlassLook>();
         int frames = 0, worst = 0;
         long differences = 0, pixels = 0;
         for (int i = 0; i < cases; i++)
@@ -25,12 +26,26 @@ internal static class GlassParity
                 !float.IsFinite(radius) || radius < 0)
                 throw new InvalidDataException("Invalid glass fixture geometry.");
 
+            var settings = new (GlassLook Look, int Diffusion)[reader.ReadByte()];
+            for (int j = 0; j < settings.Length; j++)
+            {
+                var look = (GlassLook)reader.ReadByte();
+                int diffusion = reader.ReadByte();
+                if (!Enum.IsDefined(look) || diffusion > 100)
+                    throw new InvalidDataException("Invalid glass look or diffusion.");
+                settings[j] = (look, diffusion);
+                tested.Add(look);
+            }
+            if (!settings.Contains((GlassLook.Default, 50)))
+                throw new InvalidDataException("Missing default glass panel.");
             var source = ReadRaster(reader, width * height);
+            foreach (var (look, diffusion) in settings)
             foreach (var role in new[] { GlassRole.Regular, GlassRole.Dock, GlassRole.Popover })
             foreach (bool light in new[] { false, true })
             {
                 var expected = ReadRaster(reader, source.Length);
-                var actual = GlassPipeline.Render(gl, width, height, radius, role, light, source);
+                var actual = GlassPipeline.Render(gl, width, height, radius, role, light, source,
+                    look: look, diffusion: diffusion);
                 if (actual.Length != expected.Length) throw new InvalidDataException("Wrong rendered image size.");
                 int different = 0, max = 0, first = -1;
                 for (int p = 0; p < actual.Length; p++)
@@ -43,7 +58,7 @@ internal static class GlassParity
                 if (different > 0)
                 {
                     string appearance = light ? "light" : "dark";
-                    Console.Error.WriteLine($"{width}x{height} r={radius} {role} {appearance} " +
+                    Console.Error.WriteLine($"{width}x{height} r={radius} {look} {diffusion}% {role} {appearance} " +
                         $"{different}/{actual.Length} pixels differ, max channel error {max}. " +
                         $"First mismatch at ({first % width},{first / width}) " +
                         $"Rust {expected[first]:X8}, C# {actual[first]:X8}.");
@@ -55,7 +70,9 @@ internal static class GlassParity
             }
         }
         if (file.Position != file.Length) throw new InvalidDataException("Trailing glass fixture data.");
-        Console.WriteLine($"Glass parity on {gl.Renderer} over {frames} frames. " +
+        if (!tested.SetEquals(Enum.GetValues<GlassLook>()))
+            throw new InvalidDataException("Missing reference frames for a glass look.");
+        Console.WriteLine($"Glass parity on {gl.Renderer} over {tested.Count} looks and {frames} frames. " +
                           $"{differences}/{pixels} pixels differ, max channel error {worst}.");
         if (differences > 0) throw new InvalidOperationException("Glass output differs from the Rust reference.");
     }

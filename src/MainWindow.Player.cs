@@ -270,8 +270,8 @@ internal sealed partial class MainWindow
         {
             GlassArtwork(TextOf(song, "artwork"));
             deckId = key; Title = title.Length > 0 ? title + " · Pear Music" : "Pear Music";
-            var name = Txt(title.Length > 0 ? title : "nothing playing", mini ? 16 : 18);
-            name.LetterSpacing = -.4;
+            var name = Txt(title.Length > 0 ? title : "Nothing Playing", mini ? 15 : 16, bold: GlassEnabled);
+            name.LetterSpacing = GlassEnabled ? 0 : -.4;
             var details = Col(2, name,
                 Txt(TextOf(song, "artist", isLocal ? "Downloads" : "Pear Music"), 13, "#bcb9c3"));
             if (label != "")
@@ -290,7 +290,7 @@ internal sealed partial class MainWindow
             var art = Cover(TextOf(song, "artwork"), mini ? 48 : 60);
             if (art is Border cover)
             {
-                cover.CornerRadius = new(1);
+                cover.CornerRadius = new(GlassEnabled ? 10 : 1);
                 if (TextOf(song, "artwork") == "")
                 {
                     cover.Background = OverlayInk(0x12);
@@ -308,7 +308,7 @@ internal sealed partial class MainWindow
                 id.Length > 0 && !isVideo ? Line("Auto,*,Auto", art, details, mini || isStation ? Heart(song) : Row(0, Heart(song), DownloadButton(song))) :
                 Line("Auto,*", art, details);
             bool showPause = playing || loading;
-            play.Content = Icon(showPause ? "pause" : "play", 21, Accent);
+            play.Content = Icon(showPause ? "pause" : "play", 21, GlassEnabled ? "on-accent" : Accent);
             ToolTip.SetTip(play, showPause ? "Pause" : "Play");
             AutomationProperties.SetName(play, showPause ? "Pause" : "Play");
             UpdateSongButtons();
@@ -351,6 +351,14 @@ internal sealed partial class MainWindow
         button.MinWidth = button.MinHeight = 0;
         button.Padding = new(0);
         button.CornerRadius = new(size / 2);
+        if (GlassEnabled)
+        {
+            button.Content = Icon(glyph, main ? 21 : 19, main ? "on-accent" : "#faf8fc");
+            button.Background = main ? Ink(Accent) : Brushes.Transparent;
+            button.Resources["ButtonBackgroundPointerOver"] = main ? Ink(Accent) : OverlayInk(0x20);
+            button.Resources["ButtonBackgroundPressed"] = main ? Tint(Accent, 85) : OverlayInk(0x35);
+            return button;
+        }
         button.BorderBrush = ContentInk(main ? Accent : "#c2bec9");
         button.BorderThickness = new(main ? 2 : 1.5);
         button.Content = Icon(glyph, main ? 21 : 16, main ? Accent : "#faf8fc");
@@ -449,6 +457,6 @@ internal sealed partial class MainWindow
         var columns = radioDeck ? (mini ? "*,Auto,Auto" : "36*,28*,36*") : (mini ? "1*,1.25*,Auto" : "30*,40*,30*");
         footer.Child = Line(columns, now, transport, tools);
         footer.Margin = GlassEnabled && !mini ? new Thickness(12, 9, 12, 12) : new Thickness(0);
-        footer.CornerRadius = new(GlassEnabled ? mini ? 19 : 28 : 0);
+        GlassFrame(footer, mini ? 19 : 28);
     }
 }

@@ -83,7 +83,11 @@ internal sealed record ThemePreset(int Version, string Accent, int ScalePercent,
     int SidebarOpacity, bool ShowSide, bool ShowHero, bool Compact,
     ThemeColors? Colors = null, bool? Translucent = null, int? WindowOpacity = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? LiquidGlass = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? GlassAmount = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? GlassAmount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GlassLook = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? GlassDiffusion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? GlassTint = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? GlassRoundness = null)
 {
     internal const int DefaultOpacity = 84, MinimumOpacity = 55;
     internal static readonly JsonSerializerOptions Options = new()
@@ -98,13 +102,17 @@ internal sealed record ThemePreset(int Version, string Accent, int ScalePercent,
 
     private ThemePreset Validate()
     {
-        bool legacy = LiquidGlass == null && GlassAmount == null;
+        bool untuned = GlassLook == null && GlassDiffusion == null && GlassTint == null && GlassRoundness == null;
+        bool legacy = untuned && LiquidGlass == null && GlassAmount == null;
         bool palette = Colors is { Valid: true } && Translucent != null && WindowOpacity is >= MinimumOpacity and <= 100;
+        bool glass = palette && LiquidGlass != null && GlassAmount is >= 0 and <= 100;
         bool validVersion = Version switch
         {
             1 => legacy && Colors == null && Translucent == null && WindowOpacity == null,
             2 => legacy && palette,
-            3 => palette && LiquidGlass != null && GlassAmount is >= 0 and <= 100,
+            3 => glass && untuned,
+            4 => glass && Settings.KnownGlassLook(GlassLook) && GlassDiffusion is >= 0 and <= 100 &&
+                GlassTint is >= 0 and <= 100 && GlassRoundness is >= 0 and <= 100,
             _ => false
         };
         if (!validVersion || !ThemeColors.Hex(Accent) || ScalePercent is < 85 or > 125 ||
@@ -118,13 +126,21 @@ internal sealed record ThemePreset(int Version, string Accent, int ScalePercent,
             int.TryParse(prefs[key]?.ToString(), out int value) ? value : fallback;
         bool glass = (bool?)prefs["liquidGlass"] ?? false;
         int amount = Number("glassAmount", 70);
-        bool extended = glass || amount != 70;
-        var theme = new ThemePreset(extended ? 3 : 2, (string?)prefs["accent"] ?? ThemeColors.Pear,
+        string look = (string?)prefs["glassLook"] ?? Settings.DefaultGlassLook;
+        int diffusion = Number("glassDiffusion", Settings.DefaultGlassDiffusion);
+        int tint = Number("glassTint", Settings.DefaultGlassTint);
+        int roundness = Number("glassRoundness", Settings.DefaultGlassRoundness);
+        // Keep older readers compatible whenever the new fields are redundant.
+        bool tuned = look != Settings.DefaultGlassLook || diffusion != Settings.DefaultGlassDiffusion ||
+            tint != Settings.DefaultGlassTint || roundness != Settings.DefaultGlassRoundness;
+        bool extended = tuned || glass || amount != 70;
+        var theme = new ThemePreset(tuned ? 4 : extended ? 3 : 2, (string?)prefs["accent"] ?? ThemeColors.Pear,
             Number("scalePercent", 100), Number("sidebarOpacity", 50),
             (bool?)prefs["showSide"] ?? true, (bool?)prefs["showHero"] ?? true,
             (bool?)prefs["compact"] ?? false, ThemeColors.Read(prefs),
             (bool?)prefs["translucent"] ?? false, Number("windowOpacity", DefaultOpacity),
-            extended ? glass : null, extended ? amount : null);
+            extended ? glass : null, extended ? amount : null, tuned ? look : null,
+            tuned ? diffusion : null, tuned ? tint : null, tuned ? roundness : null);
         return JsonSerializer.SerializeToUtf8Bytes(theme.Validate(), Options);
     }
 
@@ -156,5 +172,9 @@ internal sealed record ThemePreset(int Version, string Accent, int ScalePercent,
         prefs["windowOpacity"] = WindowOpacity ?? DefaultOpacity;
         prefs["liquidGlass"] = LiquidGlass ?? false;
         prefs["glassAmount"] = GlassAmount ?? 70;
+        prefs["glassLook"] = GlassLook ?? Settings.DefaultGlassLook;
+        prefs["glassDiffusion"] = GlassDiffusion ?? Settings.DefaultGlassDiffusion;
+        prefs["glassTint"] = GlassTint ?? Settings.DefaultGlassTint;
+        prefs["glassRoundness"] = GlassRoundness ?? Settings.DefaultGlassRoundness;
     }
 }

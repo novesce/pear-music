@@ -7,7 +7,9 @@ internal static class ThemeTests
 {
     internal static void Run()
     {
+        GlassOptions();
         var source = Settings.Defaults();
+        source["liquidGlass"] = false;
         if ((string?)source["accent"] != "#d9fa60" || ThemeColors.Default.ReadableAccent("") != ThemeColors.Pear ||
             ThemeColors.Contrast(ThemeColors.Pear, "#1c290d") < 4.5)
             throw new Exception("Pear accent and readable fallback required.");
@@ -127,5 +129,97 @@ internal static class ThemeTests
         }
         if (ThemeColors.Default.Readable() != ThemeColors.Default || palette.Readable() != palette)
             throw new Exception("Changed a readable palette.");
+    }
+
+    private static void GlassOptions()
+    {
+        static bool Defaults(JsonObject prefs) => (string?)prefs["glassLook"] == "Default" &&
+            (int?)prefs["glassDiffusion"] == 50 && (int?)prefs["glassTint"] == 0 && (int?)prefs["glassRoundness"] == 50;
+        static JsonObject Export(JsonObject prefs) => JsonNode.Parse(ThemePreset.Export(prefs))!.AsObject();
+        static void Load(JsonObject data, JsonObject prefs)
+        {
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(data.ToJsonString()));
+            ThemePreset.Read(input).GetAwaiter().GetResult().Apply(prefs);
+        }
+
+        var source = Settings.Defaults();
+        var target = Settings.Defaults();
+        if ((bool?)source["liquidGlass"] != true || (int?)source["glassAmount"] != 70)
+            throw new Exception("A new installation should enable glass at 70%.");
+        source["liquidGlass"] = false;
+        var plain = Export(source);
+        if (!Defaults(source) || (int?)plain["version"] != 2) throw new Exception("Unexpected glass defaults.");
+        source["liquidGlass"] = true;
+        source["glassAmount"] = 81;
+        var previous = Export(source);
+        if ((int?)previous["version"] != 3 || previous.Count != 12) throw new Exception("Incompatible version 3.");
+
+        source["glassDiffusion"] = 0;
+        source["glassRoundness"] = 100;
+        source["glassTint"] = 27;
+        source["manifest"] = "private";
+        foreach (string name in Enum.GetNames<GlassLook>())
+        {
+            source["glassLook"] = name;
+            var portable = Export(source);
+            if ((int?)portable["version"] != 4 || portable.Count != 16 || portable.ContainsKey("manifest"))
+                throw new Exception("Unexpected glass theme fields.");
+            Load(portable, target);
+            if (!JsonNode.DeepEquals(Export(target), portable)) throw new Exception("Glass theme lost a control.");
+        }
+        source["liquidGlass"] = false;
+        var tuned = Export(source);
+        Load(tuned, target);
+        if ((bool?)target["liquidGlass"] != false || (int?)target["glassTint"] != 27)
+            throw new Exception("Disabled glass should retain its controls.");
+
+        var profile = new JsonObject();
+        Settings.CopyGlassOptions(source, profile);
+        if (profile.Count != 4) throw new Exception("Unexpected glass profile contents.");
+        Settings.CopyGlassOptions(new JsonObject(), target);
+        if (!Defaults(target)) throw new Exception("Legacy profile did not reset glass options.");
+        Settings.CopyGlassOptions(profile, target);
+        if (!JsonNode.DeepEquals(Export(target), tuned)) throw new Exception("Glass profile round trip failed.");
+        profile["glassLook"] = "Unrecognized";
+        profile["glassTint"] = -5;
+        Settings.CopyGlassOptions(profile, profile);
+        if ((string?)profile["glassLook"] != "Default" || (int?)profile["glassTint"] != 0 ||
+            (int?)profile["glassRoundness"] != 100) throw new Exception("Damaged profile settings were not isolated.");
+
+        void Reject(string key, JsonNode? value)
+        {
+            var bad = tuned.DeepClone().AsObject();
+            if (value == null) bad.Remove(key);
+            else bad[key] = value;
+            var before = target.ToJsonString();
+            try { Load(bad, target); }
+            catch (InvalidDataException) when (before == target.ToJsonString()) { return; }
+            throw new Exception($"Invalid glass theme accepted for {key}.");
+        }
+        Reject("version", 3);
+        Reject("glassLook", "default");
+        Reject("glassLook", "1");
+        Reject("glassLook", null);
+        Reject("liquidGlass", null);
+        Reject("glassAmount", null);
+        foreach (string key in new[] { "glassRoundness", "glassTint", "glassDiffusion" })
+        {
+            Reject(key, null);
+            Reject(key, -1);
+            Reject(key, 101);
+            Reject(key, 1.5);
+            Reject(key, "20");
+        }
+
+        var legacy = plain.DeepClone().AsObject();
+        legacy["version"] = 1;
+        foreach (var key in new[] { "colors", "translucent", "windowOpacity" }) legacy.Remove(key);
+        foreach (var theme in new[] { legacy, plain, previous })
+        {
+            Load(tuned, target);
+            Load(theme, target);
+            if (!Defaults(target) || (int?)target["glassAmount"] != (theme == previous ? 81 : 70))
+                throw new Exception("Legacy theme should restore original glass controls.");
+        }
     }
 }

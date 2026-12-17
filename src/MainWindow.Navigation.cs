@@ -45,12 +45,11 @@ internal sealed partial class MainWindow
     {
         var mark = new Image { Source = logo, Width = 36, Height = 36, VerticalAlignment = VerticalAlignment.Center };
         RenderOptions.SetBitmapInterpolationMode(mark, BitmapInterpolationMode.MediumQuality);
-        var name = Txt("pear", 24, bold: true);
-        name.LetterSpacing = -.65;
-        var music = DisplayText("music", 24);
+        var name = Txt("Pear Music", 21, bold: true);
+        name.LetterSpacing = GlassEnabled ? 0 : -.65;
         var wordmark = Btn("", () => Navigate("Discover"), hint: "Pear Music · Discover");
         wordmark.Padding = new(0);
-        wordmark.Content = Row(9, mark, Row(0, name, music));
+        wordmark.Content = Row(9, mark, name);
         wordmark.HorizontalAlignment = HorizontalAlignment.Left;
         wordmark.Margin = new(23, 0, 0, 0);
         return wordmark;
@@ -58,6 +57,35 @@ internal sealed partial class MainWindow
 
     private void UpdatePivots()
     {
+        if (GlassEnabled)
+        {
+            // Keep the pill group at a stable height while the page changes.
+            var group = Row(2);
+            foreach (var (name, title) in Sections)
+            {
+                bool selected = page == name || name == "Apple Music" && page == "Pear favorites";
+                var button = Btn("", () => Navigate(name), hint: name == "Apple Music" ? "Apple Library" : name);
+                button.Content = Txt(char.ToUpperInvariant(title[0]) + title[1..], 15,
+                    selected ? colors.Text : colors.Muted, bold: selected);
+                button.Height = 35;
+                button.MinWidth = 86;
+                button.Padding = new(17, 0);
+                button.CornerRadius = new(18);
+                button.Background = selected ? OverlayInk(colors.Light ? (byte)0x19 : (byte)0x30) : Brushes.Transparent;
+                button.Resources["ButtonBackgroundPointerOver"] = OverlayInk(selected ? (byte)0x38 : (byte)0x15);
+                group.Children.Add(button);
+            }
+            var glass = new Border
+            {
+                CornerRadius = new(23), Padding = new(4), BorderThickness = new(1),
+                BorderBrush = OverlayInk(0x24), Background = OverlayInk(0x14), Child = group,
+                BoxShadow = BoxShadows.Parse("0 3 12 0 #14000000")
+            };
+            pivots.Height = 58;
+            pivots.Child = new Viewbox { Child = glass, StretchDirection = StretchDirection.DownOnly,
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+            return;
+        }
         var links = Row(27);
         foreach (var (name, title) in Sections)
         {
@@ -104,6 +132,14 @@ internal sealed partial class MainWindow
         field.ColumnSpacing = 9;
         var bar = Card(field, "#0fffffff", 0);
         bar.Padding = new(12, 0);
+        if (GlassEnabled)
+        {
+            bar.CornerRadius = new(20);
+            bar.Background = OverlayInk(0x14);
+            bar.Padding = new(15, 0);
+            bar.VerticalAlignment = VerticalAlignment.Center;
+            search.CornerRadius = new(14);
+        }
         bar.MaxWidth = 345;
         bar.HorizontalAlignment = HorizontalAlignment.Stretch;
         bar.BorderBrush = OverlayInk(0x23);
@@ -147,7 +183,7 @@ internal sealed partial class MainWindow
     {
         rail.Width = RailWidth - (GlassEnabled ? 12 : 0);
         rail.Margin = GlassEnabled ? new Thickness(12, 0, 0, 0) : new Thickness(0);
-        rail.CornerRadius = new(GlassEnabled ? 23 : 0);
+        GlassFrame(rail, 23);
         if (GlassBrush(rail) is { } brush) brush.Opacity = SidebarOpacity / 100d;
         else rail.Background = SidebarBrush();
         rail.Padding = new(0, 15, GlassEnabled ? 5 : 11, 14);
@@ -156,8 +192,8 @@ internal sealed partial class MainWindow
         Button Link(string label, string glyph, Action select, bool active = false, int count = 0)
         {
             var b = Btn("", select);
-            var color = active ? Accent : "#d3d0d8";
-            var row = Line("Auto,*,Auto", Icon(glyph, 18, color), Txt(label, 15, color),
+            var color = active ? Accent : GlassEnabled ? colors.Text : "#d3d0d8";
+            var row = Line("Auto,*,Auto", Icon(glyph, 18, color), Txt(label, 15, color, GlassEnabled && active),
                 Txt(count > 0 ? count.ToString() : "", 12, active ? Accent : "#aaa5af"));
             row.ColumnSpacing = 10;
             b.Content = row;
@@ -169,6 +205,16 @@ internal sealed partial class MainWindow
             b.BorderBrush = active ? Ink(Accent) : Brushes.Transparent;
             b.CornerRadius = new(0);
             if (active) b.Background = colors.Light ? Tint(Accent, 10) : OverlayInk(0x10);
+            if (GlassEnabled)
+            {
+                b.Margin = new(8, 2, 3, 2);
+                b.Height = 38;
+                b.Padding = new(14, 0, 7, 0);
+                b.BorderThickness = new(0);
+                b.CornerRadius = new(19);
+                b.Background = active ? OverlayInk(colors.Light ? (byte)0x1a : (byte)0x28) : Brushes.Transparent;
+                b.Resources["ButtonBackgroundPointerOver"] = OverlayInk(active ? (byte)0x34 : (byte)0x18);
+            }
             AutomationProperties.SetName(b, label);
             return b;
         }

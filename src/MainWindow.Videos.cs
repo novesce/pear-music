@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
             var selection = results;
             buttons.Children.Add(Btn("Play all", () => PlayFrom(selection, 0), "play", true));
         }
-        var heading = Line("*,Auto", DisplayText("music videos", 44), buttons);
+        var heading = Line("*,Auto", DisplayText("Music Videos", 44), buttons);
         var grid = new WrapPanel();
         var body = Col(16, heading);
         if (query == "")

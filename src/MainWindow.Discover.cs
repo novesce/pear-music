@@ -16,7 +16,12 @@ internal sealed partial class MainWindow
 
     private Control Discover(List<JsonObject> songs)
     {
-        var hero = new Border { IsVisible = Flag(prefs, "showHero", true), ClipToBounds = true };
+        var hero = new Border
+        {
+            IsVisible = Flag(prefs, "showHero", true), ClipToBounds = true,
+            CornerRadius = new(GlassEnabled ? 24 : 0),
+            Margin = GlassEnabled ? new(28, 0, 30, 0) : new(0)
+        };
         int featured = Math.Min(5, songs.Count);
         TextBlock? headline = null;
         void Feature(int at, int direction = 0)
@@ -32,14 +37,14 @@ internal sealed partial class MainWindow
             if (headline == null) return;
             double width = hero.Bounds.Width > 0 ? hero.Bounds.Width : 1000;
             headline.FontSize = Math.Clamp(Math.Min(width * .05, hero.Height * .18), 34, 66);
-            headline.LetterSpacing = -headline.FontSize * .018;
+            headline.LetterSpacing = GlassEnabled ? 0 : -headline.FontSize * .018;
             headline.MaxWidth = headline.FontSize * 8.7;
             headline.HorizontalAlignment = HorizontalAlignment.Left;
         }
 
         var strip = new Border();
         var below = new Border();
-        var rotation = DisplayText("heavy rotation", 32);
+        var rotation = DisplayText("Heavy Rotation", 32);
         var open = Btn("Top 50", () => Navigate("Top 50"), "chart");
         open.Content = Row(7, Txt("View top 50", 14, Accent), Icon("right", 16, Accent));
         open.Padding = new(6, 0);
@@ -73,7 +78,7 @@ internal sealed partial class MainWindow
             below.Child = null;
             if (songs.Count > count + 1)
             {
-                var label = DisplayText("more to explore", 32);
+                var label = DisplayText("More to Explore", 32);
                 label.Margin = new(0, 25, 0, 12);
                 var rows = Col(2, label);
                 for (int i = count + 1; i < Math.Min(16, songs.Count); i++)
@@ -100,11 +105,12 @@ internal sealed partial class MainWindow
             if (e.NewSize.Width > 0 && Math.Abs(art.Height - e.NewSize.Width) >= .5)
                 art.Height = e.NewSize.Width;
         };
-        var shade = new Border { Background = Ink("#65000000"), IsVisible = false, Child = Icon("play", 34, "#ffffff", fixedColor: true) };
+        var shade = new Border { CornerRadius = art.CornerRadius, Background = Ink("#65000000"), IsVisible = false, Child = Icon("play", 34, "#ffffff", fixedColor: true) };
         var button = Btn("", () => PlayFrom(songs, index));
         button.Height = double.NaN;
         button.HorizontalAlignment = button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Padding = new(0);
+        button.CornerRadius = art.CornerRadius;
         button.Content = new Grid { Children = { art, shade } };
         button.PointerEntered += (_, _) => shade.IsVisible = true;
         button.PointerExited += (_, _) => shade.IsVisible = false;

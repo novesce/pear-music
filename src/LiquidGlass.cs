@@ -95,7 +95,26 @@ internal sealed class LiquidGlass
     }
 
     internal readonly record struct Surface(int Width, int Height, float Radius, Vector2 Origin,
-        Vector2 Extent, uint Tint, float Strength, bool Light, GlassRole Role = GlassRole.Regular);
+        Vector2 Extent, uint Tint, float Strength, bool Light, GlassRole Role = GlassRole.Regular,
+        GlassLook Look = GlassLook.Default, int Diffusion = 50, uint Accent = 0, float TintAmount = 0);
+
+    // Tint the lens, then fade the whole effect back to the original panel.
+    // Precompute the weights once per surface for both rendering paths.
+    private readonly struct Coating
+    {
+        private readonly Vector3 wash;
+        private readonly float transmission;
+
+        internal Coating(Surface face)
+        {
+            float intensity = Math.Clamp(face.Strength, 0, 1);
+            float accent = .24f * Math.Clamp(face.TintAmount, 0, 1);
+            wash = Rgb(face.Tint) * (1 - intensity) + Rgb(face.Accent) * (intensity * accent);
+            transmission = intensity * (1 - accent);
+        }
+
+        internal uint Apply(Vector3 color, byte alpha = 255) => Pack(wash + color * transmission, alpha);
+    }
 
     private uint[] RenderPanel(GlassDevice device, Surface face, CancellationToken stop)
     {
@@ -109,15 +128,14 @@ internal sealed class LiquidGlass
                 input[y * w + x] = Pack(Read(sharp, face.Origin + new Vector2(x + .5f, y + .5f) * step));
         }
 
-        var pixels = GlassPipeline.Render(device, w, h, face.Radius, face.Role, face.Light, input, stop);
+        var pixels = GlassPipeline.Render(device, w, h, face.Radius, face.Role, face.Light, input, stop, face.Look, face.Diffusion);
         // Avalonia clips the brush to its border. At full intensity the
         // composed Rust-equivalent pixels reach the brush unchanged.
-        float strength = Math.Clamp(face.Strength, 0, 1);
-        if (strength < 1)
+        if (face.Strength < 1 || face.TintAmount > 0)
         {
-            var tint = Rgb(face.Tint);
+            var coating = new Coating(face);
             for (int i = 0; i < pixels.Length; i++)
-                pixels[i] = Pack(Vector3.Lerp(tint, Rgb(pixels[i]), strength));
+                pixels[i] = coating.Apply(Rgb(pixels[i]));
         }
         return pixels;
     }
@@ -134,7 +152,23 @@ internal sealed class LiquidGlass
         var half = new Vector2(w, h) * .5f;
         float radius = Math.Clamp(face.Radius, 0, Math.Min(half.X, half.Y));
         float bevel = Math.Clamp(radius * .84f, 3, 26);
-        float strength = Math.Clamp(face.Strength, 0, 1);
+        // Reuse one blurred backdrop on software drivers. Each recipe mixes
+        // it with the sharp image and adjusts how much light passes through.
+        float diffusion = Math.Clamp(face.Diffusion / 100f, 0, 1);
+        var (softness, transmission, bend) = face.Look switch
+        {
+            GlassLook.Clear => (.72f * diffusion, .65f, 1f),
+            GlassLook.Frosted => (.80f + .20f * diffusion, .35f, 1f),
+            GlassLook.Vivid => (.88f * diffusion, .55f, 1.35f),
+            GlassLook.Crystal => (.03f + .52f * diffusion, .74f, 3.4f),
+            _ when face.Role == GlassRole.Dock => (.82f * diffusion, .57f, 1f),
+            _ => (.50f + .50f * diffusion, face.Role == GlassRole.Popover ? .39f : .43f, 1f)
+        };
+        transmission *= 1.2f - .4f * diffusion;
+        bool crystal = face.Look == GlassLook.Crystal;
+        float dispersion = crystal ? .32f : .09f;
+        float refraction = Math.Min(bevel * 2.6f * bend, Math.Min(half.X, half.Y));
+        var coating = new Coating(face);
         var step = face.Extent / (half * 2);
         var tint = Rgb(face.Tint);
         for (int y = 0; y < h; y++)
@@ -152,27 +186,29 @@ internal sealed class LiquidGlass
                 float curve = Math.Clamp(1 - d / bevel, 0, 1);
                 var uv = face.Origin + point * step;
                 var color = Read(frost, uv);
+                if (softness < 1) color = Vector3.Lerp(Read(sharp, uv), color, softness);
                 float specular = 0;
                 if (curve > 0)
                 {
                     var normal = arc > 1e-5f ? corner / arc : q.X > q.Y ? Vector2.UnitX : Vector2.UnitY;
                     normal *= new Vector2(MathF.CopySign(1, p.X), MathF.CopySign(1, p.Y));
                     float slope = curve * curve;
-                    var move = step * normal * (slope * bevel * (1 + 1.6f * strength));
+                    var move = step * normal * (slope * refraction);
                     var green = Read(sharp, uv - move);
-                    var fringe = new Vector3(Read(sharp, uv - move * 1.09f).X, green.Y, Read(sharp, uv - move * .91f).Z);
+                    var fringe = new Vector3(Read(sharp, uv - move * (1 + dispersion)).X, green.Y,
+                        Read(sharp, uv - move * (1 - dispersion)).Z);
                     color = Vector3.Lerp(color, fringe, curve);
                     float light = Vector2.Dot(normal, new Vector2(-.51f, -.86f));
                     float edge = Math.Clamp(1.8f - d * 1.1f, 0, 1);
                     specular = (edge * (.33f + .67f * light * light) + slope * slope * .24f)
                                * (light > 0 ? 1 : .7f);
                 }
-                float shine = .04f * (1 - point.Y / h) + .06f * curve;
-                float transmission = (.14f + .29f * strength) + .28f * curve;
-                var baseColor = Vector3.Lerp(tint, color, transmission);
-                var lit = Vector3.Lerp(baseColor, new Vector3(255), shine + specular * (.22f + .46f * strength));
+                // Crystal uses the prismatic edge without a white specular rim.
+                float shine = crystal ? 0 : .04f * (1 - point.Y / h) + .06f * curve + .68f * specular;
+                var baseColor = Vector3.Lerp(tint, color, Math.Min(1, transmission + .28f * curve));
+                var lit = Vector3.Lerp(baseColor, new Vector3(255), shine);
                 if (face.Light) lit *= 1 - .13f * curve * (1 - specular);
-                pixels[y * w + x] = Pack(lit, (byte)(255 * Math.Clamp(d + .5f, 0, 1)));
+                pixels[y * w + x] = coating.Apply(lit, (byte)(255 * Math.Clamp(d + .5f, 0, 1)));
             }
         }
         return pixels;

@@ -84,8 +84,8 @@ internal sealed partial class MainWindow
     private TextBlock DisplayText(string text, double size, string color = "#faf9fb")
     {
         var label = Txt(text, size, color);
-        label.FontWeight = FontWeight.Light;
-        label.LetterSpacing = -size * .02;
+        label.FontWeight = GlassEnabled ? FontWeight.SemiBold : FontWeight.Light;
+        label.LetterSpacing = GlassEnabled ? 0 : -size * .02;
         return label;
     }
     private TextBlock Caption(string text, string color = "#aaa5af")
@@ -97,14 +97,14 @@ internal sealed partial class MainWindow
     private Border Card(Control content, string color = "#19181e", double padding = 18) => new()
     {
         Background = Ink(colors == ThemeColors.Default ? color : colors.Panel),
-        CornerRadius = new(4),
+        CornerRadius = new(GlassEnabled ? 18 : 4),
         Padding = new(padding),
         Child = content
     };
     private TextBox Input(string placeholder) => new()
     {
         Watermark = placeholder,
-        CornerRadius = new(4),
+        CornerRadius = new(GlassEnabled ? 12 : 4),
         MinHeight = 42,
         Padding = new(13, 8),
         VerticalContentAlignment = VerticalAlignment.Center,
@@ -146,7 +146,7 @@ internal sealed partial class MainWindow
         var button = new Button
         {
             Content = content,
-            CornerRadius = new(4),
+            CornerRadius = new(GlassEnabled ? 20 : 4),
             Height = 39,
             Padding = text == "" ? new(8) : new(15, 6),
             MinWidth = 37,
@@ -205,7 +205,7 @@ internal sealed partial class MainWindow
         card.CornerRadius = new(GlassEnabled ? 26 : 6);
         if (GlassEnabled)
         {
-            card.BorderBrush = OverlayInk(0x40);
+            GlassFrame(card, 26);
             card.SizeChanged += (_, _) => RefreshGlass();
             RefreshGlass();
         }
@@ -248,7 +248,8 @@ internal sealed partial class MainWindow
     {
         var box = Card(Icon("music", Math.Min(size / 2, 32), Accent), "#28252d", 0);
         box.Width = box.Height = size;
-        box.CornerRadius = new(1); box.ClipToBounds = true;
+        box.CornerRadius = new(GlassEnabled ? Math.Clamp(size / 7, 6, 14) : 1);
+        box.ClipToBounds = true;
         if (url.Length == 0) return box;
         var resolution = size < 80 ? 120 : size > 500 ? 1200 : size > 180 ? 500 : 320;
         // A WrapPanel may attach an entire collection. Limit requests to the

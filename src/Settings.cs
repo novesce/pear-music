@@ -9,6 +9,24 @@ internal static class Settings
     private static readonly string Root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,
         Environment.SpecialFolderOption.DoNotVerify);
     private static readonly string FileName = Path.Combine(Root, LegacyData.CurrentId, "preferences.json");
+    internal const string DefaultGlassLook = nameof(GlassLook.Default);
+    internal const int DefaultGlassDiffusion = 50, DefaultGlassTint = 0, DefaultGlassRoundness = 50;
+    private static readonly string[] Looks = Enum.GetNames<GlassLook>();
+    internal static bool KnownGlassLook(string? value) => Array.IndexOf(Looks, value) >= 0;
+
+    // Old profiles have no tuning fields. Recover each damaged local value
+    // separately, so a future look name cannot erase valid slider positions.
+    internal static void CopyGlassOptions(JsonObject source, JsonObject target)
+    {
+        int Percent(string key, int fallback) => source[key] is JsonValue node &&
+            node.TryGetValue<int>(out var value) && value is >= 0 and <= 100 ? value : fallback;
+        target["glassLook"] = source["glassLook"] is JsonValue look && look.TryGetValue<string>(out var name) &&
+            KnownGlassLook(name) ? name : DefaultGlassLook;
+        target["glassDiffusion"] = Percent("glassDiffusion", DefaultGlassDiffusion);
+        target["glassTint"] = Percent("glassTint", DefaultGlassTint);
+        target["glassRoundness"] = Percent("glassRoundness", DefaultGlassRoundness);
+    }
+
     public static JsonObject Defaults() => new()
     {
         ["market"] = "th",
@@ -16,8 +34,12 @@ internal static class Settings
         ["accentVersion"] = 2,
         ["themeColors"] = JsonSerializer.SerializeToNode(ThemeColors.Default, ThemePreset.Options),
         ["translucent"] = false,
-        ["liquidGlass"] = false,
+        ["liquidGlass"] = true,
         ["glassAmount"] = 70,
+        ["glassLook"] = DefaultGlassLook,
+        ["glassDiffusion"] = DefaultGlassDiffusion,
+        ["glassTint"] = DefaultGlassTint,
+        ["glassRoundness"] = DefaultGlassRoundness,
         ["windowOpacity"] = ThemePreset.DefaultOpacity,
         ["level"] = .7,
         ["impulse"] = "",
@@ -63,6 +85,7 @@ internal static class Settings
                 if (JsonNode.Parse(File.ReadAllText(FileName)) is JsonObject data)
                 {
                     UpgradeAccent(data);
+                    CopyGlassOptions(data, data);
                     foreach (var entry in data)
                         if (entry.Value != null && (settings[entry.Key] == null ||
                             entry.Value.GetValueKind() == settings[entry.Key]!.GetValueKind() ||

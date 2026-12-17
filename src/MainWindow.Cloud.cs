@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
             () => Navigate(favorites ? "Apple Music" : "Pear favorites", new AppleView(appleView.Tab)),
             favorites ? "music" : "star"));
         if (directApi != null) actions.Children.Add(Btn("API", OpenApiSetup, "user"));
-        Control title = Col(2, Caption("Apple Music", Accent), DisplayText(favorites ? "pear favorites" : "your library", 42));
+        Control title = Col(2, Caption("Apple Music", Accent), DisplayText(favorites ? "Pear Favorites" : "Your Library", 42));
         if (!appleView.Root && CanBrowse)
         {
             var label = appleView.Title;
@@ -45,10 +45,19 @@ internal sealed partial class MainWindow
             bool active = appleView.Root && appleView.Category == kind;
             var name = char.ToUpperInvariant(kind[0]) + kind[1..];
             var button = Btn(name, () => Navigate(page, new AppleView(kind)));
-            button.Content = Txt(name, 17, active ? Accent : "#c6c2cf", active);
-            button.BorderThickness = new(0, 0, 0, 2);
-            button.BorderBrush = active ? Ink(Accent) : Brushes.Transparent;
-            button.CornerRadius = new(0);
+            button.Content = Txt(name, GlassEnabled ? 15 : 17, active ? Accent : "#c6c2cf", active);
+            if (GlassEnabled)
+            {
+                button.Height = 34;
+                button.CornerRadius = new(17);
+                button.Background = active ? Tint(Accent, 13) : Brushes.Transparent;
+            }
+            else
+            {
+                button.BorderThickness = new(0, 0, 0, 2);
+                button.BorderBrush = active ? Ink(Accent) : Brushes.Transparent;
+                button.CornerRadius = new(0);
+            }
             tabs.Children.Add(button);
         }
         return Col(7, header, tabs);

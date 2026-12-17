@@ -897,26 +897,34 @@ from the logo. **Rose** remains available. Enter a hex color or use the
 RGB sliders. The preview adjusts low-contrast combinations for readability.
 **Apply colors** saves your original picks. **Esc** discards the draft.
 
-Turn on **Liquid Ass** for rounded glass panels on the sidebar, player
-and dialogs. Adjust **Liquid Ass intensity** to change how much light and
-color comes through. Pear uses the cover art and accent color behind
-the player. A dialog bends and blurs a snapshot of Pear’s own window.
-The effect works without desktop blur and starts off.
+New installations use rounded controls and **Regular** glass at 70%
+intensity. Turn off **Liquid Ass** in **Preferences → Appearance** to
+restore the standard layout. Pear remembers your choice and keeps your
+glass settings.
 
-The sidebar, player and dialogs use the regular, dock and popover
-materials from [SaMaili’s Liquid Glass Renderer](https://github.com/SaMaili/liquid-glass-renderer/tree/255d1a1412f5eae789fd0a5bf3444fd57b378b59).
-With EGL and OpenGL 4.5, Pear runs the C# port with the original shaders.
-Set intensity to 100% for the reference material. Lower settings mix it
-with your chosen panel color. If the driver lacks support, Pear uses a
-simpler CPU effect. Navigation and playback controls keep their existing
-glass while a replacement is prepared. See the [conversion and pixel tests](tools/glass/README.md).
+Choose **Clear** for more background detail, **Frosted** for softer
+detail, **Vivid** for stronger artwork colors or **Crystal** for prismatic
+edges. Each look sets **Diffusion** and leaves the other sliders alone.
+Lower **Intensity** to show more of your panel color. Under **Fine tune**,
+adjust **Diffusion**, **Accent tint** and corner **Roundness**. Choose
+**Reset** to restore the glass defaults.
+
+The sidebar and player pick up the cover art and accent color. Their
+glass stays visible during updates. Dialogs refract a snapshot of Pear’s
+window. This works without desktop blur.
+Pear’s C# port of [SaMaili’s Liquid Glass Renderer](https://github.com/SaMaili/liquid-glass-renderer/tree/255d1a1412f5eae789fd0a5bf3444fd57b378b59)
+uses the original shaders with EGL and OpenGL 4.5. Unsupported drivers
+get a simpler CPU effect. See the [conversion and pixel tests](tools/glass/README.md).
 
 Turn on **Window translucency** to adjust background opacity from 55% to
 100% while keeping text and artwork opaque. Blur depends on your desktop
 compositor. Pear uses a solid background if transparency is unavailable.
 **Sidebar opacity** is separate. **Reduce motion** disables page transitions.
+
 Export a theme as JSON to share colors, glass, translucency, scale, sidebar,
-featured banner and row density. Importing a theme leaves your accounts,
+featured banner and row density. Pear uses theme version 4 when the look
+or any **Fine tune** value differs from the defaults. Pear still reads
+and writes older formats. Importing a theme leaves your accounts,
 shortcuts and music folders alone.
 
 The mini player stays on top and includes volume and the same favorite heart.

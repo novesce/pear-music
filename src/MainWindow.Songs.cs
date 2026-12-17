@@ -73,7 +73,7 @@ internal sealed partial class MainWindow
         {
             var b = Btn(label, () => { CloseDialog(); action(); }, glyph);
             b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left;
-            b.CornerRadius = new(3); menu.Children.Add(b);
+            b.CornerRadius = new(GlassEnabled ? 12 : 3); menu.Children.Add(b);
         }
         if (PlaybackSource(song) != null)
         {
@@ -190,7 +190,7 @@ internal sealed partial class MainWindow
         var row = Btn("", Play);
         row.Content = line; row.Height = compact ? 50 : 64;
         row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        row.CornerRadius = new(3); row.Padding = new(8, 0);
+        row.CornerRadius = new(GlassEnabled ? 13 : 3); row.Padding = new(8, 0);
         row.IsEnabled = id.Length > 0;
         AutomationProperties.SetName(row, TextOf(song, "title") + " · " + TextOf(song, "artist"));
         row.PointerReleased += (_, e) => { if (e.InitialPressMouseButton == MouseButton.Right) SongMenu(song); };
@@ -248,7 +248,7 @@ internal sealed partial class MainWindow
                 Add(new[] { "Original", "Title", "Artist", "Plays" }[sortMode], () => { sortMode = (sortMode + 1) % (page == "History" ? 4 : 3); RefreshPage(); }, "down");
             Add(page == "Queue" ? "Play next" : "Play all", () => { if (page == "Queue") PlayQueued(0); else PlayFrom(songs, 0); }, "play", true);
         }
-        var head = Col(12, Line("*,Auto", DisplayText(page == "Playlist" || page == "Search" ? title : title.ToLowerInvariant(), 44), actions));
+        var head = Col(12, Line("*,Auto", DisplayText(title, 44), actions));
         if (page == "History" && songs.Count > 0) head.Children.Add(Txt($"{Num(db["stats"], "plays")} plays    ·    {Num(db["stats"], "uniqueTracks")} songs    ·    Top artist    {TextOf(db["stats"], "topArtist")}", 14, Accent));
         head.Margin = new(0, 0, 0, 16);
         if (songs.Count > 0) return Rows("Auto,*", head, TrackList(songs));

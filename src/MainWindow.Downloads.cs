@@ -270,13 +270,12 @@ internal sealed partial class MainWindow
         var sourceButton = new Grid { Children = { choose, cancel } };
         var top = Line("Auto,*,Auto,Auto", Icon("download", 21, Accent), header, percent, sourceButton);
         var form = Card(Col(12, top, source, progress, note), padding: 20);
-        form.CornerRadius = new CornerRadius(4);
         if (colors == ThemeColors.Default) form.Background = PageGradient("#12ffffff", "#0affffff");
         form.BorderBrush = OverlayInk(0x19);
         form.BorderThickness = new Thickness(1);
         void Update()
         {
-            header.Text = downloading ? downloadStage : "add music";
+            header.Text = downloading ? downloadStage : "Add Music";
             percent.Text = downloading && downloadProgress >= 0 ? $"{downloadProgress:P0}" : "";
             choose.IsVisible = source.IsVisible = !downloading;
             progress.IsVisible = cancel.IsVisible = downloading;
@@ -304,7 +303,7 @@ internal sealed partial class MainWindow
         var button = Btn("", () => PlayDownload(downloads.IndexOf(track)));
         button.Width = double.NaN;
         button.Height = Flag(prefs, "compact") ? 48 : 59;
-        button.CornerRadius = new CornerRadius(3);
+        button.CornerRadius = new CornerRadius(GlassEnabled ? 14 : 3);
         button.Padding = new Thickness(10, 4);
         button.HorizontalAlignment = button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Content = Line("Auto,*,Auto,88", mark, title, format, sizeLabel);
@@ -326,7 +325,7 @@ internal sealed partial class MainWindow
 
     private Control DownloadsPage()
     {
-        var heading = Line("*,Auto,Auto,Auto", DisplayText("downloads", 44),
+        var heading = Line("*,Auto,Auto,Auto", DisplayText("Downloads", 44),
             Btn("", RefreshDownloads, "reload", hint: "Refresh downloads"), Btn("Sources", ManageSources, "link"),
             Btn("Open folder", OpenDownloads, "open"));
         var filter = Input("Filter downloads");
@@ -349,7 +348,7 @@ internal sealed partial class MainWindow
         empty.VerticalAlignment = VerticalAlignment.Center;
         foreach (var child in empty.Children) child.HorizontalAlignment = HorizontalAlignment.Center;
         var panel = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 5 };
-        var section = Line("Auto,*,Auto", DisplayText("saved tracks", 26), count, filter);
+        var section = Line("Auto,*,Auto", DisplayText("Saved Tracks", 26), count, filter);
         var head = Col(20, heading, DownloadForm(filter.Clear), Col(10, section, new Border { Height = 1, Background = OverlayInk(0x19) }));
         var content = new Grid { Children = { tracks, empty } };
         Grid.SetRow(content, 1);

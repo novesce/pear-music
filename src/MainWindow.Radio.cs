@@ -32,7 +32,7 @@ internal sealed partial class MainWindow
             ["url"] = $"https://music.apple.com/{Market}/station/{entry.Id}"
         }).ToList();
         bool busy = loadingCollection == stations;
-        var title = Col(2, Caption("Apple Music", Accent), DisplayText("live radio", 42));
+        var title = Col(2, Caption("Apple Music", Accent), DisplayText("Live Radio", 42));
         var action = ApiConnected ? Btn("Refresh", () => FetchStations(), "reload") : Btn(LibraryAction, ConnectLibrary, "user", true);
         action.IsEnabled = !busy && (ApiConnected || (!restoringApi && !apple.Checking));
         var header = Col(8, Line("*,Auto", title, action));

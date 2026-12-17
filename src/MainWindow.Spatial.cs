@@ -75,7 +75,7 @@ internal sealed partial class MainWindow
             if (updating || spatialBusy || choices.SelectedIndex < 0) return;
             SelectImpulse(choices.SelectedIndex == 0 ? "" : files[choices.SelectedIndex - 1]);
         };
-        var card = PreferenceCard("spatial effects", "sound", choices, Row(8, browse, off), note,
+        var card = PreferenceCard("Spatial Effects", "sound", choices, Row(8, browse, off), note,
             Btn("Apple stereo headphone effect", OpenMix, "sound"),
             Btn("Play local Atmos", () => OpenAtmos(), "play"));
         card.Loaded += (_, _) => { spatialChanged += Refresh; Refresh(); };
