@@ -113,6 +113,11 @@ void player_finish(struct app *a) {
     firefox_free(a->ff);
     a->ff = NULL;
 }
+// Live radio, an Auto Mix overlap and a piped lossless stream cannot seek.
+bool player_seekable(const struct app *a) {
+    return a->have_song && !a->local.second[0] && !a->local.lossless_pipe &&
+           strncmp(a->current.id, "ra.", 3);
+}
 void player_action(struct app *a, enum action action, double value) {
     a->dirty = true;
     if (queue_control(a, action, value)) return;
@@ -150,8 +155,7 @@ void player_action(struct app *a, enum action action, double value) {
         if (queue_active(a)) play(a, QUEUE, a->queue_index, false);
         return;
     }
-    if (action == SEEK && (a->local.second[0] || !strncmp(a->current.id, "ra.", 3))) return;
-    if (action == SEEK && a->local.lossless_pipe) return;
+    if (action == SEEK && !player_seekable(a)) return;
     if (action == SEEK && a->studio) pear_transition(a, 0, false, 0, 0, false);
     const char *cmd = action == PLAY ? "toggle" : action == VOLUME ? "volume" : "seek";
     if (action == SEEK) value = a->duration * fmax(0, fmin(1, value));

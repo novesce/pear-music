@@ -112,7 +112,7 @@ $(BUILD)/style_import-test: tests/style_import.c style_import.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -ljansson
 $(BUILD)/frame_clock-test: tests/frame_clock.c frame_clock.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
-$(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h controls.h app.h preferences.h | $(BUILD)
+$(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h seekbar.h controls.h app.h preferences.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/smart-test: tests/smart.c $(BASE_TEST) $(BUILD)/smart.o
 $(BUILD)/keys-test: tests/keys.c $(BUILD)/keys.o

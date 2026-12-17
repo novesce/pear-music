@@ -32,6 +32,8 @@ follow your fingers in pixels, including over the Discover banner.
 **Reduce motion** makes scrolling, navigation, panels, hover feedback,
 switches and lyric transitions immediate.
 
+Animations are damped springs, as on macOS and iOS. They start without a
+jump, keep their momentum when interrupted and settle softly.
 Pear uses Wayland frame callbacks for animation timing. The Linux event
 loop sleeps between events and waits for the compositor and GPU before
 submitting another frame. Idle windows do not run an animation loop.
@@ -57,8 +59,9 @@ Press **Ctrl+Shift+P** for searchable Commands, **Ctrl+K** for search,
 panel. Right-click a track for more actions. Outside text entry,
 **Space** toggles playback, **← / →** change tracks, **↑ / ↓** move
 the selection, **S** stops playback and **Ctrl+Q** opens the queue.
-**Ctrl+Shift+Q** quits. Click the time bar to seek or the volume bar
-to change player volume.
+**Ctrl+Shift+Q** quits. Click or drag the time bar to scrub. The bar
+previews the time while you drag and seeks once when you let go.
+Click or drag the volume bar to change player volume.
 
 ```sh
 build/pear-native --market us

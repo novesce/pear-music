@@ -38,7 +38,63 @@ static void wheel(unsigned hz) {
     assert(paint(1350) < two && paint(1940) == 0 && !motion.next);
 }
 
+static float sample(struct motion *m, struct glide *g, uint64_t t, float target) {
+    motion_begin(m, t, TOP, HIDDEN, false, false);
+    return motion_tween(m, g, target, 300, false);
+}
+
+// Springs start gently, keep their momentum when retargeted and settle.
+static void springs(void) {
+    struct motion m = {0};
+    struct glide g = {0};
+    assert(sample(&m, &g, 1000, 0) == 0 && !m.next);
+    assert(motion_tween(&m, &g, 100, 300, false) == 0 && m.next);
+    float a = sample(&m, &g, 1008, 100), b = sample(&m, &g, 1016, 100);
+    assert(a > 0 && b - a > a); // accelerates out of rest, no first-frame jump
+    float before = sample(&m, &g, 1100, 100);
+    assert(before > 50 && before < 100);
+    assert(motion_tween(&m, &g, 0, 300, false) == before); // same frame, same value
+    assert(sample(&m, &g, 1108, 0) > before); // carries on briefly, then turns back
+    assert(sample(&m, &g, 1250, 0) < before);
+    assert(sample(&m, &g, 1708, 0) == 0 && !m.next);
+    // Bounce overshoots slightly and still lands exactly.
+    struct glide pill = {0};
+    motion_begin(&m, 2000, TOP, HIDDEN, false, false);
+    motion_tween(&m, &pill, 0, 300, true);
+    motion_tween(&m, &pill, 1, 300, true);
+    float peak = 0;
+    for (uint64_t t = 2000; t <= 2300; t += 4) {
+        motion_begin(&m, t, TOP, HIDDEN, false, false);
+        peak = fmaxf(peak, motion_tween(&m, &pill, 1, 300, true));
+    }
+    assert(peak > 1.01f && peak < 1.04f && motion_tween(&m, &pill, 1, 300, true) == 1);
+}
+
+// The time bar previews while dragging and never snaps back after release.
+static void seeking(void) {
+    struct seekbar s = {0};
+    assert(seekbar_fraction(50, 100, 200) == 0 && seekbar_fraction(400, 100, 200) == 1);
+    assert(seekbar_fraction(150, 100, 200) == .25);
+    s.dragging = true;
+    s.scrub = .5;
+    assert(seekbar_shown(&s, 10, 200, 5000) == 100);
+    seekbar_release(&s, 200, 5000);
+    assert(!s.dragging && s.target == 100);
+    assert(seekbar_shown(&s, 10.5, 200, 5100) == 100); // stale poll
+    assert(seekbar_shown(&s, 100.4, 200, 5300) == 100.4 && !s.until); // landed
+    assert(seekbar_shown(&s, 11, 200, 5400) == 11);
+    s.dragging = true;
+    s.scrub = .9;
+    seekbar_release(&s, 200, 6000);
+    assert(seekbar_shown(&s, 12, 200, 6000 + SEEKBAR_HOLD_MS - 1) == 180);
+    assert(seekbar_shown(&s, 12, 200, 6000 + SEEKBAR_HOLD_MS) == 12); // gave up
+    s.dragging = true;
+    assert(seekbar_shown(&s, 3, 0, 7000) == 3 && !s.dragging);
+}
+
 int main(void) {
+    springs();
+    seeking();
     wheel(60);
     wheel(120);
     wheel(144);
@@ -70,5 +126,6 @@ int main(void) {
     motion_begin(&motion, 2640, TOP, WORDS, false, false);
     int between = motion_list(&motion, 96, 48);
     assert(between > 48 && between < 96 && motion_list(&motion, 960, 48) == 960);
-    puts("Pixel scrolling, reversal, limits, lyrics, variable refresh and reduced motion passed.");
+    puts("Springs, time bar scrubbing, pixel scrolling, reversal, limits, lyrics, variable refresh "
+         "and reduced motion passed.");
 }

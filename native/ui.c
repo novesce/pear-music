@@ -482,15 +482,28 @@ static void stamp(char out[16], double seconds) {
 }
 static int seek_width(int w) { return clamp(w - 850, 200, 360); }
 static void timeline(struct app *a, int x, int y) {
-    int bw = seek_width(ui_coord(a, a->width / a->scale));
+    int bw = seek_width(ui_coord(a, a->width / a->scale)), left = x - bw / 2, mid = y + 25;
+    double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
     char l[16], r[16];
-    stamp(l, a->position);
+    stamp(l, shown);
     stamp(r, a->duration);
-    text(a, x - bw / 2 - 46, y + 30, 46, 12, GRAY, l, false);
+    text(a, left - 46, y + 30, 46, 12, GRAY, l, false);
     text(a, x + bw / 2 + 12, y + 30, 46, 12, GRAY, r, false);
-    box(a, x - bw / 2, y + 23, bw, 4, 2, EDGE);
+    // Like a scrubber, the bar thickens and shows its knob under the pointer.
+    // Everything stays inside the strip that compose_progress repaints.
+    struct motion *m = a->motion;
+    float lift = a->seekbar.dragging ? 1 : 0;
+    if (m && !m->reduced && a->duration > 0) {
+        float hover = motion_same(m->hot, SEEK, 0, x, mid)   ? m->hover :
+                      motion_same(m->old, SEEK, 0, x, mid) ? m->previous : 0;
+        lift = fmaxf(lift, hover);
+    }
+    int th = 4 + (int)lroundf(2 * lift), top = mid - th / 2;
+    box(a, left, top, bw, th, th / 2, EDGE);
     if (a->duration > 0) {
-        box(a, x - bw / 2, y + 23, (int)(fmin(1, fmax(0, a->position / a->duration)) * bw), 4, 2, LIME);
+        int fill = (int)lround(fmin(1, fmax(0, shown / a->duration)) * bw);
+        box(a, left, top, fill, th, th / 2, LIME);
+        if (lift > .02f) knob(a, left + fill, mid, 4 + 2 * (int)lroundf(4 * lift), LIME);
     }
 }
 // Only time and the played fraction changed. This strip is entirely inside

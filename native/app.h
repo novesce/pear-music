@@ -3,6 +3,7 @@
 #define PEAR_APP_H
 #include "pear.h"
 #include "ring.h"
+#include "seekbar.h"
 #include <stddef.h>
 #include <string.h>
 #include <limits.h>
@@ -179,6 +180,7 @@ struct app {
     unsigned next_offset;
     bool getting_library;
     double position, duration, volume, speed;
+    struct seekbar seekbar;
     int equalizer;
     uint32_t accent;
     int intensity, featured, roundness, tint, diffusion;
@@ -237,6 +239,7 @@ void player_stop(struct app *);
 void player_finish(struct app *);
 void player_select(struct app *, int);
 void player_action(struct app *, enum action, double);
+bool player_seekable(const struct app *);
 bool ui_open(struct app *);
 void ui_close(struct app *);
 bool ui_resize(struct app *, unsigned, unsigned, unsigned);

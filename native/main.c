@@ -93,6 +93,22 @@ struct view {
 };
 static void adjust_fader(struct view *v) {
     struct controls *c = v->a->controls;
+    struct app *a = v->a;
+    // Drag anywhere along the time or volume bar, as with a native slider.
+    // Volume follows live. Time previews until release (release_fader).
+    if (v->fader.action == SEEK || v->fader.action == VOLUME) {
+        double f = seekbar_fraction(ui_coord(a, v->x), v->fader.x, v->fader.w);
+        if (v->fader.action == SEEK) {
+            if (a->seekbar.dragging && a->seekbar.scrub != f) {
+                a->seekbar.scrub = f;
+                a->dirty = true;
+            }
+        } else if (f != a->volume && (fabs(a->volume - f) >= .005 || f == 0 || f == 1)) {
+            player_action(a, VOLUME, f);
+            a->dirty = true;
+        }
+        return;
+    }
     if (v->fader.action == PREF_SLIDER && v->a->page == PREFS_PAGE && c->sheet == HIDDEN) {
         preferences_adjust(v->a, &v->fader, ui_coord(v->a, v->x), ui_coord(v->a, v->y));
         return;
@@ -120,6 +136,17 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case GAIN_SLIDER:
         v->fader = h;
         adjust_fader(v);
+        break;
+    case SEEK:
+        if (a->duration <= 0 || !player_seekable(a)) break;
+        v->fader = h;
+        a->seekbar.dragging = true;
+        a->seekbar.scrub = -1;
+        adjust_fader(v);
+        break;
+    case VOLUME:
+        v->fader = h;
+        player_action(a, VOLUME, seekbar_fraction(ui_coord(a, v->x), h.x, h.w));
         break;
     case QUIT:
         a->finished = true;
@@ -313,6 +340,19 @@ static void enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
     v->cursor_shape = 0;
     point(d, p, serial, x, y);
 }
+// Seek once, where the time bar was released. Losing the pointer cancels.
+static void release_fader(struct view *v, bool commit) {
+    struct app *a = v->a;
+    if (v->fader.action == SEEK && a->seekbar.dragging) {
+        if (commit && a->duration > 0 && a->seekbar.scrub >= 0) {
+            seekbar_release(&a->seekbar, a->duration, seekbar_now());
+            player_action(a, SEEK, a->seekbar.scrub);
+        }
+        a->seekbar.dragging = false;
+        a->dirty = true;
+    }
+    v->fader.action = NO_ACTION;
+}
 static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
     (void)p;
     (void)serial;
@@ -320,7 +360,7 @@ static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
     struct view *v = d;
     v->inside = false;
     v->scroll = (struct scroll_input){0};
-    v->fader.action = NO_ACTION;
+    release_fader(v, false);
     v->x = v->y = -1;
     motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
     hover(v);
@@ -331,7 +371,7 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     (void)time;
     if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_RELEASED) {
         struct view *v = d;
-        v->fader.action = NO_ACTION;
+        release_fader(v, true);
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
     }
     if ((button != BTN_LEFT && button != BTN_RIGHT) || state != WL_POINTER_BUTTON_STATE_PRESSED) return;
@@ -558,7 +598,7 @@ static void capabilities(void *d, struct wl_seat *seat, uint32_t caps) {
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && v->pointer) {
         v->inside = false;
         v->scroll = (struct scroll_input){0};
-        v->fader.action = NO_ACTION;
+        release_fader(v, false);
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
         hover(v);
         clear_cursor(v);
@@ -1133,11 +1173,11 @@ static bool check_motion(struct app *a, uint32_t *saved) {
     motion_point(&m, (struct hit){0}, 1080);
     motion_begin(&m, 1100, TOP, ACTIONS, false, false);
     if (!m.next || !m.lift || !m.shift || m.shade >= 1 || m.pressure <= 0) return false;
-    motion_begin(&m, 1340, TOP, ACTIONS, false, false);
+    motion_begin(&m, 1420, TOP, ACTIONS, false, false);
     if (m.next || m.lift || m.shift || m.shade != 1 || m.pressure) return false;
-    motion_begin(&m, 1350, TOP, HIDDEN, false, false);
+    motion_begin(&m, 1430, TOP, HIDDEN, false, false);
     if (!m.next || !m.shade) return false;
-    motion_begin(&m, 1360, DISCOVER, HIDDEN, true, false);
+    motion_begin(&m, 1440, DISCOVER, HIDDEN, true, false);
     if (m.next || m.shift || m.shade || motion_switch(&m, PR_GLASS, true) != 1) return false;
 
     size_t bytes = (size_t)a->width * a->height * sizeof *saved;

@@ -5,10 +5,24 @@
 
 // View-owned. Offscreen rendering has no motion context. All samples in one
 // frame use the same monotonic timestamp, regardless of the display's refresh.
+// A glide remembers its velocity, so a new target continues the motion.
 struct glide {
     uint64_t start;
-    float from, target;
+    float from, target, velocity; // velocity in units per second at start
     bool set;
+};
+
+// Settling times in milliseconds. A spring from rest is within 0.1% of its
+// target by then and snaps the rest of the way.
+enum {
+    MOTION_HOVER_IN = 150,
+    MOTION_HOVER_OUT = 180,
+    MOTION_PRESS = 220,
+    MOTION_PAGE = 260,
+    MOTION_SHEET_OPEN = 300,
+    MOTION_SHEET_CLOSE = 170,
+    MOTION_GLIDE = 320,
+    MOTION_LIST = 200,
 };
 struct motion {
     uint64_t now, hover_at, released, entered, modal;
@@ -20,33 +34,85 @@ struct motion {
     bool ready, reduced, held, next, opening;
 };
 
+// Damped springs, as in SwiftUI's spring(duration:bounce:). Motion starts with
+// zero velocity instead of a jump and lands softly. Critical damping never
+// overshoots. Bounce (ζ = 0.76) overshoots by about 2.5% for switches, pills
+// and the sheet. Each is exact for any frame interval, so refresh rate and a
+// missed frame do not change the path.
+struct spring {
+    float omega, zeta, damped;
+};
+
+static inline struct spring spring_for(unsigned duration, bool bounce) {
+    // Settle at `duration`: critical (1 + ωt)e^(-ωt) = 0.001 at ωt ≈ 9.23.
+    // Bounce envelope e^(-ζωt) / √(1 - ζ²) = 0.001 at ωt ≈ 9.66.
+    const float zeta = bounce ? .76f : 1, k = bounce ? 9.66f : 9.23f;
+    float omega = k * 1000 / (float)(duration ? duration : 1);
+    return (struct spring){omega, zeta, bounce ? omega * sqrtf(1 - zeta * zeta) : 0};
+}
+
+// Offset from the target and its velocity t seconds after starting at
+// offset e0 with velocity v0.
+static inline void spring_at(struct spring s, float e0, float v0, float t, float *e, float *v) {
+    float decay = expf(-s.zeta * s.omega * t);
+    if (s.zeta >= 1) {
+        float c = v0 + s.omega * e0;
+        *e = (e0 + c * t) * decay;
+        *v = (v0 - s.omega * c * t) * decay;
+        return;
+    }
+    float cw = cosf(s.damped * t), sw = sinf(s.damped * t);
+    *e = decay * (e0 * cw + (v0 + s.zeta * s.omega * e0) / s.damped * sw);
+    *v = decay * (v0 * cw - (s.zeta * s.omega * v0 + s.omega * s.omega * e0) / s.damped * sw);
+}
+
+// Progress from 0 to 1 of a spring that started at rest at `start`.
 static inline float motion_curve(struct motion *m, uint64_t start, unsigned duration, bool spring) {
     // A just-dispatched input can be newer than this compositor tick.
     uint64_t elapsed = m->now > start ? m->now - start : 0;
     if (!start || elapsed >= duration)
         return 1;
     m->next = true;
-    float t = 1 - (float)elapsed / duration;
-    // Cubic ease-out. Switches and pills settle with a small overshoot.
-    return 1 - t * t * (spring ? 1.85f * t - .85f : t);
+    float e, v;
+    spring_at(spring_for(duration, spring), -1, 0, elapsed * .001f, &e, &v);
+    return 1 + e;
 }
 
+// Retargeting keeps the current position and velocity, like an interrupted
+// UIKit or SwiftUI animation. Nothing jumps, stalls or restarts from rest.
 static inline float motion_tween(struct motion *m, struct glide *g, float target, unsigned duration,
                                  bool spring) {
     if (!m || m->reduced)
         return target;
     if (!g->set)
         *g = (struct glide){.target = target, .from = target, .set = true};
-    float v = g->from + (g->target - g->from) * motion_curve(m, g->start, duration, spring);
+    float value = g->target, velocity = 0;
+    if (g->start) {
+        uint64_t elapsed = m->now > g->start ? m->now - g->start : 0;
+        struct spring s = spring_for(duration, spring);
+        float e0 = g->from - g->target, e, v;
+        spring_at(s, e0, g->velocity, elapsed * .001f, &e, &v);
+        // From rest it has settled by `duration`. Carried velocity can take
+        // longer, up to twice that, before snapping within 0.1% of the move.
+        float settle = .001f * (fabsf(e0) + fabsf(g->velocity) / s.omega);
+        if (elapsed < duration ||
+            (elapsed < 2 * (uint64_t)duration && (fabsf(e) > settle || fabsf(v) / s.omega > settle))) {
+            value = g->target + e;
+            velocity = v;
+            m->next = true;
+        } else {
+            g->start = 0;
+        }
+    }
     if (g->target != target) {
-        *g = (struct glide){m->now, v, target, true};
+        *g = (struct glide){m->now, value, target, velocity, true};
         m->next = true;
     }
-    return v;
+    return value;
 }
 
 static inline float motion_glide(struct motion *m, struct glide *g, float target) {
-    return motion_tween(m, g, target, 235, true);
+    return motion_tween(m, g, target, MOTION_GLIDE, true);
 }
 
 // Keep neighboring choices and timed lyrics moving continuously. A long
@@ -54,7 +120,7 @@ static inline float motion_glide(struct motion *m, struct glide *g, float target
 static inline int motion_list(struct motion *m, int target, int row) {
     if (!m) return target;
     if (fabsf(m->list.target - target) > 3 * row) m->list.set = false;
-    return (int)lroundf(motion_tween(m, &m->list, target, 155, false));
+    return (int)lroundf(motion_tween(m, &m->list, target, MOTION_LIST, false));
 }
 
 static inline float motion_switch(struct motion *m, int id, bool on) {
@@ -71,8 +137,9 @@ static inline float motion_switch(struct motion *m, int id, bool on) {
 }
 
 static inline bool motion_target(struct hit h) {
+    // The time bar has hover motion but no pressed highlight (see timeline).
     return h.w > 0 && h.h > 0 && h.action != NO_ACTION && h.action != TITLEBAR &&
-           h.action != PANEL_BLOCK && h.action != SEEK && h.action != VOLUME &&
+           h.action != PANEL_BLOCK && h.action != VOLUME &&
            h.action != GAIN_SLIDER && h.action != PREF_SLIDER && h.h <= 66;
 }
 
@@ -128,12 +195,12 @@ static inline void motion_begin(struct motion *m, uint64_t now, int page, int sh
         m->sheet = sheet;
         m->modal = now;
     }
-    m->reveal = motion_curve(m, m->entered, 195, false);
+    m->reveal = motion_curve(m, m->entered, MOTION_PAGE, false);
     m->shift = (int)lroundf(11 * (1 - m->reveal));
-    float panel = motion_curve(m, m->modal, sheet ? 220 : 130, !!sheet);
-    m->lift = sheet ? (int)lroundf((m->opening ? 16 : 8) * (1 - panel)) : 0;
+    float panel = motion_curve(m, m->modal, sheet ? MOTION_SHEET_OPEN : MOTION_SHEET_CLOSE, !!sheet);
+    m->lift = sheet ? (int)lroundf((m->opening ? 16 : 8) * fmaxf(0, 1 - panel)) : 0;
     m->shade = sheet ? (m->opening ? fminf(1, .4f + .6f * panel) : 1) : 1 - panel;
-    m->hover = m->hot.action ? motion_curve(m, m->hover_at, 120, false) : 0;
-    m->previous = m->leaving * (1 - motion_curve(m, m->hover_at, 140, false));
-    m->pressure = m->held ? 1 : 1 - motion_curve(m, m->released, 180, true);
+    m->hover = m->hot.action ? motion_curve(m, m->hover_at, MOTION_HOVER_IN, false) : 0;
+    m->previous = m->leaving * (1 - motion_curve(m, m->hover_at, MOTION_HOVER_OUT, false));
+    m->pressure = m->held ? 1 : fmaxf(0, 1 - motion_curve(m, m->released, MOTION_PRESS, true));
 }
