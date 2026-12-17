@@ -137,3 +137,27 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  package:
+    # Start Ubuntu and AUR packaging in avernella-packaging once this push
+    # has passed. Packaging releases every pending revision in order, so one
+    # start per push is enough; its five-minute schedule stays as a fallback.
+    # The workflow token cannot start another repository's workflows: this
+    # uses a fine-grained token for avernella-packaging alone, with Actions
+    # read and write and nothing else.
+    needs: [tests, deb]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the packaging workflow
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGING_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::warning::PACKAGING_DISPATCH_TOKEN is not set, so packaging waits for its schedule.'
+            exit 0
+          fi
+          gh workflow run pear-music.yml --repo novesce/avernella-packaging --ref main
+          echo 'Started Ubuntu and AUR packaging in novesce/avernella-packaging.' >> "$GITHUB_STEP_SUMMARY"
