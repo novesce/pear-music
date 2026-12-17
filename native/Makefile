@@ -78,7 +78,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
+SUITES := frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries port port-check
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -110,6 +110,10 @@ $(BUILD)/apple_api-test: tests/apple_api.c $(BASE_TEST) $(BUILD)/apple_api.o
 $(BUILD)/cider-test: tests/cider.c $(BASE_TEST) $(BUILD)/cider.o $(BUILD)/cider_runtime.o $(BUILD)/lyrics.o
 $(BUILD)/style_import-test: tests/style_import.c style_import.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -ljansson
+$(BUILD)/frame_clock-test: tests/frame_clock.c frame_clock.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
+$(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h controls.h app.h preferences.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/smart-test: tests/smart.c $(BASE_TEST) $(BUILD)/smart.o
 $(BUILD)/keys-test: tests/keys.c $(BUILD)/keys.o
 $(BUILD)/gecko-test: tests/gecko.c $(BUILD)/gecko.o $(BASE_TEST)
@@ -134,7 +138,7 @@ $(BUILD)/output-test: tests/output.c $(BASE_TEST) $(BUILD)/output.o
 $(BUILD)/output-test: LDFLAGS += -Wl,--wrap=execv
 $(BUILD)/room-test: tests/room.c $(BASE_TEST) $(BUILD)/room.o
 $(BUILD)/scrobble-test: tests/scrobble.c $(BASE_TEST) $(BUILD)/scrobble.o
-$(filter-out $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test,$(TESTS)):
+$(filter-out $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test,$(TESTS)):
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 pgo-generate:
 	rm -rf $(BUILD)/pgo

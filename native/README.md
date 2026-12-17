@@ -27,9 +27,15 @@ Drag the title, blank background or empty sidebar space to move the window.
 
 **Scroll speed** defaults to 50%. It controls wheel and touchpad sensitivity
 inside Pear. At that setting a mouse notch moves one song or 26 logical
-pixels in Preferences. Fractional wheel and finger movements accumulate.
-**Reduce motion** turns off animated navigation, panels, hover feedback and
-switch transitions. Idle windows do not run a continuous animation loop.
+pixels in Preferences. Wheel movement eases to a stop. Touchpad gestures
+follow your fingers in pixels, including over the Discover banner.
+**Reduce motion** makes scrolling, navigation, panels, hover feedback,
+switches and lyric transitions immediate.
+
+Pear uses Wayland frame callbacks for animation timing. The Linux event
+loop sleeps between events and waits for the compositor and GPU before
+submitting another frame. Idle windows do not run an animation loop.
+No kernel settings or fixed refresh rate are required.
 
 On first migration, Pear fills missing appearance settings from the C#
 desktop app. **Profiles → Restore C# appearance** reloads that look explicitly.
@@ -296,6 +302,7 @@ training step uses synthetic data and exercises rendering without signing in.
 | `make ff-check` | Launch a real Firefox against Apple Music with a temporary signed-out profile. Requires network access. Set PEAR_FIREFOX explicitly when using a private installation. |
 | `bash tests/media.sh` | Test MPRIS in a separate D-Bus session with null output. Requires bash, cc, Python 3, dbus-run-session, busctl, gdbus and mpv. |
 | `build/pear-native --smoke` | Open an offline Wayland window and exit after three seconds. Add `--dmabuf` for direct presentation. |
+| `PEAR_TEST_SCROLL=1 build/pear-native --smoke` | Scroll Preferences by three notches in the isolated window. Check for intermediate frames, the exact stopping position and idle animation state. |
 | `build/pear-native --snapshot >chart.png` | Fetch a public chart and render the actual native UI offscreen. No private library is read. |
 
 To select a device, pass `--gpu Radeon`, `--gpu NVIDIA` or a DRM node such as

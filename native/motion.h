@@ -14,14 +14,15 @@ struct motion {
     uint64_t now, hover_at, released, entered, modal;
     struct hit hot, old, down;
     float hover, previous, leaving, pressure, reveal, shade;
-    struct glide nav, side, switches[32];
+    struct glide nav, side, list, switches[32];
     int switch_ids[32], used;
     int page, sheet, shift, lift;
     bool ready, reduced, held, next, opening;
 };
 
 static inline float motion_curve(struct motion *m, uint64_t start, unsigned duration, bool spring) {
-    uint64_t elapsed = m->now - start;
+    // A just-dispatched input can be newer than this compositor tick.
+    uint64_t elapsed = m->now > start ? m->now - start : 0;
     if (!start || elapsed >= duration)
         return 1;
     m->next = true;
@@ -30,17 +31,30 @@ static inline float motion_curve(struct motion *m, uint64_t start, unsigned dura
     return 1 - t * t * (spring ? 1.85f * t - .85f : t);
 }
 
-static inline float motion_glide(struct motion *m, struct glide *g, float target) {
+static inline float motion_tween(struct motion *m, struct glide *g, float target, unsigned duration,
+                                 bool spring) {
     if (!m || m->reduced)
         return target;
     if (!g->set)
         *g = (struct glide){.target = target, .from = target, .set = true};
-    float v = g->from + (g->target - g->from) * motion_curve(m, g->start, 235, true);
+    float v = g->from + (g->target - g->from) * motion_curve(m, g->start, duration, spring);
     if (g->target != target) {
         *g = (struct glide){m->now, v, target, true};
         m->next = true;
     }
     return v;
+}
+
+static inline float motion_glide(struct motion *m, struct glide *g, float target) {
+    return motion_tween(m, g, target, 235, true);
+}
+
+// Keep neighboring choices and timed lyrics moving continuously. A long
+// seek should show the new cue immediately, without racing past old lines.
+static inline int motion_list(struct motion *m, int target, int row) {
+    if (!m) return target;
+    if (fabsf(m->list.target - target) > 3 * row) m->list.set = false;
+    return (int)lroundf(motion_tween(m, &m->list, target, 155, false));
 }
 
 static inline float motion_switch(struct motion *m, int id, bool on) {
@@ -109,6 +123,7 @@ static inline void motion_begin(struct motion *m, uint64_t now, int page, int sh
         m->used = 0;
     }
     if (m->sheet != sheet) {
+        m->list.set = false;
         m->opening = !m->sheet;
         m->sheet = sheet;
         m->modal = now;

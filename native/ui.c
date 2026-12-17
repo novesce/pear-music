@@ -2,6 +2,7 @@
 #include "app.h"
 #include "controls.h"
 #include "motion.h"
+#include "scroll.h"
 #include "library.h"
 #include "lyrics.h"
 #include "download.h"
@@ -32,7 +33,8 @@ struct graphics {
     int font;
     unsigned last_w, last_h;
     struct {
-        int left, height, index, total, nhits;
+        int left, height, offset, index, total, nhits;
+        bool recording;
         uint32_t accent;
         char market[3];
         struct song track;
@@ -368,7 +370,15 @@ static int text(struct app *a, int x, int baseline, int width, int px, uint32_t 
     return ui_coord(a, (pen - left) / (int)a->scale);
 }
 static void reg(struct app *a, int x, int y, int w, int h, enum action act, int arg) {
-    if (a->ui->clip_bottom) {
+    // Retain original banner coordinates even for a button clipped entirely
+    // out of view. Replaying the hits below will clip to the new viewport.
+    struct graphics *g = a->ui;
+    if (g->spot.recording) {
+        int i = g->spot.nhits++;
+        if (i < (int)LEN(g->spot.hits))
+            g->spot.hits[i] = (struct hit){x, y + g->spot.offset, w, h, act, arg};
+    }
+    if (g->clip_bottom) {
         int end = clamp(y + h, a->ui->clip_top, a->ui->clip_bottom);
         y = clamp(y, a->ui->clip_top, a->ui->clip_bottom);
         h = end - y;
@@ -725,13 +735,15 @@ static void header(struct app *a, int w, int h) {
     side(a, bottom + gap, gap, ICON_COMMAND, "Commands", COMMANDS, 0, false);
     side(a, bottom + gap * 2, gap, ICON_SETTINGS, "Preferences", PREFERENCES, 0, a->page == PREFS_PAGE);
 }
-static void hero(struct app *a, int x, int w, int h, const struct song *s) {
+static void hero(struct app *a, int x, int w, int h, int offset, const struct song *s) {
     int edge;
     const uint32_t *im = panorama(a, s, &edge);
-    int left = pixels(a, x), top = pixels(a, 78);
-    int W = clamp(pixels(a, w), 0, (int)a->width - left),
-        H = clamp(pixels(a, h), 0, (int)a->height - top), R = pixels(a, 22);
-    for (int j = 0; j < H; j++) {
+    int left = pixels(a, x), top = pixels(a, 78 - offset);
+    int W = clamp(pixels(a, w), 0, (int)a->width - left);
+    int H = pixels(a, h), R = pixels(a, 22);
+    int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
+    int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
+    for (int j = start; j < end; j++) {
         int dy = j < R ? R - j : j >= H - R ? j - H + R + 1 : 0;
         int cut = dy ? R - (int)sqrtf(R * R - dy * dy) : 0;
         float v = (float)j / H;
@@ -811,12 +823,12 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         }
     }
 }
-static void spotlight(struct app *a, int x, int end, int tall) {
+static void spotlight(struct app *a, int x, int end, int tall, int offset) {
     struct list *l = &a->tabs[DISCOVER];
     int w = end - x;
     int index = clamp(a->featured, 0, l->n - 1);
     const struct song *s = &l->songs[index];
-    hero(a, x, w, tall, s);
+    hero(a, x, w, tall, offset, s);
     char caption[120];
     const char *country = a->market;
     for (unsigned i = 0; i < LEN(markets); i++)
@@ -824,8 +836,8 @@ static void spotlight(struct app *a, int x, int end, int tall) {
     snprintf(caption, sizeof caption, "%s   /   NO. %02d", country, index + 1);
     for (char *p = caption; *p; p++)
         *p = (char)toupper((unsigned char)*p);
-    icon(a, x + 38, 116, 15, ICON_CHART, (a->controls->theme.light ? PORT_PEAR : LIME));
-    text(a, x + 55, 121, w - 80, 12, (a->controls->theme.light ? PORT_PEAR : LIME), caption, true);
+    icon(a, x + 38, 116 - offset, 15, ICON_CHART, (a->controls->theme.light ? PORT_PEAR : LIME));
+    text(a, x + 55, 121 - offset, w - 80, 12, (a->controls->theme.light ? PORT_PEAR : LIME), caption, true);
     int font = clamp((int)fminf(w * .05f, tall * .18f), 28, 60);
     int tx = x + 30, tw = (int)(w * .53f);
     char title[256];
@@ -839,7 +851,7 @@ static void spotlight(struct app *a, int x, int end, int tall) {
     }
     if (!*p || tall < 287) next = NULL;
     if (next) *next++ = 0;
-    int base = (tall < 210 ? 125 : 138) + font;
+    int base = (tall < 210 ? 125 : 138) + font - offset;
     text(a, tx, base, tw, font, 0xfffdfaf9u, title, false);
     if (next) {
         base += font + 7;
@@ -847,7 +859,7 @@ static void spotlight(struct app *a, int x, int end, int tall) {
     }
     text(a, tx, base + font / 2 + 15, tw, clamp(font / 2, 15, 24), RGBA(226, 214, 227, 255), s->artist,
          true);
-    int y = 78 + tall - (tall >= 315 ? 62 : 43);
+    int y = 78 + tall - offset - (tall >= 315 ? 62 : 43);
     box(a, tx, y - 22, 45, 45, 23, (a->controls->theme.light ? PORT_PEAR : LIME));
     tool(a, tx + 23, y, ICON_PLAY, RGBA(17, 23, 13, 255), ROW, index);
     tool(a, tx + 75, y, ICON_HEART,
@@ -861,46 +873,101 @@ static void spotlight(struct app *a, int x, int end, int tall) {
     text(a, end - 120, y + 21, 56, 12, 0xfffdfaf9u, caption, true);
     tool(a, end - 49, y + 16, ICON_RIGHT, 0xfffdfaf9u, FEATURE, 1);
 }
+// At integral zoom the pixels still visible in the banner can move in place.
+// Copy in the direction that preserves the source, then repaint only a newly
+// exposed strip. No additional full-screen backing store is needed.
+static void slide_banner(struct app *a, int x, int end, int offset) {
+    struct graphics *g = a->ui;
+    int delta = (offset - g->spot.offset) * (int)a->scale;
+    if (!delta) return;
+    int rows = (g->spot.height - offset) * (int)a->scale;
+    int pitch = a->width;
+    size_t bytes = (size_t)(end - x) * a->scale * sizeof *a->overlay;
+    uint32_t *top = a->overlay + (78 * pitch + x) * a->scale;
+    if (delta > 0) {
+        for (int j = 0; j < rows; j++)
+            memcpy(top + j * pitch, top + (j + delta) * pitch, bytes);
+        for (int j = rows; j < rows + delta; j++) memset(top + j * pitch, 0, bytes);
+    } else {
+        for (int j = rows - 1; j >= -delta; j--)
+            memcpy(top + j * pitch, top + (j + delta) * pitch, bytes);
+        for (int j = 0; j < -delta; j++) memset(top + j * pitch, 0, bytes);
+        int saved = g->clip_bottom, hits = a->nhits;
+        g->clip_bottom = 78 + g->spot.offset - offset;
+        spotlight(a, x, end, g->spot.height, offset);
+        g->clip_bottom = saved;
+        a->nhits = hits;
+    }
+    g->spot.offset = offset;
+}
+static void banner(struct app *a, int x, int end, int tall, int offset) {
+    struct graphics *g = a->ui;
+    struct motion *m = a->motion;
+    int bottom = 78 + tall - offset;
+    bool interacting = m && ((m->hot.x >= x && m->hot.y >= 78 && m->hot.y < bottom) ||
+                             (m->previous && m->old.x >= x && m->old.y >= 78 && m->old.y < bottom) ||
+                             (m->pressure && m->down.x >= x && m->down.y >= 78 && m->down.y < bottom));
+    if (g->spot.height && (interacting || offset == tall)) {
+        slide_banner(a, x, end, g->spot.height);
+        g->spot.height = 0;
+    }
+    if (offset == tall) return;
+    if (g->spot.height) {
+        slide_banner(a, x, end, offset);
+        for (int i = 0; i < g->spot.nhits; i++) {
+            struct hit b = g->spot.hits[i];
+            reg(a, b.x, b.y - offset, b.w, b.h, b.action, b.data);
+        }
+        return;
+    }
+    const struct list *l = &a->tabs[DISCOVER];
+    int index = clamp(a->featured, 0, l->n - 1);
+    const struct song *song = &l->songs[index];
+    g->spot.offset = offset;
+    g->spot.nhits = 0;
+    g->spot.recording = true;
+    spotlight(a, x, end, tall, offset);
+    g->spot.recording = false;
+    if (!interacting && zoom(a) == 100 && g->spot.nhits <= (int)LEN(g->spot.hits) &&
+        a->poster.size && !a->poster.pending && !strcmp(song->art, a->poster.url)) {
+        g->spot.left = x;
+        g->spot.height = tall;
+        g->spot.index = index;
+        g->spot.total = l->n;
+        g->spot.accent = LIME;
+        COPY(g->spot.market, a->market);
+        g->spot.track = *song;
+    }
+}
 static void discover(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[DISCOVER];
     int w = end - x, target = clamp((int)((h - 191) * .302f), 145, 229);
     int num = clamp((w + 12 + target / 2) / target, 4, 10);
-    int size = clamp((w - (num - 1) * 12) / num, 86, clamp(h - 470, 124, 260));
+    // Keep the album captions above the status line even at minimum window
+    // size. At enlarged zoom the shortest view can reveal them by scrolling.
+    int top = 78, bottom = h - 140, heading = top + 47;
+    int room = bottom - heading - 23 - 50;
+    int size = clamp((w - (num - 1) * 12) / num, 86, clamp(room - 178, 86, 260));
     int gap = (w - size * num) / (num - 1);
-    int tall = clamp(h - 303 - size, 178, clamp((int)((h - 191) * .49f), 178, 464));
+    int tall = a->controls->view.hide_hero
+                   ? 0
+                   : clamp(room - size, 178, clamp((int)((h - 191) * .49f), 178, 464));
+    bool compact = a->controls->view.compact;
+    int stride = compact ? 48 : 60, pad = compact ? 1 : 6;
+    int more = heading + 23 + size + 96;
+    int row_top = more + 18 - pad;
+    int rows = clamp((bottom - row_top) / stride, 1, 16);
+    int extra = clamp(l->n - num - 1 - rows, 0, CAP);
+    int maximum = tall + extra * stride;
+    a->visible = num + rows + !tall;
+    l->first = clamp(l->first, 0, extra + (tall != 0));
+    int offset = scroll_offset(a, maximum, tall, stride);
+    int collapse = clamp(offset, 0, tall), remaining = tall - collapse;
     struct graphics *g = a->ui;
-    bool featured = !l->first && !a->controls->view.hide_hero;
-    if (featured) {
-        // Never retain an animated overlay inside the spotlight cache.
-        struct motion *m = a->motion;
-        bool interacting = m && ((m->hot.x >= x && m->hot.y >= 78 && m->hot.y < 78 + tall) ||
-                                 (m->previous && m->old.x >= x && m->old.y >= 78 && m->old.y < 78 + tall) ||
-                                 (m->pressure && m->down.x >= x && m->down.y >= 78 && m->down.y < 78 + tall));
-        if (interacting) g->spot.height = 0;
-        if (g->spot.height) {
-            for (int i = 0; i < g->spot.nhits; i++)
-                a->hits[a->nhits++] = g->spot.hits[i];
-        } else {
-            int start = a->nhits;
-            spotlight(a, x, end, tall);
-            int index = clamp(a->featured, 0, l->n - 1);
-            const struct song *song = &l->songs[index];
-            int n = a->nhits - start;
-            if (!interacting && zoom(a) == 100 && n > 0 && n <= (int)LEN(g->spot.hits) && a->poster.size &&
-                !a->poster.pending && !strcmp(song->art, a->poster.url)) {
-                g->spot.left = x;
-                g->spot.height = tall;
-                g->spot.index = index;
-                g->spot.total = l->n;
-                g->spot.accent = LIME;
-                COPY(g->spot.market, a->market);
-                g->spot.track = *song;
-                g->spot.nhits = n;
-                memcpy(g->spot.hits, a->hits + start, n * sizeof(struct hit));
-            }
-        }
-    }
-    int y = 78 + (featured ? tall : 0) + 47;
+    g->clip_top = top;
+    g->clip_bottom = bottom;
+    banner(a, x, end, tall, collapse);
+    int y = heading + remaining;
     text(a, x, y, w - 150, 32, WHITE, "Heavy Rotation", true);
     text(a, end - 99, y - 4, 90, 14, LIME, "View top 50", false);
     tool(a, end - 8, y - 9, ICON_RIGHT, LIME, TAB, TOP);
@@ -915,17 +982,22 @@ static void discover(struct app *a, int x, int end, int h) {
         text(a, left, y + size + 42, size - 8, 12, GRAY, song->artist, false);
         tool(a, left + size - 16, y + size + 28, ICON_DOWNLOAD, GRAY, SAVE_COPY, j);
     }
-    int below = y + size + 96,
-        rows = clamp((h - below - 125) / (a->controls->view.compact ? 48 : 60), 0, 16);
-    a->visible = num + rows + (l->first ? 0 : 1);
-    if (l->n <= num + 1) return;
-    if (below < h - 112) {
-        text(a, x, below, w, 30, WHITE, "More to Explore", true);
-        draw_rows(a, x, end, below + 18, num + (l->first ? l->first : 1), rows);
+    if (l->n > num + 1) {
+        text(a, x, more + remaining, w, 30, WHITE, "More to Explore", true);
+        int travel = offset - collapse;
+        g->clip_top = row_top + remaining;
+        if (g->clip_top < bottom) {
+            g->clip_bottom = clamp(g->clip_top + rows * stride, g->clip_top, bottom);
+            int count = (g->clip_bottom - g->clip_top + travel % stride + stride - 1) / stride;
+            draw_rows(a, x, end, g->clip_top + pad - travel % stride,
+                      num + 1 + travel / stride, count);
+        }
     }
-    int height = h - 191, thumb = height * clamp(a->visible, 1, l->n) / l->n;
-    box(a, end + 23, 78 + (height - thumb) * l->first / clamp(l->n - a->visible, 1, l->n), 2, thumb, 1,
-        EDGE);
+    g->clip_top = g->clip_bottom = 0;
+    if (maximum > 0) {
+        int height = h - 191, thumb = clamp(height * height / (height + maximum), 28, height);
+        box(a, end + 23, top + (height - thumb) * offset / maximum, 2, thumb, 1, EDGE);
+    }
 }
 static void sheet(struct app *a, int w, int h) {
     struct controls *c = a->controls;
@@ -942,8 +1014,9 @@ static void sheet(struct app *a, int w, int h) {
         text(a, 48, 52, w - 146, 23, LIME, a->current.name, true);
         int cue = lyrics_current(a), n = lyrics_count(a);
         int stride = clamp(h / 10, 50, 90);
+        int center = motion_list(a->motion, stride * cue, stride);
         for (int i = 0; i < n; i++) {
-            int y = h / 2 + stride * (i - cue);
+            int y = h / 2 + stride * i - center;
             if (y < 102 || y > h - 46) continue;
             text(a, 50, y, w - 92, i == cue ? clamp(w / 30, 25, 46) : clamp(w / 41, 18, 33),
                  i == cue ? WHITE : GRAY, lyrics_text(a, i), i == cue);
@@ -1015,19 +1088,22 @@ static void sheet(struct app *a, int w, int h) {
         return;
     }
     if (!count) text(a, x + 27, y + head + 29, panel - 60, 16, GRAY, "No matching commands", false);
-    if (c->sheet == WORDS) {
-        int cue = lyrics_current(a),
-            first = clamp(cue - shown / 2, 0, lyrics_count(a) > shown ? lyrics_count(a) - shown : 0);
-        for (int i = 0; i < shown && i + first < lyrics_count(a); i++) {
-            int top = y + head + 48 * i;
-            text(a, x + 30, top + 31, panel - 60, i + first == cue ? 21 : 17,
-                 i + first == cue ? LIME : GRAY, lyrics_text(a, i + first), i + first == cue);
-            reg(a, x + 24, top, panel - 48, 46, LYRICS_LINE, i + first);
+    bool words = c->sheet == WORDS;
+    int cue = words ? lyrics_current(a) : -1;
+    int length = words ? lyrics_count(a) : c->count;
+    int limit = length > shown ? length - shown : 0;
+    int first = clamp(words ? cue - shown / 2 : c->top, 0, limit);
+    int offset = clamp(motion_list(a->motion, first * 48, 48), 0, limit * 48);
+    a->ui->clip_top = y + head;
+    a->ui->clip_bottom = y + head + shown * 48;
+    for (int n = offset / 48; n < length && n * 48 < offset + shown * 48; n++) {
+        int top = y + head + 48 * n - offset;
+        if (words) {
+            text(a, x + 30, top + 31, panel - 60, n == cue ? 21 : 17,
+                 n == cue ? LIME : GRAY, lyrics_text(a, n), n == cue);
+            reg(a, x + 24, top, panel - 48, 46, LYRICS_LINE, n);
+            continue;
         }
-        return;
-    }
-    for (int i = 0; i < shown && i + c->top < c->count; i++) {
-        int n = i + c->top, top = y + head + 48 * i;
         const struct choice *o = c->items + n;
         if (n == c->cursor)
             highlight(a, x + 22, top, panel - 44, 43, 14, PAINT(TEXT_INK, 29));
@@ -1044,9 +1120,10 @@ static void sheet(struct app *a, int w, int h) {
         if (len) text(a, x + panel - 38 - len, top + 27, len, 13, GRAY, o->detail, false);
         reg(a, x + 22, top, panel - 44, 43, MENU_CHOICE, n);
     }
-    if (c->count > shown) {
+    a->ui->clip_top = a->ui->clip_bottom = 0;
+    if (!words && c->count > shown) {
         int bar = shown * 48;
-        box(a, x + panel - 15, y + head + c->top * bar / c->count, 3, bar * shown / c->count, 1, GRAY);
+        box(a, x + panel - 15, y + head + offset * shown / c->count, 3, bar * shown / c->count, 1, GRAY);
     }
 }
 static void tracks(struct app *a, int x, int end, int h) {
@@ -1105,8 +1182,13 @@ static void tracks(struct app *a, int x, int end, int h) {
         text(a, x, 305, w, 24, WHITE, "Saved Tracks", true);
         start = 325;
     }
-    a->visible = clamp((h - start - 140) / (a->controls->view.compact ? 48 : 60), 1, 16);
-    l->first = clamp(l->first, 0, l->n > a->visible ? l->n - a->visible : 0);
+    bool compact = a->controls->view.compact;
+    int stride = compact ? 48 : 60, top = start - (compact ? 1 : 6);
+    a->visible = clamp((h - top - 140) / stride, 1, 16);
+    int extra = clamp(l->n - a->visible, 0, CAP);
+    l->first = clamp(l->first, 0, extra);
+    int maximum = extra * stride;
+    int offset = scroll_offset(a, maximum, stride, stride);
     if (!l->n) {
         const char *message = "No tracks here yet.";
         if (a->page == SEARCH) message = "Type a song or artist in the search field.";
@@ -1119,11 +1201,16 @@ static void tracks(struct app *a, int x, int end, int h) {
         if (a->page == QUEUE) message = "Use the menu beside any track to add it to your queue.";
         text(a, x, start + 31, w, 16, GRAY, message, false);
     }
-    draw_rows(a, x, end, start, l->first, a->visible);
-    if (l->n > a->visible) {
-        int bh = a->visible * (a->controls->view.compact ? 48 : 60) - 6;
-        box(a, end + 18, start - 5, 3, bh, 1, FAINT);
-        box(a, end + 18, start - 5 + l->first * bh / l->n, 3, bh * a->visible / l->n, 1, GRAY);
+    int height = a->visible * stride;
+    a->ui->clip_top = top;
+    a->ui->clip_bottom = top + height;
+    draw_rows(a, x, end, start - offset % stride, offset / stride,
+              a->visible + (offset % stride != 0));
+    a->ui->clip_top = a->ui->clip_bottom = 0;
+    if (maximum) {
+        int thumb = clamp(height * a->visible / l->n, 20, height);
+        box(a, end + 18, top, 3, height, 1, FAINT);
+        box(a, end + 18, top + (height - thumb) * offset / maximum, 3, thumb, 1, GRAY);
     }
 }
 // Reuse the opaque hero in-place. Album arrivals and player status messages
@@ -1132,11 +1219,12 @@ static void clear_overlay(struct app *a) {
     struct graphics *g = a->ui;
     const struct list *l = &a->tabs[DISCOVER];
     if (g->spot.height && zoom(a) == 100 && !a->controls->view.hide_hero && !a->mini &&
-        a->page == DISCOVER && !l->first && g->spot.total == l->n && g->spot.index == a->featured &&
+        a->page == DISCOVER && g->spot.total == l->n && g->spot.index == a->featured &&
         g->spot.left == (a->hide_side ? 30 : 218) && g->spot.accent == LIME &&
         !strcmp(a->market, g->spot.market) &&
         !memcmp(&g->spot.track, &l->songs[g->spot.index], sizeof(struct song))) {
-        const size_t pitch = a->width, top = 78 * a->scale, bottom = top + g->spot.height * a->scale;
+        const size_t pitch = a->width, top = 78 * a->scale;
+        size_t bottom = top + (g->spot.height - g->spot.offset) * a->scale;
         size_t left = g->spot.left * a->scale, right = (a->width / a->scale - 30) * a->scale;
         memset(a->overlay, 0, top * pitch * sizeof *a->overlay);
         for (size_t j = top; j < bottom; j++) {

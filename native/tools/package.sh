@@ -9,6 +9,22 @@ cd "$(dirname -- "$0")/.."
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
+# -march applies to our sources, but the runner's precompiled startup
+# objects and JPEG archive may themselves require x86-64-v3.
+base="$scratch/baseline"
+tools/ubuntu-deps.sh --baseline "$base"
+compiler=(gcc "-B$base/crt/")
+[[ $("${compiler[@]}" -print-file-name=Scrt1.o) == "$base/crt/Scrt1.o" ]]
+check_isa() {
+    local notes
+    notes=$(LC_ALL=C readelf --notes "$1")
+    if grep -E 'x86 ISA needed:.*x86-64-v[234]' <<<"$notes"; then
+        echo "Unexpected CPU requirement in $1" >&2
+        exit 1
+    fi
+}
+check_isa "$base/crt/Scrt1.o"
+
 # Use matching Khronos sources from Vulkan SDK 1.4.363.0. Distribution
 # assemblers may predate SPV_EXT_descriptor_heap. Build the two host tools
 # from verified source and embed only the validated Pear shaders.
@@ -41,22 +57,26 @@ protocols=$(pkg-config --variable=supported_protocols libcurl)
     echo "Native playback needs libcurl with HTTPS and WebSockets." >&2
     exit 1
 }
-jpeg="$(pkg-config --variable=libdir libjpeg)/libjpeg.a"
-notice="$(pkg-config --variable=prefix libjpeg)/share/doc/libjpeg-turbo8/copyright"
+jpeg="$base/usr/lib/x86_64-linux-gnu/libjpeg.a"
+notice="$base/usr/share/doc/libjpeg-turbo8/copyright"
 test -s "$jpeg"
 test -s "$notice"
 build="$scratch/native"
-make -j4 BUILD="$build" ARCH=x86-64 TUNE=generic DBUS=1 JPEG_LIBS="$jpeg" \
+make -j4 BUILD="$build" CC="${compiler[*]}" ARCH=x86-64 TUNE=generic DBUS=1 JPEG_LIBS="$jpeg" \
     all "$build/pear-cider-worker" "$build/pear-studio-worker" \
-    "$build/keys-test" "$build/smart-test" "$build/style_import-test"
+    "$build/keys-test" "$build/smart-test" "$build/style_import-test" \
+    "$build/scroll-test" "$build/frame_clock-test"
 # These checks require no graphical session, kernel ring privileges or account.
 "$build/keys-test"
 "$build/smart-test"
 "$build/style_import-test"
+"$build/scroll-test"
+"$build/frame_clock-test"
 desktop-file-validate ../desktop/pear-music-native.desktop
 app="$root/usr/lib/pear-music"
 for exe in pear-native pear-cider-worker pear-studio-worker; do
     install -Dm755 -s "$build/$exe" "$app/$exe"
+    check_isa "$app/$exe"
     /lib64/ld-linux-x86-64.so.2 --list "$app/$exe"
 done
 "$app/pear-native" --help 2>&1 | grep '^Usage: pear-native '

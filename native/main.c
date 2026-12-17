@@ -2,6 +2,8 @@
 #include "app.h"
 #include "controls.h"
 #include "motion.h"
+#include "frame_clock.h"
+#include "scroll.h"
 #include <time.h>
 #include "library.h"
 #include "lyrics.h"
@@ -65,6 +67,8 @@ struct view {
     uint32_t enter_serial, cursor_shape, manager_name;
     bool inside, legacy_axis;
     struct scroll_input scroll;
+    struct scroll_motion scroller;
+    struct frame_clock frame_time;
     struct motion motion;
     struct hit fader;
     struct wl_keyboard *keyboard;
@@ -82,28 +86,11 @@ struct view {
     const char *device;
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
+    unsigned probe_frames;
+    bool scroll_probe;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
 };
-// Preferences take logical pixels. Lists and action sheets take whole rows.
-static void scroll(struct app *a, int by) {
-    if (a->controls->sheet != HIDDEN) {
-        move_choice(a, by);
-        return;
-    }
-    if (a->page == PREFS_PAGE) {
-        preferences_scroll(a, by);
-        return;
-    }
-    struct list *l = a->tabs + a->page;
-    int max = l->n > a->visible ? l->n - a->visible : 0;
-    int pos = l->first + by;
-    pos = pos < 0 ? 0 : pos > max ? max : pos;
-    if (pos != l->first) {
-        l->first = pos;
-        a->dirty = true;
-    }
-}
 static void adjust_fader(struct view *v) {
     struct controls *c = v->a->controls;
     if (v->fader.action == PREF_SLIDER && v->a->page == PREFS_PAGE && c->sheet == HIDDEN) {
@@ -376,19 +363,20 @@ static void axis_frame(void *d, struct wl_pointer *p) {
     if (v->inside && (f.ticks || f.distance)) {
         struct app *a = v->a;
         struct controls *c = a->controls;
-        bool pixels = c->sheet == HIDDEN && a->page == PREFS_PAGE;
+        bool menu = c->sheet != HIDDEN;
+        bool wheel = f.ticks || f.wheel || v->legacy_axis;
         int speed = c->view.scroll_speed, unit;
         int64_t amount;
-        if (f.ticks || f.wheel || v->legacy_axis) {
+        if (wheel) {
             // v4 has no frame, source or detent information. Treat ten
             // surface units as one notch and retain fractional movements.
             unit = (f.ticks ? 120 : wl_fixed_from_int(10)) * SCROLL_DEFAULT;
-            amount = (f.ticks ? f.ticks : f.distance) * speed * (pixels ? 26 : 1);
+            int increment = menu ? 1 : a->page == PREFS_PAGE ? 26 : c->view.compact ? 48 : 60;
+            amount = (f.ticks ? f.ticks : f.distance) * speed * increment;
         } else {
             // Touchpad distance is in surface units, already independent of
             // monitor scale. Apply UI zoom before rounding to pixels or rows.
-            int row = c->sheet != HIDDEN || c->view.compact ? 48 : 60;
-            unit = wl_fixed_from_int(pixels ? 1 : row) * 100;
+            unit = wl_fixed_from_int(menu ? 48 : 1) * 100;
             int limit = wl_fixed_from_int(8192);
             int raw = f.distance < -limit ? -limit : f.distance > limit ? limit : (int)f.distance;
             amount = (int64_t)ui_coord(a, raw) * speed;
@@ -403,7 +391,13 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         amount += s->remainder;
         int64_t steps = amount / unit;
         s->remainder = amount % unit;
-        if (steps) scroll(a, steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps);
+        if (steps) {
+            int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
+            if (menu)
+                move_choice(a, by);
+            else
+                scroll_pixels(a, by, wheel, motion_ms());
+        }
     }
     if (f.stop) s->remainder = 0;
 }
@@ -683,11 +677,13 @@ static void sync_display(struct view *v) {
     wl_callback_add_listener(v->sync, &wake, v);
 }
 static void ready(void *d, struct wl_callback *cb, uint32_t id) {
-    (void)id;
     struct view *v = d;
     wl_callback_destroy(cb);
     if (cb == v->frame) {
+        frame_tick(&v->frame_time, id, motion_ms());
         v->frame = NULL;
+        if (v->scroll_probe && v->frames == 1)
+            scroll_pixels(v->a, 78, true, v->frame_time.mapped);
         return;
     }
     v->sync = NULL;
@@ -762,7 +758,7 @@ static bool present(struct view *v) {
     int32_t damage[4];
     bool partial = v->uploaded && !a->dirty && !animate && compose_progress(a, damage);
     if (!partial) {
-        motion_begin(a->motion, motion_ms(), a->page, a->controls->sheet,
+        motion_begin(a->motion, frame_sample(&v->frame_time, motion_ms()), a->page, a->controls->sheet,
                      a->controls->view.reduce_motion, !v->uploaded);
         compose(a);
         hover(v);
@@ -787,6 +783,8 @@ static bool present(struct view *v) {
     a->backdrop_changed = false;
     v->uploaded = true;
     v->frames++;
+    if (v->scroll_probe && v->scroller.position > 0 && v->scroller.position < 78)
+        v->probe_frames++;
     a->dirty = a->progress_dirty = false;
     if (fd >= 0) {
         v->sync_file = fd;
@@ -881,6 +879,7 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
 static bool run(struct view *v) {
     struct app *a = v->a;
     a->motion = &v->motion;
+    a->scroller = &v->scroller;
     v->display = wl_display_connect(NULL);
     if (!v->display) {
         fprintf(stderr, "A Wayland session is required\n");
@@ -998,6 +997,10 @@ static bool check_scroll(struct app *a) {
     if (!independent || p->scroll_speed != SCROLL_MIN) return false;
     p->scroll_speed = SCROLL_DEFAULT;
     p->scroll = 0;
+    a->scroller = &v.scroller;
+    a->motion = &v.motion;
+    motion_begin(a->motion, 1000, PREFS_PAGE, HIDDEN, false, false);
+    compose(a);
     axis_discrete(&v, NULL, vert, 1);
     axis_source(&v, NULL, WL_POINTER_AXIS_SOURCE_WHEEL);
     axis(&v, NULL, 0, vert, wl_fixed_from_int(15));
@@ -1031,21 +1034,22 @@ static bool check_scroll(struct app *a) {
     a->page = TOP;
     int total = a->tabs[TOP].n;
     a->tabs[TOP].n = CAP;
+    compose(a);
     for (int i = 1; i <= 4; i++) {
         axis_value120(&v, NULL, vert, 30);
         axis(&v, NULL, 0, vert, wl_fixed_from_int(3));
         axis_frame(&v, NULL);
-        if (a->tabs[TOP].first != i / 4) return false;
+        if (a->tabs[TOP].first != i / 4 || v.scroller.target != 15 * i) return false;
     }
     axis(&v, NULL, 0, vert, wl_fixed_from_int(100));
     axis_stop(&v, NULL, 0, vert);
     axis_frame(&v, NULL);
     axis(&v, NULL, 0, vert, wl_fixed_from_int(20));
     axis_frame(&v, NULL);
-    if (a->tabs[TOP].first != 1) return false;
+    if (a->tabs[TOP].first != 2 || v.scroller.position != 120) return false;
     axis(&v, NULL, 0, vert, wl_fixed_from_int(100));
     axis_frame(&v, NULL);
-    if (a->tabs[TOP].first != 2) return false;
+    if (a->tabs[TOP].first != 2 || v.scroller.position != 170) return false;
     p->scroll_speed = 25;
     for (int i = 1; i <= 2; i++) {
         axis_discrete(&v, NULL, vert, -1);
@@ -1058,6 +1062,8 @@ static bool check_scroll(struct app *a) {
     axis(&v, NULL, 0, vert, wl_fixed_from_int(10));
     axis_frame(&v, NULL);
     if (a->tabs[TOP].first != 3) return false;
+    a->scroller = NULL;
+    a->motion = NULL;
     p->scroll_speed = SCROLL_DEFAULT;
     a->tabs[TOP].n = total;
     a->tabs[TOP].first = 0;
@@ -1425,6 +1431,10 @@ int main(int argc, char **argv) {
         }
     }
     if (a->tabs[FILES].n || folder) a->page = FILES;
+    if (smoke && getenv("PEAR_TEST_SCROLL")) {
+        v.scroll_probe = true;
+        startup = CMD_SETTINGS;
+    }
     if (((picture || a->native_test) && v.direct) || (!picture && v.scale != 1)) {
         usage();
         goto out;
@@ -1491,6 +1501,11 @@ int main(int argc, char **argv) {
     }
     if (smoke && !ring_timeout(a->ring, 3000, AUTOCLOSE, false)) goto out;
     code = run(&v) ? 0 : 1;
+    if (v.scroll_probe) {
+        fprintf(stderr, "Scroll test drew %u intermediate frames, stopped at %.1f px\n",
+                v.probe_frames, v.scroller.position);
+        if (!v.probe_frames || v.scroller.position != 78 || v.motion.next) code = 1;
+    }
     if (smoke) fprintf(stderr, "Wayland smoke test drew %u frames\n", v.frames);
 out:
 #ifdef PEAR_DBUS

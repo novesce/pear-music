@@ -261,7 +261,8 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     a->ui->clip_top = y;
     a->ui->clip_bottom = bottom;
     reg(a, x - 2, y, width + 8, view, PANEL_BLOCK, 0);
-    y -= p->scroll;
+    int offset = scroll_offset(a, p->maximum, 1, 1);
+    y -= offset;
     text(a, x, y + 55, width - 302, 44, WHITE, "Preferences", true);
     pref_link(a, x + width - 269, y + 38, 105, ICON_USER, "Profiles", OPEN_PANEL, PREF_PROFILES);
     pref_link(a, x + width - 154, y + 38, 149, ICON_RELOAD, "Restore defaults", OPEN_PANEL, PREF_RESET);
@@ -279,6 +280,6 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     if (!p->maximum) return;
     int thumb = clamp(view * view / length, 28, view);
     box(a, end - 3, 78, 2, view, 1, FAINT);
-    box(a, end - 3, 78 + (view - thumb) * p->scroll / p->maximum, 2, thumb, 1, GRAY);
+    box(a, end - 3, 78 + (view - thumb) * offset / p->maximum, 2, thumb, 1, GRAY);
     reg(a, end - 7, 78, 13, view, PREF_SLIDER, PR_SCROLL);
 }
