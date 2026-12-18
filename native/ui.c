@@ -1023,7 +1023,8 @@ static void deck(struct app *a, int w, int h) {
 }
 static const char *const names[PAGES] = {
     "Top 50", "Search",    "Apple Library", "History",      "Pear favorites",  "Downloads",  "Radio",
-    "Queue",  "Playlists", "Discover",      "Music videos", "Smart playlists", "Preferences"};
+    "Queue",  "Playlists", "Discover",      "Music videos", "Smart playlists", "Preferences",
+    "Album"};
 static void highlight(struct app *a, int x, int y, int w, int h, int radius, uint32_t fill) {
     box(a, x, y, w, h, radius, fill);
     glint(a, x, y, w, h, radius, 96);
@@ -1262,8 +1263,9 @@ struct track_cols {
 static struct track_cols track_cols(const struct list *l, int x, int end) {
     int w = end - x;
     bool album = false, timed = false;
+    // One album's own tracks need no Album column.
     for (int i = 0; i < l->n && !(album && timed); i++) {
-        album |= *l->songs[i].album != 0;
+        album |= *l->songs[i].album && strcmp(l->songs[i].album, l->songs[0].album);
         timed |= l->songs[i].duration > 0 || !strncmp(l->songs[i].id, "ra.", 3);
     }
     if (album && w >= 760)
@@ -2052,6 +2054,8 @@ static bool collection_page(const struct app *a) {
         return songs_only(l);
     case LIBRARY:
         return *a->library_title && songs_only(l);
+    case CATALOG:
+        return l->n > 0;
     default:
         return false;
     }
@@ -2087,7 +2091,8 @@ static void collection_art(struct app *a, const struct list *l, int x, int y, in
 }
 static void collection_header(struct app *a, int x, int end, int y, int s) {
     const struct list *l = &a->tabs[a->page];
-    bool album = a->page == LIBRARY && one_album(l);
+    bool artist = a->page == CATALOG && a->catalog_mode;
+    bool album = (a->page == LIBRARY && one_album(l)) || (a->page == CATALOG && !artist);
     collection_art(a, l, x, y, s, album);
     int tx = x + s + 28, tw = end - tx;
     const char *title = names[a->page], *kind = "Playlist";
@@ -2096,6 +2101,10 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
     if (a->page == LIBRARY) kind = album ? "Album" : "Apple Music";
     if (a->page == SMART) kind = "Smart playlist";
     if (a->page == HISTORY) kind = "Recently played";
+    if (a->page == CATALOG) {
+        title = a->catalog_title;
+        kind = artist ? "Artist" : "Album";
+    }
     long total = 0;
     for (int i = 0; i < l->n; i++) total += l->songs[i].duration > 0 ? l->songs[i].duration : 0;
     char length[32] = "", detail[320];
@@ -2105,9 +2114,15 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         snprintf(length, sizeof length, " · %ld min", total / 60);
     snprintf(detail, sizeof detail, "%s%s%d %s%s", album ? l->songs[0].artist : "", album ? " · " : "", l->n,
              l->n == 1 ? "song" : "songs", length);
+    if (a->page == CATALOG && !artist && *a->catalog_year)
+        snprintf(detail, sizeof detail, "%s · %s · %d %s%s", a->catalog_artist, a->catalog_year, l->n,
+                 l->n == 1 ? "song" : "songs", length);
+    if (artist && a->catalog_albums_n)
+        snprintf(detail, sizeof detail, "%d top songs · %d albums", l->n, a->catalog_albums_n);
     // Play and Shuffle sit under the title, or as round buttons in the
     // top-right corner when Preferences ask and the header has room.
-    int pills = a->page == LIBRARY ? 237 : a->page == PLAYLISTS ? 119 : a->page == SMART ? 131 : 0;
+    int pills = a->page == LIBRARY ? 237 : a->page == PLAYLISTS ? 119 : a->page == SMART ? 131
+              : a->page == CATALOG ? 100 : 0;
     bool corner = a->controls->view.header_right && tw >= pills + 320;
     int by = corner ? y + s : y + s - 40;
     int font = a->controls->view.small_titles ? clamp(tw / 18, 24, 30) : clamp(tw / 14, 28, 44);
@@ -2150,6 +2165,13 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         break;
     case SMART:
         pill(a, end - 131, y, 131, "Choose list", OPEN_PANEL, SMART_LISTS);
+        break;
+    case CATALOG:
+        // An album leads to its artist; an artist to all their albums.
+        if (!artist && *a->catalog_artist_id)
+            pill(a, end - 86, y, 86, "Artist", CATALOG_ARTIST, 0);
+        else if (artist && a->catalog_albums_n)
+            pill(a, end - 96, y, 96, "Albums", OPEN_PANEL, ARTIST_ALBUMS);
         break;
     default:
         break;
@@ -2198,6 +2220,7 @@ static void tracks(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[a->page];
     int w = end - x;
     const char *title = names[a->page];
+    if (a->page == CATALOG) title = a->catalog_mode ? "Artist" : "Album";
     if (a->page == LIBRARY && *a->library_title) title = a->library_title;
     if (a->page == PLAYLISTS && playlist_active(a) >= 0) title = playlist_name(a, playlist_active(a));
     int tw = w - 152;

@@ -448,6 +448,10 @@ void open_menu(struct app *a, enum sheet type) {
             button(a, ICON_NEXT, "Play next", QUEUE_OP, PLAY_NEXT);
             button(a, ICON_QUEUE, "Add to queue", QUEUE_OP, ENQUEUE);
         }
+        if (song_id(c->target.id) && !c->target.video && !c->target.path) {
+            if (a->page != CATALOG || a->catalog_mode) button(a, ICON_MUSIC, "Go to album", GO_ALBUM, 0);
+            if (a->page != CATALOG || !a->catalog_mode) button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
+        }
         if (strncmp(c->target.id, "ra.", 3)) {
             button(a, ICON_PLUS, "Add to playlist", OPEN, ADD_LIST);
             if (a->page == PLAYLISTS) button(a, ICON_CLOSE, "Remove from playlist", REMOVE_TRACK, 0);
@@ -861,10 +865,18 @@ void open_menu(struct app *a, enum sheet type) {
             snprintf(detail, sizeof detail, "%d:%02d", c->target.duration / 60, c->target.duration % 60);
             option(a, ICON_TIMER, "Length", detail, TEXT_ONLY, 0);
         }
-        if (song_id(c->target.id) && !c->target.video)
+        if (song_id(c->target.id) && !c->target.video) {
+            button(a, ICON_MUSIC, "Go to album", GO_ALBUM, 0);
+            button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
             button(a, ICON_SOUND, "Check available catalog formats", ASK_FORMATS, 0);
+        }
         option(a, ICON_SOUND, "Auto Mix", a->local.automix.enabled ? "On" : "Off", EXEC, CMD_MIX);
         option(a, ICON_SOUND, "Audio studio", a->studio ? studio_status(a) : "Off", EXEC, CMD_STUDIO);
+        break;
+    case ARTIST_ALBUMS:
+        COPY(c->title, *a->catalog_artist ? a->catalog_artist : "Albums");
+        for (int i = 0; i < a->catalog_albums_n; i++)
+            option(a, ICON_MUSIC, a->catalog_albums[i].name, a->catalog_albums[i].artist, OPEN_ALBUM, i);
         break;
     case FILE_MENU:
         COPY(c->title, "Downloads");
@@ -1209,6 +1221,13 @@ void choose(struct app *a, int i) {
         break;
     case GO:
         navigate(a, x);
+        break;
+    case GO_ALBUM:
+    case GO_ARTIST:
+        catalog_show(a, c->target.id, item.op == GO_ALBUM ? CATALOG_ALBUM_OF : CATALOG_ARTIST_OF);
+        break;
+    case OPEN_ALBUM:
+        if (x >= 0 && x < a->catalog_albums_n) catalog_show(a, a->catalog_albums[x].id, CATALOG_ALBUM_ID);
         break;
     case PICK_LIST:
         collection(a, x);

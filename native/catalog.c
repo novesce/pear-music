@@ -2,6 +2,7 @@
 #include "app.h"
 #include "apple_api.h"
 #include "library.h"
+#include "controls.h"
 #include "firefox.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -356,6 +357,116 @@ void catalog_open(struct app *a, const char *route, const char *title) {
     l->n = l->first = l->selected = 0;
     a->page = LIBRARY;
     refresh(a);
+}
+// Album and artist pages come from the public catalog lookup, which needs
+// no account: a song's id gives its album and artist ids, and those give
+// the album's tracks or the artist's songs and albums.
+enum { STEP_RESOLVE_ALBUM, STEP_RESOLVE_ARTIST, STEP_ALBUM_SONGS, STEP_ARTIST_SONGS, STEP_ARTIST_ALBUMS };
+static bool lookup(struct app *a, const char *id, const char *entity, int limit, int step) {
+    char url[256];
+    if (entity)
+        snprintf(url, sizeof url, "https://itunes.apple.com/lookup?id=%s&entity=%s&limit=%d&country=%s", id,
+                 entity, limit, a->market);
+    else
+        snprintf(url, sizeof url, "https://itunes.apple.com/lookup?id=%s&country=%s", id, a->market);
+    return a->catalog_pending = fetch(a, url, CATALOG_LOOKUP, a->catalog_ticket * 8 + step);
+}
+void catalog_show(struct app *a, const char *id, int how) {
+    if (!song_id(id)) {
+        COPY(a->status, "This isn't in the Apple catalog.");
+        a->dirty = true;
+        return;
+    }
+    if (a->offline) {
+        COPY(a->status, "Offline mode");
+        a->dirty = true;
+        return;
+    }
+    char copy[24];
+    COPY(copy, id);
+    a->catalog_ticket++;
+    navigate(a, CATALOG);
+    struct list *l = &a->tabs[CATALOG];
+    l->n = l->first = l->selected = 0;
+    a->catalog_albums_n = 0;
+    a->catalog_title[0] = a->catalog_artist[0] = a->catalog_year[0] = 0;
+    bool artist = how == CATALOG_ARTIST_OF || how == CATALOG_ARTIST_ID;
+    a->catalog_mode = artist;
+    if (artist && how == CATALOG_ARTIST_ID) COPY(a->catalog_artist_id, copy);
+    static const int steps[] = {STEP_RESOLVE_ALBUM, STEP_RESOLVE_ARTIST, STEP_ALBUM_SONGS, STEP_ARTIST_SONGS};
+    bool ok = how >= CATALOG_ALBUM_ID ? lookup(a, copy, "song", artist ? 30 : 200, steps[how])
+                                      : lookup(a, copy, NULL, 0, steps[how]);
+    COPY(a->status, !ok ? "Could not reach the Apple catalog." : artist ? "Loading artist…" : "Loading album…");
+    a->dirty = true;
+}
+static void id_of(char out[24], const json_t *item, const char *field) {
+    long long n = json_integer_value(get(item, field));
+    if (n > 0)
+        snprintf(out, 24, "%lld", n);
+    else
+        out[0] = 0;
+}
+void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, size_t len) {
+    if (version / 8 != a->catalog_ticket) return;
+    int step = (int)(version % 8);
+    a->dirty = true;
+    a->catalog_pending = false;
+    json_t *root = len ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL) : NULL;
+    json_t *items = get(root, "results"), *first = json_array_get(items, 0);
+    if (!json_is_object(first)) {
+        if (step != STEP_ARTIST_ALBUMS) COPY(a->status, "Not found in the Apple catalog for this region.");
+        json_decref(root);
+        return;
+    }
+    char id[24];
+    struct list *l = &a->tabs[CATALOG];
+    json_t *v;
+    size_t i;
+    switch (step) {
+    case STEP_RESOLVE_ALBUM:
+    case STEP_RESOLVE_ARTIST:
+        id_of(id, first, step == STEP_RESOLVE_ALBUM ? "collectionId" : "artistId");
+        if (step == STEP_RESOLVE_ARTIST) COPY(a->catalog_artist_id, id);
+        if (!*id || !lookup(a, id, "song", step == STEP_RESOLVE_ALBUM ? 200 : 30,
+                            step == STEP_RESOLVE_ALBUM ? STEP_ALBUM_SONGS : STEP_ARTIST_SONGS))
+            COPY(a->status, "Not found in the Apple catalog for this region.");
+        break;
+    case STEP_ALBUM_SONGS:
+    case STEP_ARTIST_SONGS:
+        l->n = l->first = l->selected = 0;
+        COPY(a->catalog_artist, str(first, "artistName"));
+        COPY(a->catalog_title, step == STEP_ALBUM_SONGS ? str(first, "collectionName") : str(first, "artistName"));
+        snprintf(a->catalog_year, sizeof a->catalog_year, "%.4s", str(first, "releaseDate"));
+        id_of(id, first, "artistId");
+        if (*id) COPY(a->catalog_artist_id, id);
+        json_array_foreach(items, i, v) {
+            if (strcmp(str(v, "wrapperType"), "track") || strcmp(str(v, "kind"), "song")) continue;
+            id_of(id, v, "trackId");
+            struct song *s = add(l, id, str(v, "trackName"), str(v, "artistName"), str(v, "artworkUrl100"),
+                                 seconds(get(v, "trackTimeMillis")), apple_favorite(a, id));
+            if (s) COPY(s->album, str(v, "collectionName"));
+        }
+        a->status[0] = 0;
+        if (!l->n) COPY(a->status, "No playable songs in the Apple catalog for this region.");
+        if (step == STEP_ARTIST_SONGS && *a->catalog_artist_id)
+            lookup(a, a->catalog_artist_id, "album", 40, STEP_ARTIST_ALBUMS);
+        break;
+    case STEP_ARTIST_ALBUMS:
+        a->catalog_albums_n = 0;
+        json_array_foreach(items, i, v) {
+            if (strcmp(str(v, "wrapperType"), "collection") || a->catalog_albums_n == (int)LEN(a->catalog_albums))
+                continue;
+            struct song *s = &a->catalog_albums[a->catalog_albums_n];
+            *s = (struct song){0};
+            id_of(s->id, v, "collectionId");
+            COPY(s->name, str(v, "collectionName"));
+            COPY(s->art, str(v, "artworkUrl100"));
+            snprintf(s->artist, sizeof s->artist, "%.4s", str(v, "releaseDate"));
+            if (*s->id && *s->name) a->catalog_albums_n++;
+        }
+        break;
+    }
+    json_decref(root);
 }
 bool catalog_expand(struct app *a, int i) {
     if (a->page != LIBRARY || i < 0 || i >= a->tabs[LIBRARY].n) return false;

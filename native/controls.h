@@ -104,7 +104,8 @@ enum sheet {
     PREF_IMPORT,
     PREF_EXPORT,
     PREF_RESET,
-    PREF_SCALE
+    PREF_SCALE,
+    ARTIST_ALBUMS
 };
 struct choice {
     char title[132], detail[128];

@@ -114,5 +114,8 @@ enum op {
     LYRIC_JUMP,
     CONVERT_LOCAL,
     CANCEL_FILE,
-    SUBMIT
+    SUBMIT,
+    GO_ALBUM,
+    GO_ARTIST,
+    OPEN_ALBUM
 };

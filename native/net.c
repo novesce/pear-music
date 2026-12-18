@@ -244,6 +244,8 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
             room_received(a, t->version, t->data, ok ? t->used : 0);
         else if (t->request == LRC_LOOKUP)
             lyrics_received(a, t->version, t->data, ok ? t->used : 0);
+        else if (t->request == CATALOG_LOOKUP)
+            catalog_lookup(a, t->version, t->data, ok ? t->used : 0);
         else if (t->apple)
             apple_api_received(a, t->request, t->version, code, t->data, ok ? t->used : 0);
         else if (ok && t->used && t->request >= 0 && t->request <= ART &&

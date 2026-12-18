@@ -267,6 +267,9 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case TRACK_MENU:
         menu_track(a, h.data);
         break;
+    case CATALOG_ARTIST:
+        catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
+        break;
     case LYRICS_LINE:
         if (a->duration > 0) player_action(a, SEEK, lyrics_time(a, h.data) / a->duration);
         break;
@@ -1592,6 +1595,26 @@ static bool offscreen(struct view *v, bool picture) {
         json_decref(j);
     }
     if (picture && getenv("PEAR_SNAPSHOT_PREFS_AT")) a->controls->view.scroll = atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
+    // PEAR_SNAPSHOT_CATALOG=0 opens the first song's album, 1 its artist.
+    const char *open = picture ? getenv("PEAR_SNAPSHOT_CATALOG") : NULL;
+    if (open && a->tabs[a->page].n) {
+        ring_timeout(a->ring, 19000, TEST_END, false);
+        catalog_show(a, a->tabs[a->page].songs[0].id, atoi(open) ? CATALOG_ARTIST_OF : CATALOG_ALBUM_OF);
+        for (;;) {
+            compose(a);
+            bool waiting = a->catalog_pending;
+            for (int i = 0; i < ART; i++)
+                waiting |= a->covers[i].pending;
+            if (!waiting) break;
+            uint64_t tag;
+            int res;
+            bool more;
+            if (ring_next(a->ring, &tag, &res, &more, true) != 1 || tag == TEST_END) break;
+            event(a, tag, res, more);
+        }
+        fprintf(stderr, "Catalog page: %d songs, %d albums. %s\n", a->tabs[CATALOG].n, a->catalog_albums_n, a->status);
+        if (getenv("PEAR_SNAPSHOT_ALBUMS")) open_menu(a, ARTIST_ALBUMS);
+    }
     if (picture && getenv("PEAR_SNAPSHOT_FAVORITES") && a->tabs[a->page].n) {
         a->tabs[FAVORITES] = a->tabs[a->page];
         a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;

@@ -49,6 +49,7 @@ enum page {
     VIDEOS,
     SMART,
     PREFS_PAGE,
+    CATALOG, // an album or an artist from the public catalog
     PAGES
 };
 enum repeat_mode { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
@@ -103,7 +104,8 @@ enum action {
     PREF_SLIDER,
     GAIN_SLIDER,
     SAVE_COPY,
-    SHUFFLE_PLAY
+    SHUFFLE_PLAY,
+    CATALOG_ARTIST
 };
 struct hit {
     int x, y, w, h;
@@ -193,6 +195,12 @@ struct app {
     bool backdrop_changed;
     bool hide_side, decorated;
     char library_route[176], library_title[128];
+    // The album or artist page: what it shows and the artist's albums.
+    char catalog_title[240], catalog_artist[192], catalog_artist_id[24], catalog_year[8];
+    int catalog_mode, catalog_albums_n;
+    bool catalog_pending;
+    unsigned catalog_ticket;
+    struct song catalog_albums[40];
     unsigned library_kind;
     unsigned library_scan;
     bool library_incomplete;
@@ -241,6 +249,10 @@ void read_cache(struct app *);
 void cache_event(struct app *, uint64_t, int);
 void refresh(struct app *);
 void catalog_open(struct app *, const char *, const char *);
+enum { CATALOG_ALBUM_OF, CATALOG_ARTIST_OF, CATALOG_ALBUM_ID, CATALOG_ARTIST_ID };
+enum { CATALOG_LOOKUP = ART + 3 };
+void catalog_show(struct app *, const char *id, int how);
+void catalog_lookup(struct app *, unsigned version, const unsigned char *data, size_t len);
 bool catalog_expand(struct app *, int);
 struct art *cover(struct app *, const struct song *);
 const uint32_t *panorama(struct app *, const struct song *, int *size);
