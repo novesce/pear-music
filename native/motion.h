@@ -7,7 +7,7 @@
 // frame use the same monotonic timestamp, regardless of the display's refresh.
 // A glide remembers its velocity, so a new target continues the motion.
 struct glide {
-    uint64_t start;
+    double start; // milliseconds; fractional so frames sample exact scanout times
     float from, target, velocity; // velocity in units per second at start
     bool set;
 };
@@ -25,7 +25,7 @@ enum {
     MOTION_LIST = 200,
 };
 struct motion {
-    uint64_t now, hover_at, released, entered, modal;
+    double now, hover_at, released, entered, modal; // monotonic milliseconds
     struct hit hot, old, down;
     float hover, previous, leaving, pressure, reveal, shade;
     struct glide nav, side, list, switches[32];
@@ -67,14 +67,14 @@ static inline void spring_at(struct spring s, float e0, float v0, float t, float
 }
 
 // Progress from 0 to 1 of a spring that started at rest at `start`.
-static inline float motion_curve(struct motion *m, uint64_t start, unsigned duration, bool spring) {
+static inline float motion_curve(struct motion *m, double start, unsigned duration, bool spring) {
     // A just-dispatched input can be newer than this compositor tick.
-    uint64_t elapsed = m->now > start ? m->now - start : 0;
+    double elapsed = m->now > start ? m->now - start : 0;
     if (!start || elapsed >= duration)
         return 1;
     m->next = true;
     float e, v;
-    spring_at(spring_for(duration, spring), -1, 0, elapsed * .001f, &e, &v);
+    spring_at(spring_for(duration, spring), -1, 0, (float)elapsed * .001f, &e, &v);
     return 1 + e;
 }
 
@@ -88,15 +88,15 @@ static inline float motion_tween(struct motion *m, struct glide *g, float target
         *g = (struct glide){.target = target, .from = target, .set = true};
     float value = g->target, velocity = 0;
     if (g->start) {
-        uint64_t elapsed = m->now > g->start ? m->now - g->start : 0;
+        double elapsed = m->now > g->start ? m->now - g->start : 0;
         struct spring s = spring_for(duration, spring);
         float e0 = g->from - g->target, e, v;
-        spring_at(s, e0, g->velocity, elapsed * .001f, &e, &v);
+        spring_at(s, e0, g->velocity, (float)elapsed * .001f, &e, &v);
         // From rest it has settled by `duration`. Carried velocity can take
         // longer, up to twice that, before snapping within 0.1% of the move.
         float settle = .001f * (fabsf(e0) + fabsf(g->velocity) / s.omega);
         if (elapsed < duration ||
-            (elapsed < 2 * (uint64_t)duration && (fabsf(e) > settle || fabsf(v) / s.omega > settle))) {
+            (elapsed < 2.0 * duration && (fabsf(e) > settle || fabsf(v) / s.omega > settle))) {
             value = g->target + e;
             velocity = v;
             m->next = true;
@@ -148,7 +148,7 @@ static inline bool motion_same(struct hit h, enum action action, int data, int x
            (unsigned)(y - h.y) < (unsigned)h.h;
 }
 
-static inline void motion_point(struct motion *m, struct hit h, uint64_t now) {
+static inline void motion_point(struct motion *m, struct hit h, double now) {
     if (!m || m->reduced)
         return;
     if (!motion_target(h))
@@ -166,7 +166,7 @@ static inline void motion_point(struct motion *m, struct hit h, uint64_t now) {
     m->next = true;
 }
 
-static inline void motion_button(struct motion *m, struct hit h, bool down, uint64_t now) {
+static inline void motion_button(struct motion *m, struct hit h, bool down, double now) {
     if (!m || m->reduced || (down ? !motion_target(h) : !m->held))
         return;
     if (down)
@@ -176,7 +176,7 @@ static inline void motion_button(struct motion *m, struct hit h, bool down, uint
     m->next = true;
 }
 
-static inline void motion_begin(struct motion *m, uint64_t now, int page, int sheet, bool reduced,
+static inline void motion_begin(struct motion *m, double now, int page, int sheet, bool reduced,
                                 bool reset) {
     if (!m)
         return;

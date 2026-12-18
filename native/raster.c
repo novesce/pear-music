@@ -45,20 +45,33 @@ static void take_part(void) {
     }
 }
 
-struct sched_attr_v0 {
+// struct sched_attr through SCHED_ATTR_SIZE_VER1, which adds utilization
+// clamps (Linux 5.3).
+struct sched_attr_v1 {
     uint32_t size, policy;
     uint64_t flags;
     int32_t nice;
     uint32_t priority;
     uint64_t runtime, deadline, period;
+    uint32_t util_min, util_max;
 };
+enum { RESET_ON_FORK = 1, KEEP_POLICY = 8, KEEP_PARAMS = 16, UTIL_CLAMP_MIN = 32,
+       FRAME_UTIL_MIN = 512 };
 
 bool raster_priority(int nice) {
 #ifdef SYS_sched_setattr
-    // SCHED_OTHER (0) with SCHED_FLAG_RESET_ON_FORK (1): spawned players,
+    // SCHED_OTHER (0) with SCHED_FLAG_RESET_ON_FORK: spawned players,
     // converters and threads do not inherit the raised priority.
-    struct sched_attr_v0 attr = {.size = sizeof attr, .policy = 0, .flags = 1, .nice = nice};
-    return syscall(SYS_sched_setattr, 0, &attr, 0) == 0;
+    struct sched_attr_v1 attr = {.size = 48, .policy = 0, .flags = RESET_ON_FORK, .nice = nice};
+    if (syscall(SYS_sched_setattr, 0, &attr, 0)) return false;
+    // A utilization floor of half a core keeps schedutil from clocking down
+    // between frames and steers frame threads to big cores on hybrid parts.
+    // Optional: kernels without CONFIG_UCLAMP_TASK refuse it.
+    attr = (struct sched_attr_v1){.size = sizeof attr,
+                                  .flags = RESET_ON_FORK | KEEP_POLICY | KEEP_PARAMS | UTIL_CLAMP_MIN,
+                                  .util_min = FRAME_UTIL_MIN};
+    syscall(SYS_sched_setattr, 0, &attr, 0);
+    return true;
 #else
     (void)nice;
     return false;
@@ -101,7 +114,7 @@ unsigned raster_start(unsigned helpers) {
     if (helpers > MAX_HELPERS) helpers = MAX_HELPERS;
     atomic_store(&pool.quit, false);
     int nice = 0;
-    struct sched_attr_v0 self = {0};
+    struct sched_attr_v1 self = {0};
 #ifdef SYS_sched_getattr
     if (!syscall(SYS_sched_getattr, 0, &self, sizeof self, 0)) nice = self.nice;
 #endif

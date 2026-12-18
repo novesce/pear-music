@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "scroll.h"
+#include "scanout.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -171,7 +172,47 @@ static void seeking(void) {
     assert(seekbar_shown(&s, 3, 0, 7000) == 3 && !s.dragging);
 }
 
+// Frames sample the next scanout on the compositor's grid: evenly spaced at
+// 8.333 ms where whole-millisecond callbacks alternate 8 and 9.
+static void scanout(void) {
+    struct scanout c = {0};
+    double t;
+    const uint64_t ms = 1000000, period = 8333333, base = 1000 * ms;
+    assert(!scanout_sample(&c, base, &t)); // no feedback yet
+    scanout_presented(&c, base, period);
+    double last = 0;
+    for (int frame = 1; frame <= 240; frame++) {
+        // Drawn some time after each scanout; lands on the next one exactly.
+        uint64_t now = base + (uint64_t)(frame - 1) * period + (uint64_t)(frame % 7) * ms / 2;
+        assert(scanout_sample(&c, now, &t));
+        double expect = (double)(base + (uint64_t)frame * period) * 1e-6;
+        assert(fabs(t - expect) < 1e-6);
+        if (last) assert(fabs((t - last) - 8.333333) < 1e-5);
+        last = t;
+        if (frame % 3 == 0) scanout_presented(&c, base + (uint64_t)frame * period, period);
+    }
+    // Two draws before one scanout sample the same instant, never earlier.
+    double first, again;
+    uint64_t after = base + 240 * period;
+    assert(scanout_sample(&c, after + ms, &first) && scanout_sample(&c, after + 2 * ms, &again));
+    assert(first == again && first >= last);
+    // Variable refresh reports no period, and an old grid is not trusted.
+    struct scanout vrr = {0};
+    scanout_presented(&vrr, base, 0);
+    assert(!scanout_sample(&vrr, base + ms, &t));
+    struct scanout stale = {0};
+    scanout_presented(&stale, base, period);
+    assert(!scanout_sample(&stale, base + SCANOUT_STALE_NS + 1, &t));
+    // Fractional input times move a glide by fractions, not whole steps.
+    struct scroll_motion s = {.target = 600, .position = 0, .at = 1000};
+    scroll_advance(&s, 1008.333333);
+    double one = s.position;
+    scroll_advance(&s, 1016.666667);
+    assert(one > 0 && s.position > one && s.position < 600);
+}
+
 int main(void) {
+    scanout();
     springs();
     seeking();
     wheel(60);
@@ -207,6 +248,6 @@ int main(void) {
     assert(between > 48 && between < 96 && motion_list(&motion, 960, 48) == 960);
     menus();
     growth();
-    puts("Springs, time bar scrubbing, pixel scrolling, reversal, limits, lyrics, variable refresh, "
+    puts("Scanout prediction, springs, time bar scrubbing, pixel scrolling, reversal, limits, lyrics, variable refresh, "
          "menu scrolling, growing lists and reduced motion passed.");
 }

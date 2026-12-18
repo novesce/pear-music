@@ -10,7 +10,7 @@ struct scroll_motion {
     enum page page;
     int limit, header, stride, model, target;
     double position, velocity;
-    uint64_t at;
+    double at; // monotonic milliseconds, fractional
     int sheet, count, cursor; // menus only: which sheet, its rows and highlight
 };
 
@@ -25,7 +25,7 @@ static inline int scroll_origin(int model, int header, int stride, int limit) {
 
 // Exact critically damped step. Advancing by elapsed time keeps the same
 // response at different refresh rates and across a missed presentation.
-static inline void scroll_advance(struct scroll_motion *s, uint64_t now) {
+static inline void scroll_advance(struct scroll_motion *s, double now) {
     if (now <= s->at) return;
     double dt = (now - s->at) * .001;
     s->at = now;
@@ -80,7 +80,7 @@ static inline int scroll_offset(struct app *a, int limit, int header, int stride
 // Move a scroller's target by pixels and keep its row model in step. The
 // glide continues from where it is drawn now; reversing it stops dead.
 static inline void scroll_move(struct scroll_motion *s, struct motion *m, int *model, int by,
-                               bool immediate, uint64_t now) {
+                               bool immediate, double now) {
     int target = s->target + by;
     target = target < 0 ? 0 : target > s->limit ? s->limit : target;
     if (target == s->target) return;
@@ -95,7 +95,7 @@ static inline void scroll_move(struct scroll_motion *s, struct motion *m, int *m
     if (m) m->next = true;
 }
 
-static inline void scroll_pixels(struct app *a, int by, bool wheel, uint64_t now) {
+static inline void scroll_pixels(struct app *a, int by, bool wheel, double now) {
     struct scroll_motion *s = a->scroller;
     if (!s || s->page != a->page || !s->stride || a->mini) return;
     int *model = scroll_model(a);
@@ -103,17 +103,18 @@ static inline void scroll_pixels(struct app *a, int by, bool wheel, uint64_t now
     scroll_move(s, a->motion, model, by, !wheel || a->controls->view.reduce_motion, now);
 }
 
-// Monotonic milliseconds, the clock input and frame times share.
-static inline uint64_t scroll_clock(void) {
+// Monotonic milliseconds, the clock input and frame times share. Keep the
+// fraction: at 120 Hz whole milliseconds misplace a glide by up to 8%.
+static inline double scroll_clock(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
 }
 
 // Arrow keys, Page Up/Down and Home/End glide to a new row model the way a
 // wheel notch does. False means the caller should set the model directly:
 // no laid-out scroller for this page yet, reduced motion, or nothing moves.
-static inline bool scroll_glide_to(struct app *a, int model, uint64_t now) {
+static inline bool scroll_glide_to(struct app *a, int model, double now) {
     struct scroll_motion *s = a->scroller;
     int *current = scroll_model(a);
     if (!s || !a->motion || a->mini || s->page != a->page || s->model != *current || !s->stride ||
@@ -171,7 +172,7 @@ static inline void sheet_closed(struct app *a) {
     if (a->sheet_scroller) a->sheet_scroller->sheet = HIDDEN;
 }
 
-static inline void sheet_scroll(struct app *a, int by, bool wheel, uint64_t now) {
+static inline void sheet_scroll(struct app *a, int by, bool wheel, double now) {
     struct scroll_motion *s = a->sheet_scroller;
     struct controls *c = a->controls;
     if (!s || c->sheet == HIDDEN || s->sheet != (int)c->sheet || !s->stride) return;

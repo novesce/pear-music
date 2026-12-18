@@ -87,6 +87,7 @@ struct pear_gpu {
     bool valid, recreate, painted, blurred;
     bool premultiplied;
     bool storage; // the glass pass writes swapchain images itself, no blit
+    bool blits;   // the queue is a graphics queue, so the blit fallback works
     float softness, dock_softness, strength, look, spread, fill, scale;
 
     PFN_vkWriteResourceDescriptorsEXT write_resources;
@@ -179,6 +180,26 @@ static bool matches(const VkPhysicalDeviceDrmPropertiesEXT *drm, const char *sel
     return false;
 }
 
+// Whether the glass pass can write this surface's swapchain images itself:
+// storage usage, an RGBA format and a size the client chooses, as on Wayland.
+static bool storable(VkPhysicalDevice p, VkSurfaceKHR surface)
+{
+    VkSurfaceCapabilitiesKHR caps;
+    VkSurfaceFormatKHR formats[256];
+    uint32_t n=LEN(formats);
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p,surface,&caps)!=VK_SUCCESS ||
+        !(caps.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT) || caps.currentExtent.width!=UINT32_MAX)
+        return false;
+    VkResult listed=vkGetPhysicalDeviceSurfaceFormatsKHR(p,surface,&n,formats);
+    if (listed!=VK_SUCCESS && listed!=VK_INCOMPLETE) return false;
+    VkFormatProperties fmt;
+    vkGetPhysicalDeviceFormatProperties(p,rgba,&fmt);
+    if (!(fmt.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) return false;
+    for (uint32_t i=0;i<n;i++)
+        if (formats[i].format==rgba && formats[i].colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return true;
+    return false;
+}
+
 static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name, bool integrated)
 {
     VkPhysicalDeviceProperties props;
@@ -240,21 +261,30 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
     vkGetPhysicalDeviceExternalFenceProperties(p,&fi,&fp);
     if (!(fp.externalFenceFeatures & VK_EXTERNAL_FENCE_FEATURE_EXPORTABLE_BIT)) return false;
 
+    // Prefer an async compute queue. The compositor, browsers and video
+    // players all queue on the one graphics ring; on a shared integrated GPU
+    // 70% busy that left Pear's 1 ms of work finishing up to 4 ms late, past
+    // the compositor's deadline. Compute queues run beside the graphics ring.
+    // Only the blit fallback needs graphics: when the swapchain cannot be
+    // written by the glass pass, or PEAR_GPU_BLIT=1 asks for it.
     VkQueueFamilyProperties family[64];
     n = LEN(family);
     vkGetPhysicalDeviceQueueFamilyProperties(p,&n,family);
-    VkQueueFlags needed = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT;
-    uint32_t q;
-    for (q=0;q<n;q++) {
-        if ((family[q].queueFlags & needed) != needed) continue;
-        if (g->surface) {
-            VkBool32 present;
-            CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(p,q,g->surface,&present));
-            if (!present) continue;
+    bool async = !getenv("PEAR_GPU_BLIT") && (!g->surface || storable(p,g->surface));
+    uint32_t q = n;
+    for (int pass = async ? 0 : 1; pass < 2 && q == n; pass++)
+        for (q=0;q<n;q++) {
+            VkQueueFlags flags = family[q].queueFlags;
+            if (!(flags & VK_QUEUE_COMPUTE_BIT) || (pass == 0) != !(flags & VK_QUEUE_GRAPHICS_BIT)) continue;
+            if (g->surface) {
+                VkBool32 present;
+                CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(p,q,g->surface,&present));
+                if (!present) continue;
+            }
+            break;
         }
-        break;
-    }
     if (q==n) return false;
+    g->blits = (family[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
 
     placed = placed && map.memoryMapPlaced && mp.minPlacedMemoryMapAlignment;
     if (placed) ext[used++] = VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME;
@@ -275,8 +305,8 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
     g->map_align = placed ? mp.minPlacedMemoryMapAlignment : 0;
     vkGetPhysicalDeviceMemoryProperties(p, &g->memory);
     vkGetDeviceQueue(g->dev, q, 0, &g->queue);
-    fprintf(stderr,"Pear GPU: %s, DRM render %lld:%lld, descriptors image %llu buffer %llu sampler %llu\n",
-        props.deviceName, (long long)drm.renderMajor,(long long)drm.renderMinor,
+    fprintf(stderr,"Pear GPU: %s, %s queue, DRM render %lld:%lld, descriptors image %llu buffer %llu sampler %llu\n",
+        props.deviceName, g->blits ? "graphics" : "async compute", (long long)drm.renderMajor,(long long)drm.renderMinor,
         (unsigned long long)g->limits.imageDescriptorSize,(unsigned long long)g->limits.bufferDescriptorSize,
         (unsigned long long)g->limits.samplerDescriptorSize);
     return true;
@@ -794,6 +824,10 @@ static bool make_chain(struct pear_gpu *g,unsigned w,unsigned h)
     if (!g->viewport.width || !g->viewport.height) return false;
     g->storage = store && formats[i].format==rgba && !getenv("PEAR_GPU_BLIT") &&
                  g->viewport.width==w && g->viewport.height==h;
+    if (!g->storage && !g->blits) {
+        fprintf(stderr,"Pear GPU: the compute queue cannot blit to this swapchain\n");
+        return false;
+    }
     if (!g->storage) {
         vkGetPhysicalDeviceFormatProperties(g->physical,formats[i].format,&fmt);
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||

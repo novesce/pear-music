@@ -30,6 +30,9 @@
 #include "xdg-shell-client-protocol.h"
 #include "cursor-shape.h"
 #include "decoration.h"
+#include "presentation-time.h"
+#include "scanout.h"
+#include <sys/resource.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 #include <linux/input-event-codes.h>
@@ -72,6 +75,18 @@ struct view {
     struct scroll_input scroll;
     struct scroll_motion scroller, sheet_scroller;
     struct frame_clock frame_time;
+    // Scanout feedback: animations sample the predicted scanout instant.
+    struct wp_presentation *presentation;
+    struct scanout scanout;
+    double animation_ms;   // last animation time, kept monotonic across clocks
+    uint64_t input_ns;     // first scroll input not yet drawn, for statistics
+    long faults;           // page faults at the previous frame, for statistics
+    bool monotonic;        // feedback uses CLOCK_MONOTONIC like input does
+    struct feedback {
+        struct view *view;
+        struct wp_presentation_feedback *object;
+        uint64_t input_ns;
+    } feedback[8];
     struct motion motion;
     struct hit fader;
     struct wl_keyboard *keyboard;
@@ -276,10 +291,12 @@ static unsigned resize_edge(const struct view *v) {
                                                 : 0;
     return horizontal | vertical;
 }
-static uint64_t motion_ms(void) {
+// Input and animation share CLOCK_MONOTONIC in fractional milliseconds.
+static double motion_ms(void) { return scroll_clock(); }
+static uint64_t monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 static void hover(struct view *v) {
     if (v->a->motion)
@@ -437,6 +454,7 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         int64_t steps = amount / unit;
         s->remainder = amount % unit;
         if (steps) {
+            if (v->stats && !v->input_ns) v->input_ns = monotonic_ns();
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
             if (menu)
                 sheet_scroll(a, by, wheel, motion_ms());
@@ -632,6 +650,62 @@ static void pong(void *d, struct xdg_wm_base *wm, uint32_t serial) {
     xdg_wm_base_pong(wm, serial);
 }
 static const struct xdg_wm_base_listener wm_listen = {.ping = pong};
+static void clock_used(void *d, struct wp_presentation *p, uint32_t clock) {
+    (void)p;
+    ((struct view *)d)->monotonic = clock == CLOCK_MONOTONIC;
+}
+static const struct wp_presentation_listener presentation_listen = {.clock_id = clock_used};
+static void feedback_done(struct feedback *f) {
+    wp_presentation_feedback_destroy(f->object);
+    f->object = NULL;
+}
+static void feedback_output(void *d, struct wp_presentation_feedback *f, struct wl_output *o) {
+    (void)d, (void)f, (void)o;
+}
+static void feedback_presented(void *d, struct wp_presentation_feedback *fb, uint32_t sec_hi,
+                               uint32_t sec_lo, uint32_t nsec, uint32_t refresh, uint32_t seq_hi,
+                               uint32_t seq_lo, uint32_t flags) {
+    (void)fb, (void)seq_hi, (void)seq_lo, (void)flags;
+    struct feedback *f = d;
+    struct view *v = f->view;
+    uint64_t ns = (((uint64_t)sec_hi << 32) | sec_lo) * 1000000000u + nsec;
+    if (v->monotonic) {
+        scanout_presented(&v->scanout, ns, refresh);
+        if (v->stats && f->input_ns && ns > f->input_ns)
+            stats_add(v->stats, STAT_LATENCY, ns - f->input_ns);
+    }
+    feedback_done(f);
+}
+static void feedback_discarded(void *d, struct wp_presentation_feedback *f) {
+    (void)f;
+    feedback_done(d);
+}
+static const struct wp_presentation_feedback_listener feedback_listen = {
+    .sync_output = feedback_output, .presented = feedback_presented, .discarded = feedback_discarded};
+// Ask for this commit's scanout time. A few frames can be in flight; with
+// every slot taken, the frame goes unmeasured and the grid still holds.
+static struct feedback *request_feedback(struct view *v) {
+    if (!v->presentation) return NULL;
+    for (unsigned i = 0; i < LEN(v->feedback); i++) {
+        struct feedback *f = &v->feedback[i];
+        if (f->object) continue;
+        f->view = v;
+        f->object = wp_presentation_feedback(v->presentation, v->surface);
+        f->input_ns = 0;
+        wp_presentation_feedback_add_listener(f->object, &feedback_listen, f);
+        return f;
+    }
+    return NULL;
+}
+// Sample animation at the predicted scanout of this frame, or without
+// feedback at the frame callback's time, and never move backwards.
+static double animation_time(struct view *v) {
+    double t;
+    if (!v->monotonic || !scanout_sample(&v->scanout, monotonic_ns(), &t))
+        t = (double)frame_sample(&v->frame_time, (uint64_t)motion_ms());
+    if (t < v->animation_ms) t = v->animation_ms;
+    return v->animation_ms = t;
+}
 static void global(void *d, struct wl_registry *r, uint32_t name, const char *type, uint32_t version) {
     struct view *v = d;
     if (!strcmp(type, "wl_compositor") && version >= 4 && !v->compositor)
@@ -645,6 +719,9 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
         v->cursor_manager = wl_registry_bind(r, name, &wp_cursor_shape_manager_v1_interface, 1);
         v->manager_name = name;
         bind_cursor(v);
+    } else if (!strcmp(type, wp_presentation_interface.name) && !v->presentation) {
+        v->presentation = wl_registry_bind(r, name, &wp_presentation_interface, 1);
+        wp_presentation_add_listener(v->presentation, &presentation_listen, v);
     } else if (!strcmp(type, "wl_seat") && version >= 4 && !v->seat) {
         v->legacy_axis = version < WL_POINTER_FRAME_SINCE_VERSION;
         v->seat = wl_registry_bind(r, name, &wl_seat_interface, version < 8 ? version : 8);
@@ -728,7 +805,7 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     struct view *v = d;
     wl_callback_destroy(cb);
     if (cb == v->frame) {
-        frame_tick(&v->frame_time, id, motion_ms());
+        frame_tick(&v->frame_time, id, (uint64_t)motion_ms());
         v->frame = NULL;
         if (v->stats) v->stats->callback = stats_ns();
         if (v->scroll_probe && v->frames == 1)
@@ -768,8 +845,11 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     wl_surface_commit(v->surface);
     v->resize = true;
 }
-// Memory bandwidth, not core count, bounds the fills raster helpers take on.
-// One helper per two logical CPUs, at most four, saturates it.
+// One helper, not one per core. On battery a Ryzen 9 270 drew a frame in
+// 2.0 ms with four helpers but stalled one frame in ten for 20-30 ms: with
+// five cores bursting at once the package hit its power limit and the work
+// crawled. One helper drew in 2.5 ms with no frame over 3.2 ms, and still
+// halves the single-core 4.2 ms. PEAR_RASTER_THREADS overrides the count.
 static unsigned raster_helpers(void) {
     const char *forced = getenv("PEAR_RASTER_THREADS");
     if (forced) {
@@ -778,8 +858,7 @@ static unsigned raster_helpers(void) {
     }
     cpu_set_t set;
     if (sched_getaffinity(0, sizeof set, &set)) return 0;
-    int n = CPU_COUNT(&set) / 2;
-    return n > 4 ? 4 : (unsigned)n;
+    return CPU_COUNT(&set) >= 2;
 }
 static bool present(struct view *v) {
     struct app *a = v->a;
@@ -844,7 +923,7 @@ static bool present(struct view *v) {
     bool partial = v->uploaded && !a->dirty && !animate && compose_progress(a, damage);
     if (!partial) {
         raster_warm();
-        motion_begin(a->motion, frame_sample(&v->frame_time, motion_ms()), a->page, a->controls->sheet,
+        motion_begin(a->motion, animation_time(v), a->page, a->controls->sheet,
                      a->controls->view.reduce_motion, !v->uploaded);
         compose(a);
         hover(v);
@@ -854,6 +933,8 @@ static bool present(struct view *v) {
     if (v->stats && !partial) stats_add(v->stats, STAT_COMPOSE, composed - start);
     v->frame = wl_surface_frame(v->surface);
     wl_callback_add_listener(v->frame, &wake, v);
+    // Requested before the swapchain's commit inside gpu_draw_region.
+    struct feedback *feedback = request_feedback(v);
     gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
     struct preferences *prefs = &a->controls->view;
     prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
@@ -863,6 +944,7 @@ static bool present(struct view *v) {
     if (fd < -1) {
         wl_callback_destroy(v->frame);
         v->frame = NULL;
+        if (feedback) feedback_done(feedback);
         if (animate) a->motion->next = true;
         if (fd == -2) return false;
         if (fd == -3) v->resize = true;
@@ -877,6 +959,14 @@ static bool present(struct view *v) {
         st->submitted = stats_ns();
         stats_add(st, STAT_DRAW, st->submitted - composed);
         if (animate && st->animating) stats_add(st, STAT_INTERVAL, start - st->last_present);
+        if (feedback && !partial) feedback->input_ns = v->input_ns;
+        if (!partial) v->input_ns = 0;
+        struct rusage use;
+        if (!getrusage(RUSAGE_SELF, &use)) {
+            long faults = use.ru_minflt + use.ru_majflt;
+            if (animate && st->animating) stats_add(st, STAT_FAULTS, (uint64_t)(faults - v->faults) * 1000000);
+            v->faults = faults;
+        }
         st->last_present = start;
         st->animating = animate;
         st->presented++;
@@ -895,6 +985,9 @@ static void dispose(struct view *v) {
     if (v->sync_file >= 0) close(v->sync_file);
     if (v->frame) wl_callback_destroy(v->frame);
     if (v->sync) wl_callback_destroy(v->sync);
+    for (unsigned i = 0; i < LEN(v->feedback); i++)
+        if (v->feedback[i].object) feedback_done(&v->feedback[i]);
+    if (v->presentation) wp_presentation_destroy(v->presentation);
     raster_stop();
     if (v->gpu) gpu_close(v->gpu);
     gpu_globals_close();
@@ -1648,6 +1741,12 @@ int main(int argc, char **argv) {
     }
     if (smoke) fprintf(stderr, "Wayland smoke test drew %u frames\n", v.frames);
     stats_print(v.stats, a->width, a->height);
+    if (v.stats)
+        fprintf(stderr, "Animation clock: %s\n",
+                v.monotonic && v.scanout.refresh_ns ? "predicted scanout from presentation feedback"
+                                                    : "frame callbacks (no presentation feedback)");
+    if (v.stats && v.scanout.refresh_ns)
+        fprintf(stderr, "Display refresh: %.3f ms\n", v.scanout.refresh_ns / 1e6);
 out:
     free(v.stats);
 #ifdef PEAR_DBUS

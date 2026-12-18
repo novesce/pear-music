@@ -9,6 +9,7 @@ PROTOCOL_ROOT ?= $(abspath $(dir $(WAYLAND_XML))/../..)
 DECORATION_XML ?= $(PROTOCOL_ROOT)/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
 CURSOR_XML ?= $(PROTOCOL_ROOT)/staging/cursor-shape/cursor-shape-v1.xml
 TABLET_XML ?= $(PROTOCOL_ROOT)/stable/tablet/tablet-v2.xml
+PRESENTATION_XML ?= $(PROTOCOL_ROOT)/stable/presentation-time/presentation-time.xml
 DEPS := wayland-client vulkan libpng freetype2 libjpeg libcurl jansson xkbcommon openssl zlib
 CPPFLAGS += -D_GNU_SOURCE -I. -I$(BUILD) $(shell pkg-config --cflags $(DEPS))
 CFLAGS += -std=c11 -O3 -march=$(ARCH) -mtune=$(TUNE) -flto=auto -fuse-linker-plugin -fno-plt \
@@ -30,7 +31,7 @@ DEPS += dbus-1
 CPPFLAGS += -DPEAR_DBUS
 SRC += media.c
 endif
-OBJ = $(patsubst %.c,$(BUILD)/%.o,$(SRC)) $(BUILD)/xdg.o $(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/assets.o $(BUILD)/pack.o
+OBJ = $(patsubst %.c,$(BUILD)/%.o,$(SRC)) $(BUILD)/xdg.o $(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/presentation.o $(BUILD)/assets.o $(BUILD)/pack.o
 -include vk.mk
 .PHONY: all clean shaders check pgo-generate pgo-use pgo-train
 all: $(BUILD)/pear-native
@@ -63,9 +64,15 @@ $(BUILD)/cursor.c: $(CURSOR_XML) | $(BUILD)
 	wayland-scanner private-code $< $@
 $(BUILD)/tablet.c: $(TABLET_XML) | $(BUILD)
 	wayland-scanner private-code $< $@
-$(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o: $(BUILD)/%.o: $(BUILD)/%.c
+# Presentation feedback times each frame's scanout for animation sampling.
+$(BUILD)/presentation-time.h: $(PRESENTATION_XML) | $(BUILD)
+	wayland-scanner client-header $< $@
+$(BUILD)/presentation.c: $(PRESENTATION_XML) | $(BUILD)
+	wayland-scanner private-code $< $@
+$(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/presentation.o: $(BUILD)/%.o: $(BUILD)/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/main.o: $(BUILD)/decoration.h $(BUILD)/xdg-shell-client-protocol.h $(BUILD)/cursor-shape.h
+$(BUILD)/main.o: $(BUILD)/decoration.h $(BUILD)/xdg-shell-client-protocol.h $(BUILD)/cursor-shape.h \
+	$(BUILD)/presentation-time.h
 $(patsubst %.c,$(BUILD)/%.o,$(wildcard vk*.c)): $(BUILD)/shaders.h
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@

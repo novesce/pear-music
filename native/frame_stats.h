@@ -9,7 +9,10 @@
 #include <time.h>
 
 enum { FRAME_STATS_MAX = 16384 };
-enum frame_series { STAT_INTERVAL, STAT_DISPATCH, STAT_COMPOSE, STAT_DRAW, STAT_GPU, STAT_SERIES };
+// Durations are kept in microseconds. STAT_FAULTS counts page faults per
+// animated frame (stored times 1000 so one formatter serves every series).
+enum frame_series { STAT_INTERVAL, STAT_DISPATCH, STAT_COMPOSE, STAT_DRAW, STAT_GPU, STAT_LATENCY,
+                    STAT_FAULTS, STAT_SERIES };
 struct frame_stats {
     uint64_t last_present, callback, submitted;
     bool animating;
@@ -34,7 +37,8 @@ static int stats_order(const void *a, const void *b) {
 }
 static inline void stats_print(struct frame_stats *s, unsigned width, unsigned height) {
     static const char *names[] = {"frame interval while animating", "callback to draw",
-                                  "CPU compose", "upload and submit", "GPU until fence"};
+                                  "CPU compose", "upload and submit", "GPU until fence",
+                                  "scroll input to scanout", "page faults per frame"};
     if (!s) return;
     fprintf(stderr, "Frame stats at %ux%u: %u frames, %u retried for want of a swapchain image\n",
             width, height, s->presented, s->skipped);
@@ -43,8 +47,9 @@ static inline void stats_print(struct frame_stats *s, unsigned width, unsigned h
         if (!n) continue;
         qsort(s->us[k], n, sizeof s->us[k][0], stats_order);
         const uint32_t *v = s->us[k];
-        fprintf(stderr, "  %-31s n=%-5u p50 %6.2f  p90 %6.2f  p99 %6.2f  max %6.2f ms\n", names[k], n,
-                v[n / 2] / 1e3, v[n * 9 / 10] / 1e3, v[n * 99 / 100] / 1e3, v[n - 1] / 1e3);
+        fprintf(stderr, "  %-31s n=%-5u p50 %6.2f  p90 %6.2f  p95 %6.2f  p99 %6.2f  max %6.2f%s\n",
+                names[k], n, v[n / 2] / 1e3, v[n * 9 / 10] / 1e3, v[n * 95 / 100] / 1e3,
+                v[n * 99 / 100] / 1e3, v[n - 1] / 1e3, k == STAT_FAULTS ? "" : " ms");
         if (k == STAT_INTERVAL) {
             unsigned over = 0, double_ = 0;
             for (unsigned i = 0; i < n; i++) {
