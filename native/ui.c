@@ -71,8 +71,11 @@ struct graphics {
     bool scaled_failed;
     int font;
     unsigned last_w, last_h;
-    bool last_vivid;
+    bool last_vivid, accent_light;
+    int last_backdrop;
     float reveal; // the immersive view's colour coming through, 0 to 1
+    uint32_t accent, art_accent; // this frame's accent; the one from the cover
+    char accent_cover[768];
     struct {
         int left, right, height, offset, index, total, nhits;
         bool recording;
@@ -134,11 +137,12 @@ static int clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 #define COLOR(field) (a->controls->theme.value[field])
 #define PAINT(field, opacity) ((COLOR(field) & 0xffffffu) | ((uint32_t)(opacity) << 24))
 #define WHITE COLOR(TEXT_INK)
-#define LIME a->accent
-#define GRAY COLOR(MUTED_INK)
+#define LIME (a->ui->accent ? a->ui->accent : a->accent)
+#define CONTRAST (a->controls->view.contrast)
+#define GRAY (CONTRAST ? PAINT(TEXT_INK, 225) : COLOR(MUTED_INK))
 #define DARK (a->controls->theme.light ? 0xffffffffu : RGBA(17, 23, 13, 255))
-#define FAINT PAINT(TEXT_INK, 16)
-#define EDGE PAINT(TEXT_INK, 28)
+#define FAINT PAINT(TEXT_INK, CONTRAST ? 44 : 16)
+#define EDGE PAINT(TEXT_INK, CONTRAST ? 66 : 28)
 static float lerp(float a, float b, float t) { return a + (b - a) * t; }
 // Pre-filter the artwork into a bounded color field before any magnification.
 static void colors(struct graphics *g, const struct art *cover) {
@@ -200,9 +204,13 @@ static void aurora(struct app *a, bool vivid) {
     int strength = a->glass ? a->intensity : 0;
     if (g->last_w == a->width && g->last_h == a->height && g->last_accent == LIME &&
         g->last_background == COLOR(WINDOW_FILL) && g->intensity == strength &&
-        g->last_vivid == vivid && !strcmp(g->last_cover, url))
+        g->last_vivid == vivid && g->last_backdrop == a->controls->view.backdrop &&
+        !strcmp(g->last_cover, url))
         return;
     g->last_vivid = vivid;
+    g->last_backdrop = a->controls->view.backdrop;
+    // Full-window brightness, 50 by default: 0 is black, 100 twice as bright.
+    const float bright = a->controls->view.backdrop / 50.f;
     g->last_w = a->width;
     g->last_h = a->height;
     g->last_accent = LIME;
@@ -236,9 +244,10 @@ static void aurora(struct app *a, bool vivid) {
                 }
                 // Behind full-window lyrics the artwork's colour is the
                 // whole backdrop: saturated, dimmed, darker at the foot.
-                float grey = (field[0] + field[1] + field[2]) / 3, dim = .6f * (1 - .32f * v);
+                float grey = (field[0] + field[1] + field[2]) / 3, dim = .6f * (1 - .32f * v) * bright;
                 // Pale covers still leave white lyrics room to read.
-                if (grey * dim > 84) dim = 84 / grey;
+                float cap = bright <= 1 ? 84 * bright : 84 + 50 * (bright - 1);
+                if (grey * dim > cap) dim = cap / grey;
                 for (int k = 0; k < 3; k++) {
                     float value = vivid ? port_clamp((grey + (field[k] - grey) * 1.9f) * dim, 0, 255)
                                         : lerp(base[k], field[k], lum * 1.6f);
@@ -695,6 +704,7 @@ static int text(struct app *a, int x, int baseline, int width, int px, uint32_t 
                 bool bold) {
     struct graphics *g = a->ui;
     if (g->clip_bottom && (baseline + px < g->clip_top || baseline - px > g->clip_bottom)) return 0;
+    bold |= a->controls->view.bold;
     int font_size = pixels(a, px), pixelbase = pixels(a, baseline);
     int top = pixels(a, g->clip_top),
         bottom = g->clip_bottom ? pixels(a, g->clip_bottom) : (int)a->height;
@@ -963,7 +973,13 @@ static void pill(struct app *a, int x, int y, int w, const char *name, enum acti
 }
 static void deck(struct app *a, int w, int h) {
     int x = w / 2, y = h - 70, cy = y - 2;
-    glass(a, 12, h - 104, w - 24, 92, 34, PLAYER_FILL);
+    const struct preferences *p = &a->controls->view;
+    // Floating, the bar is a pill inset from the window; docked, it runs
+    // edge to edge along the foot. The controls stay where they are.
+    if (p->docked_player)
+        glass(a, 0, h - 104, w, 104, 0, PLAYER_FILL);
+    else
+        glass(a, 12, h - 104, w - 24, 92, 46 * p->player_round / 100, PLAYER_FILL);
     if (a->have_song)
         art(a, &a->current, 45, y - 16, 56, -1);
     else {
@@ -1020,7 +1036,14 @@ enum { BAR = 78 };
 static int side_width(int w) { return w >= 1180 ? 236 : 212; }
 static int words_width(int w) { return clamp(w * 27 / 100, 300, 420); }
 static bool words_shown(const struct app *a, int w, int h) {
-    return a->controls->view.lyrics && !a->mini && w >= 800 && h >= 560;
+    const struct preferences *p = &a->controls->view;
+    if (p->hide_empty && (!a->have_song || !lyrics_count(a))) return false;
+    return p->lyrics && !a->mini && w >= 800 && h >= 560;
+}
+// Lyric sizes from Preferences, in percent of the column's own.
+static int lyric_scale(const struct app *a, int size) {
+    static const int scale[] = {85, 100, 118, 136};
+    return size * scale[clamp(a->controls->view.lyric_size, 0, 3)] / 100;
 }
 // The page sits between the sidebar and the lyrics. When the window is too
 // narrow to give the page 480 px, the lyrics float over it instead.
@@ -1269,7 +1292,7 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
                                                            (*s->id && !strcmp(s->id, a->current.id))));
         if (idx == l->selected || active)
             box(a, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, 14,
-                active ? PAINT(ACCENT_INK, 30) : FAINT);
+                active ? (LIME & 0xffffffu) | 30u << 24 : FAINT);
         feedback(a, ROW, idx, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, 14);
         char num[16], duration[16] = "";
         snprintf(num, sizeof num, "%d", idx + 1);
@@ -1470,7 +1493,9 @@ static void discover(struct app *a, int x, int end, int h) {
     country(a, place);
     snprintf(title, sizeof title, "Top songs in %s", place);
     // Bold 32 px runs about 18 px a character. Drop the place before it clips.
-    text(a, x, y, w - 150, 32, WHITE, (int)strlen(title) * 18 <= w - 150 ? title : "Top songs", true);
+    int heading_px = a->controls->view.small_titles ? 26 : 32;
+    text(a, x, y, w - 150, heading_px, WHITE,
+         (int)strlen(title) * heading_px * 9 / 16 <= w - 150 ? title : "Top songs", true);
     text(a, end - 92, y - 4, 84, 14, GRAY, "See all 50", false);
     tool(a, end - 8, y - 9, ICON_RIGHT, GRAY, TAB, TOP);
     reg(a, end - 112, y - 27, 112, 38, TAB, TOP);
@@ -1485,7 +1510,8 @@ static void discover(struct app *a, int x, int end, int h) {
         tool(a, left + size - 16, y + size + 28, ICON_DOWNLOAD, GRAY, SAVE_COPY, j);
     }
     if (l->n > num + 1) {
-        text(a, x, more + remaining, w, 30, WHITE, "Also in the Top 50", true);
+        text(a, x, more + remaining, w, a->controls->view.small_titles ? 24 : 30, WHITE, "Also in the Top 50",
+             true);
         int travel = offset - collapse;
         g->clip_top = row_top + remaining;
         if (g->clip_top < bottom) {
@@ -1729,7 +1755,9 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
     int device = pixels(a, size);
     lay_out(a, pixels(a, wrap), device, line, gap);
     if (!lay.verses) return false;
-    double t = lyric_clock(a);
+    const struct preferences *p = &a->controls->view;
+    // A positive offset brings the lyrics in earlier.
+    double t = lyric_clock(a) + p->lyric_offset / 1000.0;
     bool timed = lyrics_time(a, 0) >= 0;
     int now = timed ? verse_now(a, t) : -1;
     // Draw every frame from just before the next line is due, so it turns
@@ -1768,8 +1796,13 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
         float progress = j < now ? 1 : j > now || end <= start ? 0 : port_clamp((float)((t - start) / (end - start)), 0, 1);
         if (j == now && a->playing && progress > 0 && progress < 1) moving = true;
         bool hot = m && v->lyric >= 0 && motion_same(m->hot, LYRICS_LINE, v->lyric, x + 8, top + v->height / 2);
-        int base = !timed ? 205 : j < now ? 105 : 125;
+        int base = !timed ? 205 : j < now ? (CONTRAST ? 170 : 105) : CONTRAST ? 180 : 125;
         if (hot) base = 215;
+        // Sung lines can leave: the last one fades as the next arrives.
+        if (p->drop_sung && j < now && !hot) {
+            if (j < now - 1 || on <= 0) continue;
+            base = 0;
+        }
         if (v->dots) {
             if (j == now && a->playing) moving = true;
             // Shapes take the column's edge fade at their centre.
@@ -1792,6 +1825,14 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
                 done += lay.row_width[i];
             }
         }
+        if (hot && timed && !p->no_times) {
+            // The line's time, to show where a click will take the song.
+            char when[16];
+            stamp(when, lyrics_time(a, v->lyric));
+            int cw = 14 + 8 * (int)strlen(when), cy = top + line / 2;
+            box(a, x + w - cw, cy - 13, cw, 26, 13, PAINT(PANEL_FILL, 236));
+            text(a, x + w - cw + 8, cy + 5, cw - 10, 13, WHITE, when, true);
+        }
         if (v->lyric >= 0 && timed) reg(a, x - 8, top - gap / 2, w + 8, v->height + gap, LYRICS_LINE, v->lyric);
     }
     g->clip_top = saved_top;
@@ -1806,7 +1847,7 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
         reg(a, x, y, width, height, PANEL_BLOCK, 0);
     }
     glass(a, x, y, width, height, 27, SIDE_FILL);
-    int pad = 26, size = clamp((width - 2 * pad) * 9 / 100, 22, 30);
+    int pad = 26, size = lyric_scale(a, clamp((width - 2 * pad) * 9 / 100, 22, 30));
     if (!a->have_song) {
         text(a, x + pad, y + 54, width - 2 * pad, 15, GRAY, "Play a song to see its lyrics.", false);
         return;
@@ -1830,10 +1871,14 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
     reg(a, 0, 0, w, 64, TITLEBAR, 0);
     tool(a, w - 45, 43, ICON_CLOSE, WHITE, DISMISS, 0);
     if (!a->have_song) return;
-    bool beside = w >= 900;
+    // With no lyrics to show, and Preferences saying to hide them, the
+    // song takes the middle of the window.
+    bool alone = a->controls->view.hide_empty && !lyrics_count(a);
+    bool beside = w >= 900 || alone;
     int lx = 64, lw = w - 128, ly = 84, lh = h - 124;
     if (beside) {
-        int column = w * 42 / 100, s = clamp(h * 46 / 100 < column - 96 ? h * 46 / 100 : column - 96, 180, 520);
+        int column = alone ? w - 48 : w * 42 / 100;
+        int s = clamp(h * 46 / 100 < column - 96 ? h * 46 / 100 : column - 96, 180, 520);
         int left = column / 2 + 24 - s / 2, top = (h - s) / 2 - 70;
         art(a, &a->current, left, top, s, -1);
         int ty = top + s + 40;
@@ -1861,6 +1906,7 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         lw = w - lx - 72;
         ly = 40;
         lh = h - 80;
+        if (alone) return;
     } else {
         text(a, 64, 52, w - 160, 20, WHITE, a->current.name, true);
         text(a, 64, 74, w - 160, 15, GRAY, a->current.artist, false);
@@ -1871,7 +1917,7 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         text(a, lx, ly + lh / 3, lw, 26, WHITE, "No lyrics for this song", true);
         return;
     }
-    int size = clamp(lw * 7 / 100, 30, 52);
+    int size = lyric_scale(a, clamp(lw * 7 / 100, 30, 52));
     if (lyric_column(a, lx, ly, lw, lh, size, .3f) && a->motion) a->motion->next = true;
 }
 static void sheet(struct app *a, int w, int h) {
@@ -1979,10 +2025,11 @@ static void sheet(struct app *a, int w, int h) {
         if (accent || (c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS)) {
             box(a, x + 34, top + 11, 22, 22, 11, EDGE);
             box(a, x + 35, top + 12, 20, 20, 10, accent ? (uint32_t)o->argument : c->paint[n - 1]);
-        } else
+        } else if (!c->view.plain_menus)
             icon(a, x + 45, top + 22, 18, o->icon, GRAY);
         int len = *o->detail ? clamp((int)strlen(o->detail) * 8 + 9, 49, panel / 2 - 27) : 0;
-        text(a, x + 65, top + 27, panel - 111 - len, 15, WHITE, o->title, true);
+        int inset = c->view.plain_menus && !accent && !(c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS) ? 27 : 0;
+        text(a, x + 65 - inset, top + 27, panel - 111 - len + inset, 15, WHITE, o->title, true);
         if (len) text(a, x + panel - 38 - len, top + 27, len, 13, GRAY, o->detail, false);
         reg(a, x + 22, top, panel - 44, 43, MENU_CHOICE, n);
     }
@@ -2058,22 +2105,41 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         snprintf(length, sizeof length, " · %ld min", total / 60);
     snprintf(detail, sizeof detail, "%s%s%d %s%s", album ? l->songs[0].artist : "", album ? " · " : "", l->n,
              l->n == 1 ? "song" : "songs", length);
-    int by = y + s - 40, font = clamp(tw / 14, 28, 44);
+    // Play and Shuffle sit under the title, or as round buttons in the
+    // top-right corner when Preferences ask and the header has room.
+    int pills = a->page == LIBRARY ? 237 : a->page == PLAYLISTS ? 119 : a->page == SMART ? 131 : 0;
+    bool corner = a->controls->view.header_right && tw >= pills + 320;
+    int by = corner ? y + s : y + s - 40;
+    int font = a->controls->view.small_titles ? clamp(tw / 18, 24, 30) : clamp(tw / 14, 28, 44);
     text(a, tx, by - 42 - font - 8, tw, 12, GRAY, kind, true);
     text(a, tx, by - 42, tw, font, WHITE, title, true);
     text(a, tx, by - 16, tw, 14, GRAY, detail, false);
+    if (corner) {
+        int px = end - 92, sx = end - 44;
+        box(a, px, y - 3, 44, 44, 22, LIME);
+        feedback(a, ROW, 0, px, y - 3, 44, 44, 22);
+        icon(a, px + 23, y + 19, 18, ICON_PLAY, DARK);
+        reg(a, px, y - 3, 44, 44, ROW, 0);
+        box(a, sx, y - 3, 44, 44, 22, PAINT(TEXT_INK, a->glass ? 24 : 32));
+        feedback(a, SHUFFLE_PLAY, 0, sx, y - 3, 44, 44, 22);
+        icon(a, sx + 22, y + 19, 18, ICON_SHUFFLE, LIME);
+        reg(a, sx, y - 3, 44, 44, SHUFFLE_PLAY, 0);
+        end -= 104;
+    }
     // Play from the top, or shuffle the whole list.
-    box(a, tx, by, 112, 40, 20, LIME);
-    feedback(a, ROW, 0, tx, by, 112, 40, 20);
-    icon(a, tx + 28, by + 20, 17, ICON_PLAY, DARK);
-    text(a, tx + 46, by + 26, 56, 15, DARK, "Play", true);
-    reg(a, tx, by, 112, 40, ROW, 0);
-    int sx = tx + 124;
-    box(a, sx, by, 128, 40, 20, PAINT(TEXT_INK, a->glass ? 24 : 32));
-    feedback(a, SHUFFLE_PLAY, 0, sx, by, 128, 40, 20);
-    icon(a, sx + 28, by + 20, 17, ICON_SHUFFLE, LIME);
-    text(a, sx + 46, by + 26, 74, 15, WHITE, "Shuffle", true);
-    reg(a, sx, by, 128, 40, SHUFFLE_PLAY, 0);
+    if (!corner) {
+        box(a, tx, by, 112, 40, 20, LIME);
+        feedback(a, ROW, 0, tx, by, 112, 40, 20);
+        icon(a, tx + 28, by + 20, 17, ICON_PLAY, DARK);
+        text(a, tx + 46, by + 26, 56, 15, DARK, "Play", true);
+        reg(a, tx, by, 112, 40, ROW, 0);
+        int sx = tx + 124;
+        box(a, sx, by, 128, 40, 20, PAINT(TEXT_INK, a->glass ? 24 : 32));
+        feedback(a, SHUFFLE_PLAY, 0, sx, by, 128, 40, 20);
+        icon(a, sx + 28, by + 20, 17, ICON_SHUFFLE, LIME);
+        text(a, sx + 46, by + 26, 74, 15, WHITE, "Shuffle", true);
+        reg(a, sx, by, 128, 40, SHUFFLE_PLAY, 0);
+    }
     switch (a->page) {
     case LIBRARY:
         pill(a, end - 241, y, 109, "Collections", LIBRARY_LIST, 0);
@@ -2136,7 +2202,7 @@ static void tracks(struct app *a, int x, int end, int h) {
     if (a->page == PLAYLISTS && playlist_active(a) >= 0) title = playlist_name(a, playlist_active(a));
     int tw = w - 152;
     if (a->page == LIBRARY) tw -= 125;
-    text(a, x, 135, tw, tw < 320 ? 31 : 43, WHITE, title, true);
+    text(a, x, 135, tw, a->controls->view.small_titles ? 28 : tw < 320 ? 31 : 43, WHITE, title, true);
     switch (a->page) {
     case LIBRARY:
         pill(a, end - 241, 102, 109, "Collections", LIBRARY_LIST, 0);
@@ -2243,7 +2309,56 @@ static void clear_overlay(struct app *a) {
     fill_rect(a, 0, 0, (int)a->width, (int)a->height, 0);
 }
 #include "preferences_view.h"
+// The accent drawn from the playing song's cover: its most common vivid
+// hue, set light on dark themes and deep on light ones so the ink on it
+// stays readable. A grey cover keeps the chosen accent.
+static uint32_t cover_accent(const struct art *art, bool light) {
+    enum { BINS = 24 };
+    float weight[BINS] = {0}, chroma_sum[BINS] = {0};
+    for (int i = 0; i < COVER * COVER; i += 7) {
+        uint32_t c = art->pixels[i];
+        float r = (c & 255) / 255.f, g = (c >> 8 & 255) / 255.f, b = (c >> 16 & 255) / 255.f;
+        float hi = fmaxf(r, fmaxf(g, b)), lo = fminf(r, fminf(g, b)), chroma = hi - lo;
+        if (chroma < .14f || hi < .18f) continue;
+        float hue = hi == r ? fmodf((g - b) / chroma + 6, 6) : hi == g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
+        int bin = (int)(hue / 6 * BINS) % BINS;
+        weight[bin] += chroma * hi;
+        chroma_sum[bin] += chroma * chroma * hi;
+    }
+    int best = -1;
+    float most = 40;
+    for (int k = 0; k < BINS; k++) {
+        float w = weight[k] + .5f * (weight[(k + 1) % BINS] + weight[(k + BINS - 1) % BINS]);
+        if (w > most) most = w, best = k;
+    }
+    if (best < 0) return 0;
+    float hue = (best + .5f) * 6 / BINS, sat = port_clamp(.3f + chroma_sum[best] / weight[best], .5f, .85f);
+    float l = light ? .38f : .7f, c = (1 - fabsf(2 * l - 1)) * sat;
+    float x = c * (1 - fabsf(fmodf(hue, 2) - 1)), m = l - c / 2, rgb[3] = {0};
+    int sector = (int)hue % 6;
+    const int order[6][3] = {{0, 1, 2}, {1, 0, 2}, {1, 2, 0}, {2, 1, 0}, {2, 0, 1}, {0, 2, 1}};
+    // order[s] names which channel takes c, x and 0 in each sixth of the wheel.
+    rgb[order[sector][0]] = c;
+    rgb[order[sector][1]] = x;
+    rgb[order[sector][2]] = 0;
+    return RGBA(lroundf((rgb[0] + m) * 255), lroundf((rgb[1] + m) * 255), lroundf((rgb[2] + m) * 255), 255);
+}
+static void pick_accent(struct app *a) {
+    struct graphics *g = a->ui;
+    g->accent = a->accent;
+    if (!a->controls->view.adaptive || !a->have_song) return;
+    bool light = a->controls->theme.light;
+    const struct art *art = *a->current.art ? cover(a, &a->current) : NULL;
+    // While the next cover loads, the last song's colour stays.
+    if (art && art->ready && art->pixels && (strcmp(g->accent_cover, art->url) || g->accent_light != light)) {
+        COPY(g->accent_cover, art->url);
+        g->accent_light = light;
+        g->art_accent = cover_accent(art, light);
+    }
+    if (g->art_accent) g->accent = g->art_accent;
+}
 void compose(struct app *a) {
+    pick_accent(a);
     clear_overlay(a);
     a->count = 0;
     a->nhits = 0;

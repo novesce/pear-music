@@ -1583,6 +1583,15 @@ static bool offscreen(struct view *v, bool picture) {
     // shows them full-window.
     // PEAR_SNAPSHOT_FAVORITES=1 fills Pear favorites with the chart to show
     // a collection page.
+    // PEAR_SNAPSHOT_STYLE='{"boldText":true}' applies appearance settings
+    // and PEAR_SNAPSHOT_PREFS_AT=px scrolls Preferences, to check options.
+    const char *look = picture ? getenv("PEAR_SNAPSHOT_STYLE") : NULL;
+    if (look) {
+        json_t *j = json_loads(look, 0, NULL);
+        if (json_is_object(j)) preferences_read(a, j, false);
+        json_decref(j);
+    }
+    if (picture && getenv("PEAR_SNAPSHOT_PREFS_AT")) a->controls->view.scroll = atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
     if (picture && getenv("PEAR_SNAPSHOT_FAVORITES") && a->tabs[a->page].n) {
         a->tabs[FAVORITES] = a->tabs[a->page];
         a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;

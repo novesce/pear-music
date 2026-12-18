@@ -36,6 +36,9 @@ void preferences_defaults(struct app *a) {
     p->sidebar = 50;
     p->saved_look = 2;
     p->can_blend = true;
+    p->player_round = 74;
+    p->lyric_size = 1;
+    p->backdrop = 50;
     a->diffusion = 50;
 }
 void preferences_read(struct app *a, json_t *j, bool initial) {
@@ -50,6 +53,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
             if (v >= 0 && v <= 1) a->volume = v;
         }
         p->no_history = json_is_false(json_object_get(j, "historyEnabled"));
+        p->lyric_offset = number(j, "lyricOffsetMs", -3000, 3000, 0) / 100 * 100;
         json_t *profiles = json_object_get(j, "appearanceProfiles");
         if (json_is_array(profiles) && json_array_size(profiles) <= 16)
             p->profiles = json_incref(profiles);
@@ -58,6 +62,19 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
     p->lyrics = json_is_true(json_object_get(j, "lyricsPanel"));
     p->translucent = json_is_true(json_object_get(j, "translucent"));
+    p->docked_player = json_is_false(json_object_get(j, "floatingPlayer"));
+    p->player_round = number(j, "playerRoundness", 0, 100, 74);
+    p->small_titles = json_is_false(json_object_get(j, "largeTitles"));
+    p->header_right = json_is_true(json_object_get(j, "headerActionsRight"));
+    p->plain_menus = json_is_false(json_object_get(j, "menuIcons"));
+    p->adaptive = json_is_true(json_object_get(j, "adaptiveAccent"));
+    p->lyric_size = number(j, "lyricSize", 0, 3, 1);
+    p->drop_sung = json_is_false(json_object_get(j, "keepSungLyrics"));
+    p->no_times = json_is_false(json_object_get(j, "lyricTimes"));
+    p->hide_empty = json_is_true(json_object_get(j, "hideEmptyLyrics"));
+    p->backdrop = number(j, "immersiveBrightness", 0, 100, 50);
+    p->bold = json_is_true(json_object_get(j, "boldText"));
+    p->contrast = json_is_true(json_object_get(j, "highContrast"));
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
     p->sidebar = number(j, "sidebarOpacity", 0, 100, 50);
@@ -97,6 +114,19 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("translucent", p->translucent);
     FLAG("reduceMotion", p->reduce_motion);
     FLAG("compact", p->compact);
+    FLAG("floatingPlayer", !p->docked_player);
+    NUM("playerRoundness", p->player_round);
+    FLAG("largeTitles", !p->small_titles);
+    FLAG("headerActionsRight", p->header_right);
+    FLAG("menuIcons", !p->plain_menus);
+    FLAG("adaptiveAccent", p->adaptive);
+    NUM("lyricSize", p->lyric_size);
+    FLAG("keepSungLyrics", !p->drop_sung);
+    FLAG("lyricTimes", !p->no_times);
+    FLAG("hideEmptyLyrics", p->hide_empty);
+    NUM("immersiveBrightness", p->backdrop);
+    FLAG("boldText", p->bold);
+    FLAG("highContrast", p->contrast);
 #undef NUM
 #undef FLAG
 }
@@ -106,6 +136,7 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "scrollSpeed", json_integer(p->scroll_speed));
     json_object_set_new(j, "historyEnabled", json_boolean(!p->no_history));
     json_object_set_new(j, "rememberVolume", json_boolean(p->remember));
+    json_object_set_new(j, "lyricOffsetMs", json_integer(p->lyric_offset));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
 }
@@ -267,6 +298,12 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
     case PR_DIFFUSION:
         a->diffusion = n;
         break;
+    case PR_PLAYER_ROUND:
+        p->player_round = n;
+        break;
+    case PR_BACKDROP:
+        p->backdrop = n;
+        break;
     default:
         return;
     }
@@ -333,6 +370,50 @@ void preferences_action(struct app *a, int id) {
             break;
         case PR_HERO:
             p->hide_hero = !p->hide_hero;
+            break;
+        case PR_FLOATING:
+            p->docked_player = !p->docked_player;
+            break;
+        case PR_TITLES:
+            p->small_titles = !p->small_titles;
+            break;
+        case PR_HEADER_BELOW:
+        case PR_HEADER_RIGHT:
+            p->header_right = id == PR_HEADER_RIGHT;
+            break;
+        case PR_MENU_ICONS:
+            p->plain_menus = !p->plain_menus;
+            break;
+        case PR_ADAPTIVE:
+            p->adaptive = !p->adaptive;
+            break;
+        case PR_EARLIER:
+        case PR_LATER:
+            p->lyric_offset = clamp(p->lyric_offset + (id == PR_EARLIER ? 100 : -100), -3000, 3000);
+            break;
+        case PR_ON_TIME:
+            p->lyric_offset = 0;
+            break;
+        case PR_LYRIC_SIZE:
+        case PR_LYRIC_SIZE + 1:
+        case PR_LYRIC_SIZE + 2:
+        case PR_LYRIC_SIZE + 3:
+            p->lyric_size = id - PR_LYRIC_SIZE;
+            break;
+        case PR_SUNG:
+            p->drop_sung = !p->drop_sung;
+            break;
+        case PR_TIMES:
+            p->no_times = !p->no_times;
+            break;
+        case PR_HIDE_EMPTY:
+            p->hide_empty = !p->hide_empty;
+            break;
+        case PR_BOLD:
+            p->bold = !p->bold;
+            break;
+        case PR_CONTRAST:
+            p->contrast = !p->contrast;
             break;
         case PR_ZOOM:
             open_menu(a, PREF_SCALE);

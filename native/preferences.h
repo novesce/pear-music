@@ -12,6 +12,11 @@ struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
     bool fine, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
     bool filtering, shortcut_here, remember, no_history;
+    // Interface options. Most are stored the other way round so that an
+    // empty settings file means the defaults.
+    bool docked_player, small_titles, header_right, plain_menus, adaptive;
+    bool drop_sung, no_times, hide_empty, bold, contrast;
+    int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -47,6 +52,23 @@ enum preference_id {
     PR_REMOVE,
     PR_CONFIRM_REMOVE,
     PR_APPLY,
+    PR_FLOATING,
+    PR_PLAYER_ROUND,
+    PR_TITLES,
+    PR_HEADER_BELOW,
+    PR_HEADER_RIGHT,
+    PR_MENU_ICONS,
+    PR_ADAPTIVE,
+    PR_EARLIER,
+    PR_LATER,
+    PR_ON_TIME,
+    PR_LYRIC_SIZE, // four sizes follow
+    PR_SUNG = PR_LYRIC_SIZE + 4,
+    PR_TIMES,
+    PR_HIDE_EMPTY,
+    PR_BACKDROP,
+    PR_BOLD,
+    PR_CONTRAST,
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,

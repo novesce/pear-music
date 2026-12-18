@@ -36,7 +36,8 @@ static void pref_switch(struct app *a, int x, int y, int width, const char *titl
     reg(a, x, y - 16, width, 32, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg);
 }
 static void pref_slider(struct app *a, int x, int y, int width, const char *title, int amount, int id) {
-    int start = x + ((id == PR_OPACITY || id == PR_SIDEBAR) ? 139 : 113), len = width - (start - x) - 61;
+    bool wide = id == PR_OPACITY || id == PR_SIDEBAR || id == PR_PLAYER_ROUND || id == PR_BACKDROP;
+    int start = x + (wide ? 139 : 113), len = width - (start - x) - 61;
     int min = id == PR_OPACITY ? 55 : id == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
     int pos = (amount - min) * len / (100 - min);
     char label[12];
@@ -47,6 +48,80 @@ static void pref_slider(struct app *a, int x, int y, int width, const char *titl
     box(a, start, y - 2, pos, 4, 2, LIME);
     knob(a, start + pos, y, 16, a->glass ? 0xffffffffu : LIME);
     reg(a, start - 8, y - 15, len + 16, 30, PREF_SLIDER, id);
+}
+// A row of choices, one of them selected, like a segmented control.
+static void pref_choice(struct app *a, int x, int y, int width, const char *title, const char *const *labels,
+                        int n, int selected, int first) {
+    int bar = clamp(n * 84, 150, width - 140), bx = x + width - bar;
+    text(a, x, y + 5, bx - x - 12, 15, WHITE, title, false);
+    highlight(a, bx, y - 18, bar, 36, 18, PAINT(TEXT_INK, 20));
+    for (int i = 0; i < n; i++) {
+        int left = bx + 3 + (bar - 6) * i / n, len = (bar - 6) * (i + 1) / n - (bar - 6) * i / n;
+        bool on = i == selected;
+        if (on) highlight(a, left, y - 15, len, 30, 15, PAINT(TEXT_INK, 46));
+        int lw = ui_coord(a, advance(a, labels[i], labels[i] + strlen(labels[i]), pixels(a, 13)) / (int)a->scale);
+        text(a, left + (len - lw) / 2, y + 5, len - 4, 13, on ? WHITE : GRAY, labels[i], on);
+        reg(a, left, y - 18, len, 36, PREF_ACTION, first + i);
+    }
+}
+// Nudges the lyrics a tenth of a second at a time; the value resets them.
+static void pref_offset(struct app *a, int x, int y, int width) {
+    int ms = a->controls->view.lyric_offset, end = x + width;
+    char value[32] = "On time";
+    if (ms) snprintf(value, sizeof value, "%d.%d s %s", abs(ms) / 1000, abs(ms) / 100 % 10, ms > 0 ? "earlier" : "later");
+    text(a, x, y + 5, width - 250, 15, WHITE, "Timing", false);
+    int vw = 124, minus = end - 36 - 8 - vw - 8 - 36;
+    box(a, minus, y - 18, 36, 36, 18, EDGE);
+    feedback(a, PREF_ACTION, PR_LATER, minus, y - 18, 36, 36, 18);
+    box(a, minus + 12, y - 1, 12, 2, 1, WHITE);
+    reg(a, minus, y - 18, 36, 36, PREF_ACTION, PR_LATER);
+    int lw = ui_coord(a, advance(a, value, value + strlen(value), pixels(a, 14)) / (int)a->scale);
+    int vx = minus + 44;
+    text(a, vx + (vw - lw) / 2, y + 5, vw, 14, ms ? LIME : GRAY, value, ms != 0);
+    reg(a, vx, y - 18, vw, 36, PREF_ACTION, PR_ON_TIME);
+    box(a, end - 36, y - 18, 36, 36, 18, EDGE);
+    feedback(a, PREF_ACTION, PR_EARLIER, end - 36, y - 18, 36, 36, 18);
+    icon(a, end - 18, y, 14, ICON_PLUS, WHITE);
+    reg(a, end - 36, y - 18, 36, 36, PREF_ACTION, PR_EARLIER);
+}
+static int layout_height(const struct app *a) { return a->controls->view.docked_player ? 278 : 318; }
+static void pref_layout(struct app *a, int x, int y, int w) {
+    const struct preferences *p = &a->controls->view;
+    static const char *const places[] = {"Below title", "Top right"};
+    pref_card(a, x, y, w, layout_height(a), "Layout");
+    x += 21;
+    w -= 42;
+    y += 84;
+    pref_switch(a, x, y, w, "Floating player", !p->docked_player, PR_FLOATING);
+    if (!p->docked_player) {
+        y += 40;
+        pref_slider(a, x, y, w, "Player roundness", p->player_round, PR_PLAYER_ROUND);
+    }
+    pref_switch(a, x, y + 40, w, "Large page titles", !p->small_titles, PR_TITLES);
+    pref_choice(a, x, y + 80, w, "Play and Shuffle", places, 2, p->header_right, PR_HEADER_BELOW);
+    pref_switch(a, x, y + 120, w, "Icons in menus", !p->plain_menus, PR_MENU_ICONS);
+    pref_switch(a, x, y + 160, w, "Accent color from artwork", p->adaptive, PR_ADAPTIVE);
+}
+enum { LYRICS_CARD = 344, ACCESS_CARD = 158 };
+static void pref_lyrics(struct app *a, int x, int y, int w) {
+    const struct preferences *p = &a->controls->view;
+    static const char *const sizes[] = {"Small", "Default", "Large", "Largest"};
+    pref_card(a, x, y, w, LYRICS_CARD, "Lyrics");
+    x += 21;
+    w -= 42;
+    pref_offset(a, x, y + 84, w);
+    text(a, x, y + 116, w, 13, GRAY, "Use this when lines change before or after they are sung.", false);
+    pref_choice(a, x, y + 150, w, "Text size", sizes, 4, p->lyric_size, PR_LYRIC_SIZE);
+    pref_switch(a, x, y + 190, w, "Keep sung lines", !p->drop_sung, PR_SUNG);
+    pref_switch(a, x, y + 230, w, "Show line times on hover", !p->no_times, PR_TIMES);
+    pref_switch(a, x, y + 270, w, "Hide lyrics when a song has none", p->hide_empty, PR_HIDE_EMPTY);
+    pref_slider(a, x, y + 310, w, "Lyrics backdrop", p->backdrop, PR_BACKDROP);
+}
+static void pref_access(struct app *a, int x, int y, int w) {
+    const struct preferences *p = &a->controls->view;
+    pref_card(a, x, y, w, ACCESS_CARD, "Accessibility");
+    pref_switch(a, x + 21, y + 84, w - 42, "Bold text", p->bold, PR_BOLD);
+    pref_switch(a, x + 21, y + 124, w - 42, "Higher contrast", p->contrast, PR_CONTRAST);
 }
 enum { CONNECTIONS_HEIGHT = 268 };
 static void pref_connections(struct app *a, int x, int y, int w) {
@@ -251,7 +326,8 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     for (int i = 0; i < CMD_COUNT; i++)
         count += shortcut_match(a->controls, i);
     int appearance = appearance_height(a);
-    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 770, second = 306 + 16 + 170 + 42 * count;
+    int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
+    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 770, second = 306 + 16 + extra + 170 + 42 * count;
     int length = 87 + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);
@@ -260,7 +336,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     reg(a, x - 2, y, width + 8, view, PANEL_BLOCK, 0);
     int offset = scroll_offset(a, p->maximum, 1, 1);
     y -= offset;
-    text(a, x, y + 55, width - 302, 44, WHITE, "Preferences", true);
+    text(a, x, y + 55, width - 302, p->small_titles ? 30 : 44, WHITE, "Preferences", true);
     pref_link(a, x + width - 269, y + 38, 105, ICON_USER, "Profiles", OPEN_PANEL, PREF_PROFILES);
     pref_link(a, x + width - 154, y + 38, 149, ICON_RELOAD, "Restore defaults", OPEN_PANEL, PREF_RESET);
     y += 87;
@@ -272,7 +348,13 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     else
         y += first + 16;
     pref_spatial(a, x, y, right);
-    pref_keys(a, x, y + 322, right, count);
+    int top = y + 322;
+    pref_layout(a, x, top, right);
+    top += layout_height(a) + 16;
+    pref_lyrics(a, x, top, right);
+    top += LYRICS_CARD + 16;
+    pref_access(a, x, top, right);
+    pref_keys(a, x, top + ACCESS_CARD + 16, right, count);
     a->ui->clip_top = a->ui->clip_bottom = 0;
     if (!p->maximum) return;
     int thumb = clamp(view * view / length, 28, view);
