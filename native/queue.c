@@ -20,6 +20,7 @@ static unsigned choose(struct app *a, unsigned count) {
     uint32_t value = (x * UINT64_C(2685821657736338717)) >> 32;
     return (uint64_t)value * count >> 32;
 }
+unsigned queue_random(struct app *a, unsigned count) { return count ? choose(a, count) : 0; }
 
 static void swap(struct app *a, int i, int j) {
     if (i == j) return;

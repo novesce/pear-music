@@ -867,10 +867,14 @@ static void timeline(struct app *a, int x, int y) {
 }
 // Only time and the played fraction changed. This strip is entirely inside
 // the flat center of the deck. Keep the cached controls, hit map and lenses.
+static bool words_shown(const struct app *a, int w, int h);
 bool compose_progress(struct app *a, int32_t region[4]) {
     if (zoom(a) != 100) return false;
     int sc = a->scale, w = a->width / sc, h = a->height / sc;
     if (w < 820 || h < 632 || a->controls->sheet != HIDDEN || a->mini) return false;
+    // Each second's tick redraws the lyrics too, which is how they notice
+    // the next line coming.
+    if (words_shown(a, w, h) && a->have_song && lyrics_count(a)) return false;
     int x = w / 2, y = h - 60;
     int half = seek_width(w) / 2;
     int32_t box_px[4] = {(x - half - 46) * sc, (y + 16) * sc, (x + half + 58) * sc, (y + 35) * sc};
@@ -1226,9 +1230,36 @@ static void hero(struct app *a, int x, int w, int h, int offset, const struct so
     struct hero_job job = {a, im, edge, left, top, W, H, R, start};
     record(a, hero_rows, &job, sizeof job, top + start, end - start);
 }
+// Columns of a song list, shared by its rows and their titles. Wide lists
+// make room for the album when the songs name one.
+struct track_cols {
+    int title, artist, album, time;
+    bool timed;
+};
+static struct track_cols track_cols(const struct list *l, int x, int end) {
+    int w = end - x;
+    bool album = false, timed = false;
+    for (int i = 0; i < l->n && !(album && timed); i++) {
+        album |= *l->songs[i].album != 0;
+        timed |= l->songs[i].duration > 0 || !strncmp(l->songs[i].id, "ra.", 3);
+    }
+    if (album && w >= 760)
+        return (struct track_cols){x + 98, x + w * 42 / 100, x + w * 66 / 100, end - 150, timed};
+    return (struct track_cols){x + 98, x + w * 54 / 100, 0, end - 150, timed};
+}
+static void column_titles(struct app *a, int x, int end, int y) {
+    struct track_cols c = track_cols(&a->tabs[a->page], x, end);
+    text(a, x + 22, y + 18, 20, 12, GRAY, "#", true);
+    text(a, c.title, y + 18, c.artist - c.title - 11, 12, GRAY, "Title", true);
+    text(a, c.artist, y + 18, 90, 12, GRAY, "Artist", true);
+    if (c.album) text(a, c.album, y + 18, 90, 12, GRAY, "Album", true);
+    if (c.timed) text(a, c.time, y + 18, 60, 12, GRAY, "Time", true);
+    box(a, x - 7, y + 27, end - x + 14, 1, 0, FAINT);
+}
 static void draw_rows(struct app *a, int x, int end, int start, int first, int count) {
     const struct list *l = &a->tabs[a->page];
-    int w = end - x, col = x + w * 54 / 100;
+    int w = end - x;
+    struct track_cols c = track_cols(l, x, end);
     for (int i = 0; i < count && i + first < l->n; i++) {
         bool compact = a->controls->view.compact;
         int idx = i + first, y = start + i * (compact ? 48 : 60);
@@ -1244,14 +1275,15 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         snprintf(num, sizeof num, "%d", idx + 1);
         text(a, x + 30 - 8 * (int)strlen(num), y + 27, 32, 13, active ? LIME : GRAY, num, false);
         art(a, s, x + 38, y, 44, idx);
-        text(a, x + 98, y + 28, col - x - 109, 16, active ? LIME : WHITE, s->name, true);
-        text(a, col, y + 27, end - col - 157, 14, GRAY, s->artist, false);
+        text(a, c.title, y + 28, c.artist - c.title - 11, 16, active ? LIME : WHITE, s->name, true);
+        text(a, c.artist, y + 27, (c.album ? c.album - 16 : c.time - 7) - c.artist, 14, GRAY, s->artist, false);
+        if (c.album) text(a, c.album, y + 27, c.time - 16 - c.album, 14, GRAY, s->album, false);
         reg(a, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, ROW, idx);
         if (s->duration > 0)
             stamp(duration, s->duration);
         else if (!strncmp(s->id, "ra.", 3))
             COPY(duration, "Live");
-        text(a, end - 150, y + 27, 53, 13, GRAY, duration, false);
+        text(a, c.time, y + 27, 53, 13, GRAY, duration, false);
         if (*s->collection)
             tool(a, end - 12, y + 22, ICON_RIGHT, WHITE, ROW, idx);
         else {
@@ -1576,7 +1608,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     uint64_t key = 1469598103934665603ull ^ (uint64_t)n;
     key = (key ^ (uint64_t)width) * 1099511628211ull;
     key = (key ^ (uint64_t)size) * 1099511628211ull;
-    key = (key ^ (uint64_t)(a->duration * 10)) * 1099511628211ull;
+    key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     for (int i = 0; i < n; i++) {
         key = (key ^ (uint64_t)(int64_t)(lyrics_time(a, i) * 1000)) * 1099511628211ull;
         for (const char *p = lyrics_text(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
@@ -1628,9 +1660,46 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         lay.verses++;
     }
 }
+// Players report their position a few times a second at best, so lyrics
+// keep their own clock: it runs on from the last report at the playback
+// rate, eases small corrections in so the fill never steps back, and takes
+// a seek or a new song at once. A stalled player stops it 2 s on.
+static double lyric_clock(struct app *a) {
+    static double anchor, reported = -1;
+    static uint64_t at;
+    static bool was_playing;
+    uint64_t now = seekbar_now();
+    double shown = seekbar_shown(&a->seekbar, a->position, a->duration, now);
+    double rate = a->speed > 0 ? a->speed : 1;
+    if (a->playing && !was_playing) at = now;
+    was_playing = a->playing;
+    double guess = anchor + (a->playing ? (double)(now - at) * .001 * rate : 0);
+    if (shown != reported) {
+        double gap = shown - guess;
+        guess = fabs(gap) < .4 ? guess + gap * .3 : shown;
+        reported = shown;
+    }
+    if (guess > reported + 2 * rate) guess = reported + 2 * rate;
+    if (guess < 0) guess = 0;
+    anchor = guess;
+    at = now;
+    return guess;
+}
+// The last cue at or before t, or -1.
+static int cue_at_time(const struct app *a, double t) {
+    int lo = 0, hi = lyrics_count(a) - 1, found = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (lyrics_time(a, mid) <= t)
+            found = mid, lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return found;
+}
 // The verse in play, or -1 before the first.
 static int verse_now(const struct app *a, double t) {
-    int cue = lyrics_current(a), found = -1;
+    int cue = cue_at_time(a, t), found = -1;
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
         if (v->lyric < 0) {
@@ -1660,9 +1729,13 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
     int device = pixels(a, size);
     lay_out(a, pixels(a, wrap), device, line, gap);
     if (!lay.verses) return false;
-    double t = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+    double t = lyric_clock(a);
     bool timed = lyrics_time(a, 0) >= 0;
     int now = timed ? verse_now(a, t) : -1;
+    // Draw every frame from just before the next line is due, so it turns
+    // on time rather than at the next position report.
+    double due = timed ? lyrics_time(a, cue_at_time(a, t) + 1) : -1;
+    bool moving = a->playing && due >= 0 && due - t < 1.2;
     int target = now >= 0 ? lay.verse[now].top : 0;
     int scroll = motion_list(a->motion, target, line + gap);
     int rest = y + (timed ? (int)(h * anchor) : 28);
@@ -1670,7 +1743,6 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
     g->clip_top = y;
     g->clip_bottom = y + h;
     int fade[4] = {pixels(a, y + 16), pixels(a, y + 64), pixels(a, y + h - 64), pixels(a, y + h - 16)};
-    bool moving = false;
     struct motion *m = a->motion;
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
@@ -1705,9 +1777,6 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             int shown = clamp((near - 16) * 255 / 48, 0, 255);
             if (shown) dots(a, x, top, line, on, progress, shown);
         } else {
-            // The current line grows 5% from its left edge in two steps, so
-            // the glyph cache holds three sizes rather than one per frame.
-            int grown = on > .66f ? device * 105 / 100 : on > .33f ? device * 1025 / 1000 : device;
             int total = 0;
             for (int r = 0; r < v->rows; r++) total += lay.row_width[v->row + r];
             int edge = device * 9 / 10;
@@ -1717,9 +1786,9 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             int done = 0;
             for (int r = 0; r < v->rows; r++) {
                 int i = v->row + r;
-                k.lit = (lit - done) * grown / device;
+                k.lit = lit - done;
                 int baseline = pixels(a, top + r * line + size);
-                sweep_text(a, pixels(a, x), baseline, lay.row[i], lay.row_end[i], grown, &k);
+                sweep_text(a, pixels(a, x), baseline, lay.row[i], lay.row_end[i], device, &k);
                 done += lay.row_width[i];
             }
         }
@@ -1771,7 +1840,7 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         text(a, left, ty, s, 24, WHITE, a->current.name, true);
         text(a, left, ty + 28, s, 17, PAINT(TEXT_INK, 170), a->current.artist, false);
         int by = ty + 52;
-        double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+        double shown = lyric_clock(a);
         box(a, left, by, s, 4, 2, PAINT(TEXT_INK, 56));
         if (a->duration > 0) {
             box(a, left, by, (int)lround(fmin(1, fmax(0, shown / a->duration)) * s), 4, 2, WHITE);
@@ -1923,7 +1992,143 @@ static void sheet(struct app *a, int w, int h) {
         box(a, x + panel - 15, y + head + offset * shown / c->count, 3, bar * shown / c->count, 1, GRAY);
     }
 }
+static bool songs_only(const struct list *l) { return l->n > 0 && !*l->songs[0].collection; }
+// Lists that are one collection of songs open with its artwork, name and
+// a Play and a Shuffle button, as albums and playlists do.
+static bool collection_page(const struct app *a) {
+    const struct list *l = &a->tabs[a->page];
+    switch (a->page) {
+    case PLAYLISTS:
+    case FAVORITES:
+    case HISTORY:
+    case SMART:
+        return songs_only(l);
+    case LIBRARY:
+        return *a->library_title && songs_only(l);
+    default:
+        return false;
+    }
+}
+static bool one_album(const struct list *l) {
+    if (!l->n || !*l->songs[0].album) return false;
+    for (int i = 1; i < l->n; i++)
+        if (strcmp(l->songs[i].album, l->songs[0].album)) return false;
+    return true;
+}
+// An album shows its cover; a mix of songs shows the first four covers.
+static void collection_art(struct app *a, const struct list *l, int x, int y, int s, bool album) {
+    const struct song *pick[4];
+    int n = 0;
+    for (int i = 0; !album && i < l->n && n < 4; i++) {
+        bool seen = !*l->songs[i].art;
+        for (int k = 0; k < n && !seen; k++) seen = !strcmp(pick[k]->art, l->songs[i].art);
+        if (!seen) pick[n++] = &l->songs[i];
+    }
+    if (n < 4) {
+        art(a, &l->songs[0], x, y, s, 0);
+        return;
+    }
+    int half = (s - 4) / 2, r = clamp(s / 24, 4, 9);
+    for (int k = 0; k < 4; k++) {
+        struct art *im = cover(a, pick[k]);
+        int tx = x + (k % 2) * (half + 4), ty = y + (k / 2) * (half + 4);
+        if (im)
+            tile(a, tx, ty, half, half, r, 0, im->pixels, COVER, 0);
+        else
+            box(a, tx, ty, half, half, r, PAINT(TEXT_INK, 20));
+    }
+}
+static void collection_header(struct app *a, int x, int end, int y, int s) {
+    const struct list *l = &a->tabs[a->page];
+    bool album = a->page == LIBRARY && one_album(l);
+    collection_art(a, l, x, y, s, album);
+    int tx = x + s + 28, tw = end - tx;
+    const char *title = names[a->page], *kind = "Playlist";
+    if (a->page == LIBRARY) title = album ? l->songs[0].album : a->library_title;
+    if (a->page == PLAYLISTS && playlist_active(a) >= 0) title = playlist_name(a, playlist_active(a));
+    if (a->page == LIBRARY) kind = album ? "Album" : "Apple Music";
+    if (a->page == SMART) kind = "Smart playlist";
+    if (a->page == HISTORY) kind = "Recently played";
+    long total = 0;
+    for (int i = 0; i < l->n; i++) total += l->songs[i].duration > 0 ? l->songs[i].duration : 0;
+    char length[32] = "", detail[320];
+    if (total >= 3600)
+        snprintf(length, sizeof length, " · %ld hr %ld min", total / 3600, total % 3600 / 60);
+    else if (total >= 60)
+        snprintf(length, sizeof length, " · %ld min", total / 60);
+    snprintf(detail, sizeof detail, "%s%s%d %s%s", album ? l->songs[0].artist : "", album ? " · " : "", l->n,
+             l->n == 1 ? "song" : "songs", length);
+    int by = y + s - 40, font = clamp(tw / 14, 28, 44);
+    text(a, tx, by - 42 - font - 8, tw, 12, GRAY, kind, true);
+    text(a, tx, by - 42, tw, font, WHITE, title, true);
+    text(a, tx, by - 16, tw, 14, GRAY, detail, false);
+    // Play from the top, or shuffle the whole list.
+    box(a, tx, by, 112, 40, 20, LIME);
+    feedback(a, ROW, 0, tx, by, 112, 40, 20);
+    icon(a, tx + 28, by + 20, 17, ICON_PLAY, DARK);
+    text(a, tx + 46, by + 26, 56, 15, DARK, "Play", true);
+    reg(a, tx, by, 112, 40, ROW, 0);
+    int sx = tx + 124;
+    box(a, sx, by, 128, 40, 20, PAINT(TEXT_INK, a->glass ? 24 : 32));
+    feedback(a, SHUFFLE_PLAY, 0, sx, by, 128, 40, 20);
+    icon(a, sx + 28, by + 20, 17, ICON_SHUFFLE, LIME);
+    text(a, sx + 46, by + 26, 74, 15, WHITE, "Shuffle", true);
+    reg(a, sx, by, 128, 40, SHUFFLE_PLAY, 0);
+    switch (a->page) {
+    case LIBRARY:
+        pill(a, end - 241, y, 109, "Collections", LIBRARY_LIST, 0);
+        pill(a, end - 116, y, 116, a->next_offset ? "Load more" : "Refresh", REFRESH, 0);
+        break;
+    case PLAYLISTS:
+        pill(a, end - 119, y, 119, "Playlists", PLAYLIST_LIST, 0);
+        break;
+    case SMART:
+        pill(a, end - 131, y, 131, "Choose list", OPEN_PANEL, SMART_LISTS);
+        break;
+    default:
+        break;
+    }
+}
+// The header scrolls away under the toolbar, then the column titles stay.
+static void collection(struct app *a, int x, int end, int h) {
+    struct list *l = &a->tabs[a->page];
+    struct graphics *g = a->ui;
+    bool compact = a->controls->view.compact;
+    int stride = compact ? 48 : 60, pad = compact ? 1 : 6, w = end - x;
+    int s = clamp(w * 24 / 100 < (h - 180) * 36 / 100 ? w * 24 / 100 : (h - 180) * 36 / 100, 160, 232);
+    int tall = s + 28, bottom = h - 140;
+    int rows = clamp((bottom - BAR - 32) / stride, 1, 16);
+    a->visible = rows;
+    int extra = clamp(l->n - rows, 0, CAP);
+    int maximum = tall + extra * stride;
+    l->first = clamp(l->first, 0, extra + 1);
+    int offset = scroll_offset(a, maximum, tall, stride), scrolled = offset;
+    int pull = offset < 0 ? -offset : 0;
+    if (offset < 0) offset = 0;
+    int collapse = clamp(offset, 0, tall), travel = offset - collapse;
+    int y = BAR + 8 - collapse + pull;
+    g->clip_top = BAR;
+    g->clip_bottom = bottom;
+    collection_header(a, x, end, y, s);
+    int heads = y + s + 20, rows_top = heads + 32;
+    column_titles(a, x, end, heads);
+    if (rows_top < bottom) {
+        g->clip_top = rows_top;
+        int count = (bottom - rows_top + travel % stride + stride - 1) / stride + 1;
+        draw_rows(a, x, end, rows_top + pad - travel % stride, travel / stride, count);
+    }
+    g->clip_top = g->clip_bottom = 0;
+    if (maximum > 0) {
+        int height = bottom - BAR, thumb = clamp(height * height / (height + maximum), 28, height);
+        box(a, end + 18, BAR, 3, height, 1, FAINT);
+        thumb_bar(a, end + 18, BAR, height, thumb, scrolled, maximum, 3, GRAY);
+    }
+}
 static void tracks(struct app *a, int x, int end, int h) {
+    if (collection_page(a)) {
+        collection(a, x, end, h);
+        return;
+    }
     struct list *l = &a->tabs[a->page];
     int w = end - x;
     const char *title = names[a->page];
@@ -1965,6 +2170,10 @@ static void tracks(struct app *a, int x, int end, int h) {
         break;
     }
     int start = 172;
+    if (a->page != FILES && songs_only(l)) {
+        column_titles(a, x, end, 146);
+        start = 182;
+    }
     if (a->page == FILES) {
         box(a, x, 158, w, 110, 18, FAINT);
         text(a, x + 18, 194, w - 218, 20, WHITE, "Add music", true);

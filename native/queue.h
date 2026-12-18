@@ -10,4 +10,5 @@ void queue_start(struct app *, enum page, int index);
 int queue_step(const struct app *, int direction, bool automatic);
 bool queue_request(struct app *, const struct song *);
 bool queue_control(struct app *, enum action, double index);
+unsigned queue_random(struct app *, unsigned count); // uniform in [0, count)
 #endif

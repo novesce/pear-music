@@ -10,6 +10,7 @@
 #include <time.h>
 #include "library.h"
 #include "lyrics.h"
+#include "queue.h"
 #include "discord.h"
 #include "download.h"
 #include "output.h"
@@ -192,6 +193,15 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case ROW:
         if (!cloud_pick(a, h.data) && !catalog_expand(a, h.data)) player_select(a, h.data);
         break;
+    case SHUFFLE_PLAY: {
+        // Shuffle the whole list, starting anywhere in it.
+        int count = a->tabs[a->page].n;
+        if (count <= 0) break;
+        if (!a->shuffle) player_action(a, SHUFFLE, 0);
+        int i = (int)queue_random(a, (unsigned)count);
+        if (!cloud_pick(a, i) && !catalog_expand(a, i)) player_select(a, i);
+        break;
+    }
     case FEATURE: {
         int count = a->tabs[DISCOVER].n;
         if (count > 5) count = 5;
@@ -1571,6 +1581,13 @@ static bool offscreen(struct view *v, bool picture) {
     // PEAR_SNAPSHOT_LYRICS=seconds plays the first track there with sample
     // timed lyrics and the lyrics column open; PEAR_SNAPSHOT_IMMERSIVE=1
     // shows them full-window.
+    // PEAR_SNAPSHOT_FAVORITES=1 fills Pear favorites with the chart to show
+    // a collection page.
+    if (picture && getenv("PEAR_SNAPSHOT_FAVORITES") && a->tabs[a->page].n) {
+        a->tabs[FAVORITES] = a->tabs[a->page];
+        a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;
+        a->page = FAVORITES;
+    }
     const char *at = picture ? getenv("PEAR_SNAPSHOT_LYRICS") : NULL;
     if (at && a->tabs[a->page].n) {
         static const char *const sample[] = {
@@ -1594,6 +1611,19 @@ static bool offscreen(struct view *v, bool picture) {
         a->position = atof(at);
         a->controls->view.lyrics = true;
         if (getenv("PEAR_SNAPSHOT_IMMERSIVE")) open_menu(a, IMMERSIVE);
+        if (getenv("PEAR_BENCH_LYRICS")) {
+            // Redraw through two lines' worth of fill, 120 frames a second.
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (int i = 0; i < 240; i++) {
+                a->position = atof(at) + i / 120.0;
+                compose(a);
+            }
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6;
+            fprintf(stderr, "Lyrics %ux%u: %.3f ms per redraw\n", w, h, ms / 240);
+            a->position = atof(at);
+        }
     }
     uint32_t *pixels = take(&a->storage, (size_t)w * h * 4);
     if (!pixels) return false;

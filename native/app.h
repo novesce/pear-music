@@ -102,7 +102,8 @@ enum action {
     PREF_ACTION,
     PREF_SLIDER,
     GAIN_SLIDER,
-    SAVE_COPY
+    SAVE_COPY,
+    SHUFFLE_PLAY
 };
 struct hit {
     int x, y, w, h;
