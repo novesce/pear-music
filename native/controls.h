@@ -105,7 +105,10 @@ enum sheet {
     PREF_EXPORT,
     PREF_RESET,
     PREF_SCALE,
-    ARTIST_ALBUMS
+    ARTIST_ALBUMS,
+    SETTINGS_EXPORT,
+    SETTINGS_IMPORT,
+    WELCOME
 };
 struct choice {
     char title[132], detail[128];
@@ -129,6 +132,7 @@ struct controls {
     double mark, until, resume_volume;
     unsigned last_play;
     bool loop_seek, changed, restored;
+    bool first_run; // no settings were saved yet
     bool early_player;
     char playback_region[3];
     char prefs[131072];
@@ -158,6 +162,8 @@ struct controls {
 };
 bool controls_open(struct app *a);
 void controls_close(struct app *a);
+void controls_export(struct app *a, const char *path); // a new .json file
+void controls_import(struct app *a, const char *path);
 void controls_update(struct app *a);
 void controls_event(struct app *a, uint64_t tag, int res);
 void navigate(struct app *a, enum page page);

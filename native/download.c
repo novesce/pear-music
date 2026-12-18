@@ -954,7 +954,11 @@ static bool play_source(struct app *a, struct flac_info info) {
     char message[100];
     snprintf(message, sizeof message, "%s FLAC · %u-bit · %u Hz · %u ch",
              d->stage == STREAM ? "HTTPS" : "Local", info.bits, info.rate, info.channels);
-    if (a->local.lossless) COPY(a->local.flac_info, message);
+    if (a->local.lossless) {
+        COPY(a->local.flac_info, message);
+        a->local.flac_bits = info.bits;
+        a->local.flac_rate = info.rate;
+    }
     status(a, message);
     return true;
 }

@@ -15,6 +15,7 @@ struct preferences {
     // Interface options. Most are stored the other way round so that an
     // empty settings file means the defaults.
     bool docked_player, small_titles, header_right, plain_menus, adaptive;
+    bool controls_left, compact_side, show_quality;
     bool drop_sung, no_times, hide_empty, bold, contrast, sharp_lyrics;
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
     bool autoplay, natural_volume, legacy, no_auto_lyrics, share_media_keys;
@@ -78,6 +79,14 @@ enum preference_id {
     PR_AUTO_LYRICS,
     PR_MEDIA_KEYS,
     PR_SOFT_LYRICS,
+    PR_CONTROLS_LEFT,
+    PR_COMPACT_SIDE,
+    PR_QUALITY,
+    PR_EXPORT,
+    PR_IMPORT,
+    PR_CLEAR_CACHE,
+    PR_GUIDE,
+    PR_SIGN_IN,
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,
@@ -98,3 +107,4 @@ void preferences_dialog(struct app *, int);
 void preferences_submit(struct app *, int, const char *);
 extern const char *const glass_styles[];
 extern const uint32_t swatches[];
+_Static_assert(PR_SIGN_IN < PR_LOOK, "Preferences actions overlap the look range");

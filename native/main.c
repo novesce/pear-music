@@ -1654,6 +1654,7 @@ static bool offscreen(struct view *v, bool picture) {
         a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;
         a->page = FAVORITES;
     }
+    if (picture && getenv("PEAR_SNAPSHOT_WELCOME")) open_menu(a, WELCOME);
     const char *at = picture ? getenv("PEAR_SNAPSHOT_LYRICS") : NULL;
     if (at && a->tabs[a->page].n) {
         static const char *const sample[] = {
@@ -1689,6 +1690,14 @@ static bool offscreen(struct view *v, bool picture) {
         a->guest = true;
         a->position = atof(at);
         a->controls->view.lyrics = true;
+        // PEAR_SNAPSHOT_CODEC=mp3 draws the quality label for a local file.
+        const char *codec = getenv("PEAR_SNAPSHOT_CODEC");
+        if (codec && strlen(codec) < sizeof a->local.codec) {
+            a->current.path = "/snapshot/sample";
+            COPY(a->local.codec, codec);
+            a->local.rate = 44100;
+            a->local.kbps = 320;
+        }
         if (getenv("PEAR_SNAPSHOT_IMMERSIVE")) open_menu(a, IMMERSIVE);
         if (getenv("PEAR_BENCH_LYRICS")) {
             // Redraw through two lines' worth of fill, 120 frames a second.
@@ -1953,7 +1962,14 @@ int main(int argc, char **argv) {
         goto out;
     }
     if (!plugins_open(a)) goto out;
-    if (tools) open_menu(a, ACTIONS);
+    if (tools)
+        open_menu(a, ACTIONS);
+    else if (a->controls->first_run && !a->guest && startup < 0) {
+        // The guide shows once: closing Pear saves settings, so the next
+        // launch is no longer the first.
+        open_menu(a, WELCOME);
+        a->controls->changed = true;
+    }
     if (startup == CMD_OUTPUTS)
         open_menu(a, CAST_PANEL);
     else if (startup == CMD_COUNT) {

@@ -971,6 +971,54 @@ static void pill(struct app *a, int x, int y, int w, const char *name, enum acti
     text(a, x + 15, y + 22, w - 22, 14, WHITE, name, true);
     reg(a, x, y, w, 34, op, arg);
 }
+static int measure(struct app *a, const char *s, const char *stop, int size);
+static void ring(struct app *a, int x, int y, int w, int h, int radius, int line, uint32_t color);
+static void khz(char *out, size_t n, unsigned rate) {
+    if (rate % 1000)
+        snprintf(out, n, "%u.%u kHz", rate / 1000, rate % 1000 / 100);
+    else
+        snprintf(out, n, "%u kHz", rate / 1000);
+}
+// The format of what is playing, shown beside the artist as Cider shows its
+// quality badge: a FLAC stream's own header, mpv's reading of a local file,
+// or the rate MusicKit streams Apple Music at.
+static bool quality(struct app *a, char *out, size_t n) {
+    const struct local *p = &a->local;
+    if (!a->have_song || !a->controls->view.show_quality || a->current.video) return false;
+    char rate[16];
+    if (p->lossless && p->flac_rate) {
+        khz(rate, sizeof rate, p->flac_rate);
+        snprintf(out, n, "FLAC · %u-bit · %s", p->flac_bits, rate);
+        return true;
+    }
+    if (a->current.path) {
+        if (!*p->codec) return false;
+        static const char *const whole[] = {"flac", "alac", "wavpack", "ape", "tta", "truehd", "mlp"};
+        bool lossless = !strncmp(p->codec, "pcm_", 4);
+        for (size_t i = 0; i < LEN(whole); i++)
+            lossless |= !strcmp(p->codec, whole[i]);
+        char name[24];
+        size_t i = 0;
+        for (const char *c = strncmp(p->codec, "pcm_", 4) ? p->codec : "pcm"; *c && i + 1 < sizeof name; c++)
+            name[i++] = (char)toupper((unsigned char)*c);
+        name[i] = 0;
+        if (!lossless && p->kbps)
+            snprintf(out, n, "%s · %u kbps", name, p->kbps);
+        else if (p->rate) {
+            khz(rate, sizeof rate, p->rate);
+            snprintf(out, n, "%s · %s", name, rate);
+        } else
+            snprintf(out, n, "%s", name);
+        return true;
+    }
+    const struct ff_state *f = firefox_state(a->ff);
+    if (!a->remote || !f) return false;
+    if (f->bitrate)
+        snprintf(out, n, "AAC · %d kbps", f->bitrate);
+    else
+        snprintf(out, n, "AAC");
+    return true;
+}
 static void deck(struct app *a, int w, int h) {
     int x = w / 2, y = h - 70, cy = y - 2;
     const struct preferences *p = &a->controls->view;
@@ -989,7 +1037,20 @@ static void deck(struct app *a, int w, int h) {
     int max = x - 184 - seek_width(w) / 2;
     if (a->have_song) {
         text(a, 116, y + 8, max, 16, WHITE, a->current.name, true);
-        text(a, 116, y + 28, max, 13, GRAY, a->current.artist, false);
+        char q[64];
+        int room = max;
+        if (quality(a, q, sizeof q)) {
+            int qw = measure(a, q, q + strlen(q), 10) + 16;
+            int aw = measure(a, a->current.artist, a->current.artist + strlen(a->current.artist), 13);
+            // A little slack: the label never squeezes a name that fits.
+            int at = 116 + (aw + 6 < max - qw - 8 ? aw + 6 : max - qw - 8) + 8;
+            if (qw + 40 <= max) {
+                room = at - 8 - 116;
+                ring(a, at, y + 16, qw, 17, 8, 1, PAINT(TEXT_INK, 70));
+                text(a, at + 8, y + 28, qw - 12, 10, GRAY, q, false);
+            }
+        }
+        text(a, 116, y + 28, room, 13, GRAY, a->current.artist, false);
     } else
         text(a, 116, y + 18, max, 15, GRAY, "Not playing", false);
     if (a->have_song) reg(a, 42, y - 16, max + 78, 56, COMMAND, CMD_DETAILS);
@@ -1034,7 +1095,9 @@ static void highlight(struct app *a, int x, int y, int w, int h, int radius, uin
 // the right. Measurements follow common desktop players: a 212-236 px
 // sidebar, 32-38 px rows and a toolbar 78 px deep.
 enum { BAR = 78 };
-static int side_width(int w) { return w >= 1180 ? 236 : 212; }
+static int side_width(const struct app *a, int w) {
+    return a->controls->view.compact_side ? 72 : w >= 1180 ? 236 : 212;
+}
 static int words_width(int w) { return clamp(w * 27 / 100, 300, 420); }
 static bool words_shown(const struct app *a, int w, int h) {
     const struct preferences *p = &a->controls->view;
@@ -1049,7 +1112,7 @@ static int lyric_scale(const struct app *a, int size) {
 // The page sits between the sidebar and the lyrics. When the window is too
 // narrow to give the page 480 px, the lyrics float over it instead.
 static bool columns(const struct app *a, int w, int h, int *x, int *end) {
-    *x = a->hide_side ? 30 : 40 + side_width(w);
+    *x = a->hide_side ? 30 : 40 + side_width(a, w);
     *end = w - 30;
     if (!words_shown(a, w, h)) return false;
     int edge = w - 36 - words_width(w);
@@ -1175,10 +1238,116 @@ static int section(struct app *a, int x, int y, int width, const char *label) {
     text(a, x + 8, y + 13, width - 16, 12, GRAY, label, true);
     return y + 21;
 }
-static void sidebar(struct app *a, int w, int h) {
-    int sw = side_width(w), bottom = h - 112, left = 24, width = sw - 24;
+// Close, minimise and maximise, from the left: Cider's window controls on
+// the left. Returns the width they take.
+static int window_buttons(struct app *a, int x, int cy) {
+    tool(a, x + 15, cy, ICON_CLOSE, GRAY, QUIT, 0);
+    feedback(a, MINIMIZE, 0, x + 31, cy - 16, 30, 32, 15);
+    box(a, x + 40, cy, 13, 2, 0, GRAY);
+    reg(a, x + 31, cy - 16, 30, 32, MINIMIZE, 0);
+    tool(a, x + 77, cy, ICON_MINI, GRAY, MAXIMIZE, 0);
+    return 96;
+}
+static bool controls_left(const struct app *a) { return !a->decorated && a->controls->view.controls_left; }
+// A playlist's artwork, or the list icon until it has any.
+static void playlist_mark(struct app *a, int index, int cx, int cy, int size, bool lit) {
+    struct song art = {0};
+    COPY(art.art, playlist_art(a, index));
+    struct art *im = *art.art ? cover(a, &art) : NULL;
+    if (im)
+        tile(a, cx - size / 2, cy - size / 2, size, size, clamp(size / 5, 4, 8), 0, im->pixels, COVER, 0);
+    else
+        icon(a, cx, cy, 18, ICON_LIST, lit ? DARK : LIME);
+}
+// A sidebar row with a playlist's artwork in place of an icon.
+static void playlist_row(struct app *a, int x, int width, int y, int h, int index, bool active) {
+    int rh = h - 2, r = a->glass ? clamp(12 * a->roundness / 50, 4, rh / 2) : 8;
+    bool lit = false;
+    if (active) {
+        int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
+        highlight(a, x, at, width, rh, r, LIME);
+        lit = abs(at - y) < rh / 2;
+    } else
+        feedback(a, SHOW_PLAYLIST, index, x, y, width, rh, r);
+    playlist_mark(a, index, x + 19, y + rh / 2, rh - 10, lit);
+    text(a, x + 38, y + rh / 2 + 5, width - 46, 14, lit ? DARK : WHITE, playlist_name(a, index), false);
+    reg(a, x, y, width, rh, SHOW_PLAYLIST, index);
+}
+// The compact sidebar: icons only, in a narrow glass column.
+static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, enum action op, int arg,
+                      bool active, int playlist) {
+    int size = h - 4, x = cx - size / 2;
+    bool lit = false;
+    if (active) {
+        int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
+        highlight(a, x, at, size, size, size / 3, LIME);
+        lit = abs(at - y) < size / 2;
+    } else
+        feedback(a, op, arg, x, y, size, size, size / 3);
+    if (playlist >= 0)
+        playlist_mark(a, playlist, cx, y + size / 2, size - 12, lit);
+    else
+        icon(a, cx, y + size / 2, 18, glyph, lit ? DARK : WHITE);
+    reg(a, x, y, size, size, op, arg);
+}
+static void compact_sidebar(struct app *a, int h) {
+    int sw = side_width(a, 0), bottom = h - 112, cx = 12 + sw / 2;
     glass(a, 12, 12, sw, bottom - 12, 27, SIDE_FILL);
-    search(a, left, 24, width, false);
+    // Search opens as a round button.
+    bool searching = a->page == SEARCH;
+    feedback(a, FOCUS, 1, cx - 20, 24, 40, 40, 20);
+    box(a, cx - 20, 24, 40, 40, 20, searching ? LIME : PAINT(TEXT_INK, 18));
+    icon(a, cx, 44, 17, ICON_SEARCH, searching ? DARK : WHITE);
+    reg(a, cx - 20, 24, 40, 40, FOCUS, 1);
+    static const enum page places[] = {DISCOVER, TOP, RADIO, VIDEOS, LIBRARY, FAVORITES, HISTORY, FILES};
+    static const enum icon_id glyphs[] = {ICON_COMPASS, ICON_CHART, ICON_RADIO,   ICON_VIDEO,
+                                          ICON_MUSIC,   ICON_HEART, ICON_HISTORY, ICON_DOWNLOAD};
+    int gap = clamp(40 + (h - 640) / 40, 40, 46), y = 76, foot = bottom - 100;
+    bool placed = false;
+    for (int i = 0; i < 8; i++) {
+        if (i == 4) {
+            box(a, cx - 14, y + 4, 28, 1, 0, FAINT);
+            y += 10;
+        }
+        bool active = a->page == places[i];
+        placed |= active;
+        side_icon(a, cx, y, gap, glyphs[i], TAB, places[i], active, -1);
+        y += gap;
+    }
+    box(a, cx - 14, y + 4, 28, 1, 0, FAINT);
+    y += 10;
+    for (int i = 0; i < playlist_count(a) && y + gap <= foot; i++, y += gap) {
+        bool active = a->page == PLAYLISTS && playlist_active(a) == i;
+        placed |= active;
+        side_icon(a, cx, y, gap, ICON_LIST, SHOW_PLAYLIST, i, active, i);
+    }
+    if (y + gap <= foot) side_icon(a, cx, y, gap, ICON_PLUS, COMMAND, CMD_ADD, false, -1);
+    // The account and preferences at the foot.
+    const struct ff_state *f = firefox_state(a->ff);
+    bool authorized = f && f->authorized;
+    int fy = bottom - 92;
+    feedback(a, LOGIN, 0, cx - 20, fy, 40, 40, 20);
+    box(a, cx - 16, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
+    icon(a, cx, fy + 20, 17, ICON_USER, authorized ? DARK : a->offline ? GRAY : WHITE);
+    reg(a, cx - 20, fy, 40, 40, LOGIN, 0);
+    placed |= a->page == PREFS_PAGE;
+    tool(a, cx, bottom - 30, ICON_SETTINGS, a->page == PREFS_PAGE ? LIME : WHITE, PREFERENCES, 0);
+    if (a->motion && !placed) a->motion->side.set = false;
+}
+static void sidebar(struct app *a, int w, int h) {
+    if (a->controls->view.compact_side) {
+        compact_sidebar(a, h);
+        return;
+    }
+    int sw = side_width(a, w), bottom = h - 112, left = 24, width = sw - 24;
+    glass(a, 12, 12, sw, bottom - 12, 27, SIDE_FILL);
+    // With the window controls on the left, they take the sidebar's top.
+    int shift = 0;
+    if (controls_left(a)) {
+        window_buttons(a, left - 4, 38);
+        shift = 42;
+    }
+    search(a, left, 24 + shift, width, false);
     int gap = clamp(32 + (h - 640) / 40, 32, 38);
     static const enum page places[] = {DISCOVER, TOP, RADIO, VIDEOS, LIBRARY, FAVORITES, HISTORY, FILES};
     static const enum icon_id glyphs[] = {ICON_COMPASS, ICON_CHART, ICON_RADIO,   ICON_VIDEO,
@@ -1186,7 +1355,7 @@ static void sidebar(struct app *a, int w, int h) {
     static const char *const labels[] = {"Discover",      "Top 50",         "Radio",   "Videos",
                                          "Apple Library", "Pear favorites", "History", "Downloads"};
     bool placed = false;
-    int y = 72;
+    int y = 72 + shift;
     for (int i = 0; i < 8; i++) {
         if (i % 4 == 0) y = section(a, left, y + (i ? 8 : 0), width, i ? "Library" : "Apple Music");
         bool active = a->page == places[i];
@@ -1202,7 +1371,7 @@ static void sidebar(struct app *a, int w, int h) {
         for (int i = 0; i < playlist_count(a) && y + gap <= foot; i++, y += gap) {
             bool active = a->page == PLAYLISTS && playlist_active(a) == i;
             placed |= active;
-            side(a, left, width, y, gap, ICON_LIST, playlist_name(a, i), SHOW_PLAYLIST, i, active);
+            playlist_row(a, left, width, y, gap, i, active);
         }
     } else if (y + gap <= foot)
         side(a, left, width, y, gap, ICON_PLUS, "New playlist", COMMAND, CMD_ADD, false);
@@ -1248,12 +1417,16 @@ static void toolbar(struct app *a, int w, int x) {
     reg(a, 0, 0, w, 76, TITLEBAR, 0);
     struct controls *c = a->controls;
     int l = a->hide_side || a->mini ? 30 : x;
+    // Window controls on the left sit in the sidebar when it has room;
+    // otherwise they lead the toolbar.
+    bool left_buttons = controls_left(a);
+    if (left_buttons && (a->hide_side || a->mini || a->controls->view.compact_side)) l += window_buttons(a, l - 4, 38);
     // The arrows dim at either end of the history.
     struct control nav[] = {{ICON_LIST, COMMAND, CMD_SIDE, PLAIN},
                             {ICON_LEFT, NAV_BACK, 0, c->nav ? PLAIN : DIM},
                             {ICON_RIGHT, NAV_NEXT, 0, c->nav < c->last ? PLAIN : DIM}};
     int used = capsule(a, l, 20, nav, 3);
-    int right = a->decorated ? w - 30 : w - 128;
+    int right = a->decorated || left_buttons ? w - 30 : w - 128;
     struct control tools[7];
     int n = 0;
     tools[n++] = (struct control){ICON_MUSIC, COMMAND, CMD_LYRICS, c->view.lyrics ? LIT : PLAIN};
@@ -1270,7 +1443,7 @@ static void toolbar(struct app *a, int w, int x) {
         int s = l + used + 12, room = right - width - 12 - s;
         if (room >= 36) search(a, s, 20, clamp(room, 36, 300), true);
     }
-    if (!a->decorated) {
+    if (!a->decorated && !left_buttons) {
         int edge = w - 32;
         tool(a, edge, 38, ICON_CLOSE, GRAY, QUIT, 0);
         tool(a, edge - 31, 38, ICON_MINI, GRAY, MAXIMIZE, 0);

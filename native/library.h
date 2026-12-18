@@ -17,6 +17,7 @@ void library_close(struct app *);
 int playlist_count(const struct app *);
 int playlist_active(const struct app *);
 const char *playlist_name(const struct app *, int index);
+const char *playlist_art(const struct app *, int index); // the first song's artwork URL, or ""
 bool playlist_select(struct app *, int index);
 bool playlist_create(struct app *, const char *name);
 bool playlist_rename(struct app *, const char *name);

@@ -25,6 +25,11 @@ struct local {
     size_t len, unsent;
     char flac_info[100];
     bool lossless, lossless_pipe;
+    // What mpv reports about the file playing: its codec, sample rate and
+    // the mean of its bitrate readings, which settles for variable rates.
+    char codec[24];
+    unsigned flac_bits, flac_rate, rate, kbps, readings;
+    double bitrate_sum;
     bool muted_test, waiting, loaded, skipping, paused;
 };
 

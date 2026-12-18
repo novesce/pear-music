@@ -281,6 +281,8 @@
             // Use only a numeric catalog ID to match the original selection.
             const catalogId = catalog(m.nowPlayingItem);
             const status = {authorized: m.isAuthorized, phase, serial: last, storefront, catalogId};
+            // MusicKit streams AAC at 256 kbps, or 64 kbps on a slow connection.
+            if (m.bitrate === 64 || m.bitrate === 256) status.bitrate = m.bitrate;
             if (serial === last && phase === 'started' && radio?.song && radio.current())
                 status.radioSong = radio.song;
             // Gecko can report Infinity on the media element for an on-demand

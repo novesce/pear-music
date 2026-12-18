@@ -43,6 +43,16 @@ int playlist_active(const struct app *a) { return a->library_state ? a->library_
 const char *playlist_name(const struct app *a, int index) {
     return text(json_array_get(lists(a), index), "name");
 }
+const char *playlist_art(const struct app *a, int index) {
+    json_t *list = tracks(a, index), *song;
+    size_t i;
+    json_array_foreach(list, i, song) {
+        const char *art = text(song, "artwork");
+        if (*art) return art;
+        if (i >= 24) break;
+    }
+    return "";
+}
 static bool valid_name(const char *name) {
     if (!name || !*name || strlen(name) > MAX_NAME) return false;
     bool nonspace = false;

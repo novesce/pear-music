@@ -84,7 +84,7 @@ static void pref_offset(struct app *a, int x, int y, int width) {
     icon(a, end - 18, y, 14, ICON_PLUS, WHITE);
     reg(a, end - 36, y - 18, 36, 36, PREF_ACTION, PR_EARLIER);
 }
-static int layout_height(const struct app *a) { return a->controls->view.docked_player ? 278 : 318; }
+static int layout_height(const struct app *a) { return a->controls->view.docked_player ? 398 : 438; }
 static void pref_layout(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const places[] = {"Below title", "Top right"};
@@ -101,6 +101,9 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     pref_choice(a, x, y + 80, w, "Play and Shuffle", places, 2, p->header_right, PR_HEADER_BELOW);
     pref_switch(a, x, y + 120, w, "Icons in menus", !p->plain_menus, PR_MENU_ICONS);
     pref_switch(a, x, y + 160, w, "Accent color from artwork", p->adaptive, PR_ADAPTIVE);
+    pref_switch(a, x, y + 200, w, "Compact sidebar", p->compact_side, PR_COMPACT_SIDE);
+    pref_switch(a, x, y + 240, w, "Window controls on the left", p->controls_left, PR_CONTROLS_LEFT);
+    pref_switch(a, x, y + 280, w, "Show audio quality in the player", p->show_quality, PR_QUALITY);
 }
 enum { LYRICS_CARD = 424, ACCESS_CARD = 222 };
 static void pref_lyrics(struct app *a, int x, int y, int w) {
@@ -333,6 +336,12 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + w - 172, y + 86, 150, ICON_LINK, "Cider plugins", COMMAND, CMD_CIDER);
     pref_link(a, x + 24, y + 133, 168, ICON_CHART, "Scrobbling", COMMAND, CMD_LASTFM);
     pref_link(a, x + w - 172, y + 133, 150, ICON_MINI, "Mini player", COMMAND, CMD_MINI);
+    y += 188;
+    pref_card(a, x, y, w, 172, "Backup and storage");
+    pref_link(a, x + 24, y + 86, 160, ICON_DOWNLOAD, "Export settings", PREF_ACTION, PR_EXPORT);
+    pref_link(a, x + w - 172, y + 86, 150, ICON_OPEN, "Import settings", PREF_ACTION, PR_IMPORT);
+    pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
+    pref_link(a, x + w - 172, y + 133, 150, ICON_USER, "Welcome guide", PREF_ACTION, PR_GUIDE);
 }
 static void preferences_page(struct app *a, int x, int end, int h) {
     struct preferences *p = &a->controls->view;
@@ -344,7 +353,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         count += shortcut_match(a->controls, i);
     int appearance = appearance_height(a);
     int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
-    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 938, second = 306 + 16 + extra + 170 + 42 * count;
+    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126, second = 306 + 16 + extra + 170 + 42 * count;
     int length = 87 + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);

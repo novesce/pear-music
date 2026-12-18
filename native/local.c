@@ -214,12 +214,18 @@ static const char *const filters[] = {"", "lavfi=[volume=-2dB,equalizer=f=160:t=
 
 static bool prepare(struct app *a) {
     struct local *p = &a->local;
+    p->codec[0] = 0;
+    p->rate = p->kbps = p->readings = 0;
+    p->bitrate_sum = 0;
     int speed = a->speed >= .5 && a->speed <= 2 ? (int)(a->speed * 1000 + .5) : 1000;
     int eq = (unsigned)a->equalizer < LEN(filters) ? a->equalizer : 0;
     int n = snprintf(p->out, sizeof p->out,
                      "{\"command\":[\"observe_property\",1,\"pause\"]}\n"
                      "{\"command\":[\"observe_property\",2,\"time-pos\"]}\n"
                      "{\"command\":[\"observe_property\",3,\"duration\"]}\n"
+                     "{\"command\":[\"observe_property\",4,\"audio-codec-name\"]}\n"
+                     "{\"command\":[\"observe_property\",5,\"audio-params/samplerate\"]}\n"
+                     "{\"command\":[\"observe_property\",6,\"audio-bitrate\"]}\n"
                      "{\"command\":[\"set_property\",\"volume\",%d]}\n"
                      "{\"command\":[\"set_property\",\"speed\",%d.%03d],\"request_id\":2}\n"
                      "{\"command\":[\"af\",\"set\",\"%s\"],\"request_id\":3}\n"
@@ -363,6 +369,29 @@ static void message(struct app *a, json_t *msg) {
     } else if (equals(event, "property-change")) {
         json_t *data = json_object_get(msg, "data");
         int property = (int)json_integer_value(json_object_get(msg, "id"));
+        if (property == 4 && json_is_string(data) && strcmp(p->codec, json_string_value(data))) {
+            COPY(p->codec, json_string_value(data));
+            a->dirty = true;
+        }
+        if (property == 5 && json_is_integer(data)) {
+            json_int_t rate = json_integer_value(data);
+            unsigned value = rate > 0 && rate <= 768000 ? (unsigned)rate : 0;
+            a->dirty |= value != p->rate;
+            p->rate = value;
+        }
+        if (property == 6 && json_is_number(data)) {
+            double bits = json_number_value(data);
+            if (bits > 0 && bits < 1e8) {
+                p->bitrate_sum += bits;
+                p->readings++;
+                unsigned kbps = (unsigned)(p->bitrate_sum / p->readings / 1000 + .5);
+                // Redraw only when the shown figure moves visibly.
+                if (kbps + 3 < p->kbps || kbps > p->kbps + 3 || !p->kbps) {
+                    p->kbps = kbps;
+                    a->dirty = true;
+                }
+            }
+        }
         if (property == 1 && json_is_boolean(data)) {
             p->paused = json_is_true(data);
             p->resume_paused = false;

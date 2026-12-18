@@ -72,6 +72,9 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->lyrics = json_is_true(json_object_get(j, "lyricsPanel"));
     p->translucent = json_is_true(json_object_get(j, "translucent"));
     p->docked_player = json_is_false(json_object_get(j, "floatingPlayer"));
+    p->controls_left = json_is_true(json_object_get(j, "windowControlsLeft"));
+    p->compact_side = json_is_true(json_object_get(j, "compactSidebar"));
+    p->show_quality = json_is_true(json_object_get(j, "showAudioQuality"));
     p->player_round = number(j, "playerRoundness", 0, 100, 74);
     p->small_titles = json_is_false(json_object_get(j, "largeTitles"));
     p->header_right = json_is_true(json_object_get(j, "headerActionsRight"));
@@ -125,6 +128,9 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("reduceMotion", p->reduce_motion);
     FLAG("compact", p->compact);
     FLAG("floatingPlayer", !p->docked_player);
+    FLAG("windowControlsLeft", p->controls_left);
+    FLAG("compactSidebar", p->compact_side);
+    FLAG("showAudioQuality", p->show_quality);
     NUM("playerRoundness", p->player_round);
     FLAG("largeTitles", !p->small_titles);
     FLAG("headerActionsRight", p->header_right);
@@ -388,6 +394,15 @@ void preferences_action(struct app *a, int id) {
         case PR_HERO:
             p->hide_hero = !p->hide_hero;
             break;
+        case PR_CONTROLS_LEFT:
+            p->controls_left = !p->controls_left;
+            break;
+        case PR_COMPACT_SIDE:
+            p->compact_side = !p->compact_side;
+            break;
+        case PR_QUALITY:
+            p->show_quality = !p->show_quality;
+            break;
         case PR_FLOATING:
             p->docked_player = !p->docked_player;
             break;
@@ -435,6 +450,21 @@ void preferences_action(struct app *a, int id) {
         case PR_SOFT_LYRICS:
             p->sharp_lyrics = !p->sharp_lyrics;
             break;
+        case PR_EXPORT:
+            open_menu(a, SETTINGS_EXPORT);
+            return;
+        case PR_IMPORT:
+            open_menu(a, SETTINGS_IMPORT);
+            return;
+        case PR_GUIDE:
+            open_menu(a, WELCOME);
+            return;
+        case PR_CLEAR_CACHE:
+            clear_cache(a);
+            return;
+        case PR_SIGN_IN:
+            player_action(a, LOGIN, 0);
+            return;
         case PR_AUTOPLAY:
             p->autoplay = !p->autoplay;
             break;

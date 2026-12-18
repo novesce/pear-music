@@ -16,6 +16,7 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <time.h>
 #include <errno.h>
 #include <linux/futex.h>
@@ -95,6 +96,32 @@ static bool cache_directory(const char *path) {
 static bool chart_file(const char *path, struct stat *st) {
     return !lstat(path, st) && S_ISREG(st->st_mode) && st->st_uid == getuid() &&
            st->st_size > 0 && st->st_size <= 2 * MIB;
+}
+// Clears what Pear keeps to save downloads: the charts it saved, and the
+// artwork held in memory, which downloads again as pages show it. Files
+// other apps keep in the same folder stay.
+void clear_cache(struct app *a) {
+    int removed = 0;
+    DIR *d = cache_directory(a->cache) ? opendir(a->cache) : NULL;
+    for (struct dirent *e; d && (e = readdir(d));) {
+        size_t n = strlen(e->d_name);
+        if (n > 16 && !strncmp(e->d_name, "native-top-", 11) && !strcmp(e->d_name + n - 5, ".json") &&
+            e->d_type != DT_DIR && !unlinkat(dirfd(d), e->d_name, 0))
+            removed++;
+    }
+    if (d) closedir(d);
+    int freed = 0;
+    for (unsigned i = 0; i < ART; i++) {
+        struct art *c = a->covers + i;
+        if (c->pending || !*c->url) continue;
+        c->url[0] = 0;
+        c->ready = false;
+        c->serial = 0;
+        freed++;
+    }
+    snprintf(a->status, sizeof a->status, "Cleared %d saved %s and %d %s.", removed,
+             removed == 1 ? "chart" : "charts", freed, freed == 1 ? "cover" : "covers");
+    a->dirty = true;
 }
 static bool load_chart(struct app *a, struct chart_cache *c) {
     if (!c || !cache_directory(a->cache)) return false;

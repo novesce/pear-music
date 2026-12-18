@@ -14,6 +14,7 @@ struct ff_state {
     bool favorite_on, favorite_neutral;
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
     unsigned favorite_seq, favorite_result;
+    int bitrate; // kbps of the AAC stream, when MusicKit reports it
 };
 
 // Construction never starts a child. Only sign-in and explicit videos need a visible player.

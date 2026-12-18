@@ -841,7 +841,17 @@ void open_menu(struct app *a, enum sheet type) {
         COPY(c->input, lyrics_text(a, c->edit_line));
         break;
     case LYRIC_LOAD:
-        text_entry(a, "Load timed lyrics", "Absolute path to an .lrc file");
+        text_entry(a, "Load timed lyrics", "Absolute path to an .lrc or .ttml file");
+        break;
+    case SETTINGS_EXPORT: {
+        text_entry(a, "Export settings", "New .json file path");
+        const char *home = getenv("HOME");
+        if (home && *home == '/' && strlen(home) < PATH_MAX - 64)
+            snprintf(c->input, sizeof c->input, "%s/pear-music-settings.json", home);
+        break;
+    }
+    case SETTINGS_IMPORT:
+        text_entry(a, "Import settings", "Absolute path to a Pear settings export");
         break;
     case LYRIC_ADD:
         text_entry(a, "Time a line", "Press Enter at the start of this line");
@@ -873,6 +883,26 @@ void open_menu(struct app *a, enum sheet type) {
         option(a, ICON_SOUND, "Auto Mix", a->local.automix.enabled ? "On" : "Off", EXEC, CMD_MIX);
         option(a, ICON_SOUND, "Audio studio", a->studio ? studio_status(a) : "Off", EXEC, CMD_STUDIO);
         break;
+    case WELCOME: {
+        // The first-run guide: the few choices worth making before listening.
+        COPY(c->title, "Welcome to Pear");
+        COPY(c->hint, "Set up the basics. Everything here is also in Preferences.");
+        const struct ff_state *s = firefox_state(a->ff);
+        bool in = s && s->authorized;
+        option(a, ICON_USER, "Apple Music account", in ? "Signed in" : a->offline ? "Offline" : "Sign in",
+               in || a->offline ? TEXT_ONLY : APPLY_PREF, PR_SIGN_IN);
+        option(a, ICON_OPEN, "Music folder", *c->source_dir ? c->source_dir : "Choose", OPEN, SOURCE_SETTINGS);
+        option(a, ICON_HEART, "Accent color", "Choose", OPEN, ACCENT);
+        option(a, ICON_LIST, "Sidebar", c->view.compact_side ? "Compact" : "Full", APPLY_PREF, PR_COMPACT_SIDE);
+        option(a, ICON_MUSIC, "Find lyrics online", c->view.no_auto_lyrics ? "Off" : "On", APPLY_PREF,
+               PR_AUTO_LYRICS);
+        option(a, ICON_SETTINGS, "Drawing", c->view.legacy ? "Legacy, without the GPU" : "GPU", APPLY_PREF,
+               PR_LEGACY);
+        option(a, ICON_RELOAD, "Settings from another Pear", "Import", OPEN, SETTINGS_IMPORT);
+        option(a, ICON_COMMAND, "All commands", keys_label(&c->keys, CMD_COMMANDS), OPEN, PALETTE);
+        button(a, ICON_RIGHT, "Start listening", GO, DISCOVER);
+        break;
+    }
     case ARTIST_ALBUMS:
         COPY(c->title, *a->catalog_artist ? a->catalog_artist : "Albums");
         for (int i = 0; i < a->catalog_albums_n; i++)
@@ -1068,6 +1098,12 @@ static void submit(struct app *a, enum sheet sheet) {
     case LYRIC_LOAD:
         lyrics_load(a, s);
         break;
+    case SETTINGS_EXPORT:
+        controls_export(a, s);
+        break;
+    case SETTINGS_IMPORT:
+        controls_import(a, s);
+        break;
     case LYRIC_SAVE:
         lyrics_save(a, s);
         break;
@@ -1212,6 +1248,8 @@ void choose(struct app *a, int i) {
     switch (item.op) {
     case APPLY_PREF:
         preferences_action(a, x);
+        // The guide stays open while its choices change.
+        if (origin == WELCOME && c->sheet == HIDDEN) open_menu(a, WELCOME);
         break;
     case OPEN:
         open_menu(a, x);
@@ -1618,15 +1656,23 @@ void controls_update(struct app *a) {
         }
     }
 }
+static void apply_settings(struct app *a, json_t *p);
 static void read_settings(struct app *a, int res) {
     struct controls *c = a->controls;
     if (c->changed || (res < 1 && res != -ENOENT)) return;
+    // No settings yet: the first run, which shows the welcome guide.
+    c->first_run = res == -ENOENT;
     json_t *p =
         res == -ENOENT ? json_object() : json_loadb(c->prefs, (size_t)res, JSON_REJECT_DUPLICATES, NULL);
     if (!json_is_object(p)) {
         json_decref(p);
         return;
     }
+    apply_settings(a, p);
+    json_decref(p);
+}
+static void apply_settings(struct app *a, json_t *p) {
+    struct controls *c = a->controls;
     preferences_read(a, p, true);
     keys_load(&c->keys, json_object_get(p, "keys"));
     smart_load(&c->smart, p);
@@ -1662,7 +1708,6 @@ static void read_settings(struct app *a, int res) {
         strspn(market, "abcdefghijklmnopqrstuvwxyz") == 2) {
         COPY(a->market, market);
     }
-    json_decref(p);
     a->dirty = true;
 }
 void controls_event(struct app *a, uint64_t tag, int res) {
@@ -1697,23 +1742,19 @@ bool controls_open(struct app *a) {
     }
     return true;
 }
-void controls_close(struct app *a) {
+static json_t *settings_object(struct app *a) {
     struct controls *c = a->controls;
-    if (!c || (!c->changed && !c->view.remember) || a->guest) return;
-    char path[PATH_MAX + 48], temp[PATH_MAX + 80];
-    snprintf(path, sizeof path, "%s/native-settings.json", a->root);
-    snprintf(temp, sizeof temp, "%s.%ld.new", path, (long)getpid());
     json_t *p = json_pack("{s:I,s:f,s:i,s:i,s:b,s:b,s:s}", "accent", (json_int_t)a->accent, "rate",
                           a->speed, "eq", a->equalizer, "glass", a->glass, "hideSide", a->hide_side,
                           "presence", a->presence, "market", a->market);
-    if (!p) return;
+    if (!p) return NULL;
     json_object_set_new(p, "earlyPlayer", json_boolean(c->early_player));
     if (*c->playback_region) json_object_set_new(p, "playbackRegion", json_string(c->playback_region));
     if (*c->source_dir) json_object_set_new(p, "musicFolder", json_string(c->source_dir));
     if (*c->source_manifest) json_object_set_new(p, "sourceManifest", json_string(c->source_manifest));
     if (!smart_save(&c->smart, p)) {
         json_decref(p);
-        return;
+        return NULL;
     }
     preferences_write(a, p);
     json_object_set_new(p, "keys", keys_save(&c->keys));
@@ -1724,19 +1765,77 @@ void controls_close(struct app *a) {
     for (size_t i = 0; i < LEN(c->bands); i++)
         json_array_append_new(bands, json_integer(c->bands[i]));
     json_object_set_new(p, "bands", bands);
-    size_t size = json_dumpb(p, c->prefs, sizeof c->prefs, JSON_COMPACT);
+    return p;
+}
+// Writes every setting to path: atomically over the profile, or as a new
+// file for an export, which never replaces one that exists.
+static int save_settings(struct app *a, const char *path, bool export) {
+    struct controls *c = a->controls;
+    char temp[PATH_MAX + 80];
+    snprintf(temp, sizeof temp, "%s.%ld.new", path, (long)getpid());
+    json_t *p = settings_object(a);
+    if (!p) return -ENOMEM;
+    size_t size = json_dumpb(p, c->prefs, sizeof c->prefs, export ? JSON_INDENT(2) : JSON_COMPACT);
     json_decref(p);
-    if (!size || size > sizeof c->prefs) return;
+    if (!size || size > sizeof c->prefs) return -E2BIG;
     struct ring *r = ring_open(false);
-    if (!r) return;
+    if (!r) return -ENOMEM;
     uint64_t tag;
-    int res;
+    int res = -EIO;
     bool more;
-    if (ring_create_file(r, temp, c->prefs, size, WRITE_PREFS) &&
+    const char *target = export ? path : temp;
+    if (ring_create_file(r, target, c->prefs, size, WRITE_PREFS) &&
         ring_next(r, &tag, &res, &more, true) == 1 && tag == WRITE_PREFS && res >= 0) {
-        if ((size_t)res != size || rename(temp, path)) unlink(temp);
+        if ((size_t)res != size || (!export && rename(temp, path))) {
+            if (!export) unlink(temp);
+            res = -EIO;
+        }
     }
     ring_close(r);
+    return res < 0 ? res : 0;
+}
+void controls_close(struct app *a) {
+    struct controls *c = a->controls;
+    if (!c || (!c->changed && !c->view.remember) || a->guest) return;
+    char path[PATH_MAX + 48];
+    snprintf(path, sizeof path, "%s/native-settings.json", a->root);
+    save_settings(a, path, false);
+}
+static bool json_path(const char *s) {
+    size_t n = strlen(s);
+    return *s == '/' && n > 5 && n < PATH_MAX && !strcasecmp(s + n - 5, ".json");
+}
+void controls_export(struct app *a, const char *path) {
+    if (!json_path(path)) return show(a, "Enter a new absolute path ending in .json");
+    int res = save_settings(a, path, true);
+    show(a, !res ? "Exported settings." : res == -EEXIST ? "That file exists. Choose a new name."
+                                                       : "Could not export settings.");
+}
+// Takes in settings from an export. Anything unknown is ignored, and the
+// profile is written when Pear closes, as after any change.
+void controls_import(struct app *a, const char *path) {
+    struct controls *c = a->controls;
+    struct stat st;
+    if (!json_path(path) || lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        (size_t)st.st_size >= sizeof c->prefs)
+        return show(a, "Choose a Pear settings export (.json).");
+    struct ring *r = ring_open(false);
+    uint64_t tag;
+    int res = -EIO;
+    bool more;
+    if (r && ring_read_file(r, path, c->prefs, sizeof c->prefs, READ_PREFS) &&
+        ring_next(r, &tag, &res, &more, true) == 1 && tag == READ_PREFS) {
+    }
+    if (r) ring_close(r);
+    json_t *p = res > 0 ? json_loadb(c->prefs, (size_t)res, JSON_REJECT_DUPLICATES, NULL) : NULL;
+    if (!json_is_object(p) || !json_object_get(p, "glass") || !json_object_get(p, "accent")) {
+        json_decref(p);
+        return show(a, "That file is not a Pear settings export.");
+    }
+    apply_settings(a, p);
+    json_decref(p);
+    c->changed = true;
+    show(a, "Imported settings.");
 }
 // Exercise the same draft, menu and atomic preferences path as the Wayland UI.
 // Never read or overwrite a normal Pear profile.
@@ -1805,9 +1904,27 @@ static bool settings_check(void) {
                 c->early_player = true;
                 COPY(c->playback_region, "jp");
                 COPY(a->market, "us");
+                c->view.compact_side = true;
+                ok &= c->first_run;
+                char file[96];
+                snprintf(file, sizeof file, "%s/export.json", root);
+                controls_export(a, file);
+                ok &= !strcmp(a->status, "Exported settings.");
+                controls_export(a, file); // never replaces a file
+                ok &= !strncmp(a->status, "That file exists", 16);
                 controls_close(a);
             } else {
-                ok = c->theme.light && a->local.automix.enabled && !a->local.automix.apple &&
+                char file[96];
+                snprintf(file, sizeof file, "%s/export.json", root);
+                ok = !c->first_run && c->view.compact_side;
+                c->view.compact_side = false;
+                c->early_player = false;
+                controls_import(a, file);
+                ok &= !strcmp(a->status, "Imported settings.") && c->view.compact_side && c->early_player;
+                controls_import(a, "/proc/self/status");
+                ok &= !strncmp(a->status, "Choose a Pear settings export", 29);
+                if (!ok) fprintf(stderr, "Settings export and import failed\n");
+                ok = ok && c->theme.light && a->local.automix.enabled && !a->local.automix.apple &&
                      !a->local.automix.skips && a->local.automix.seconds == 7 && !c->bands[0] &&
                      c->smart.count == 1 && c->smart.rules[0].max_seconds == 231 &&
                      keys_match(&c->keys, XKB_KEY_F12, 5, false) == CMD_STUDIO && a->glass == 6 &&
@@ -1821,6 +1938,8 @@ static bool settings_check(void) {
     }
     char file[128];
     snprintf(file, sizeof file, "%s/native-settings.json", root);
+    unlink(file);
+    snprintf(file, sizeof file, "%s/export.json", root);
     unlink(file);
     rmdir(root);
     return ok;

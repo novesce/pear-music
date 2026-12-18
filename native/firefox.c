@@ -753,6 +753,8 @@ static bool check_session(struct firefox *f, json_t *status) {
         if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
         if (yes(video, "speedUnsupported")) message(f, "Video speed unavailable");
     }
+    json_int_t rate = json_integer_value(json_object_get(status, "bitrate"));
+    f->state.bitrate = rate == 64 || rate == 256 ? (int)rate : 0;
     if (f->station) {
         json_t *song = json_object_get(status, "radioSong");
         COPY(f->state.radio_title, text(song, "title"));

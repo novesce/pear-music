@@ -258,6 +258,7 @@ void catalog_show(struct app *, const char *id, int how);
 void catalog_lookup(struct app *, unsigned version, const unsigned char *data, size_t len);
 bool catalog_expand(struct app *, int);
 struct art *cover(struct app *, const struct song *);
+void clear_cache(struct app *); // Pear's own chart files and artwork in memory
 const uint32_t *panorama(struct app *, const struct song *, int *size);
 bool song_id(const char *);
 void add_local(struct app *, const char *);
