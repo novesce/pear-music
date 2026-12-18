@@ -28,6 +28,7 @@ enum event {
     SLEEP_END,
     READ_PREFS,
     WRITE_PREFS,
+    ART_DONE,
     NET_TIMER = 100,
     NET_START = 110,
     NET_END = 210,
@@ -115,7 +116,9 @@ struct song {
     int duration;
     bool favorite, video, local_favorite;
 };
-enum { CAP = 200, ART = 20, COVER = 320, POSTER = 1200 };
+// ART cover slots hold a whole chart, so scrolling back never downloads and
+// decodes a cover again. Their pixels fault in only as covers arrive.
+enum { CAP = 200, ART = 128, COVER = 320, POSTER = 1200 };
 struct list {
     struct song songs[CAP];
     int n, first, selected;
@@ -124,7 +127,7 @@ struct art {
     char url[768];
     uint64_t serial;
     bool pending, ready;
-    uint32_t pixels[COVER * COVER];
+    uint32_t *pixels; // COVER x COVER in cover_area, assigned on first use
 };
 struct area {
     void *base;
@@ -161,6 +164,7 @@ struct app {
     struct list tabs[PAGES];
     struct song current, favorite_target;
     struct art covers[ART];
+    struct area cover_area;
     // One high-resolution panorama, in a lazy allocation separate from the tile cache.
     struct {
         uint32_t *pixels;
@@ -168,6 +172,7 @@ struct app {
         unsigned size;
         bool pending;
     } poster;
+    struct art_worker *artwork;
     uint64_t clock;
     struct local local;
     int queue_index, visible, glass;
@@ -221,8 +226,16 @@ bool data_dirs(struct app *);
 bool start_net(struct app *);
 void net_event(struct app *, uint64_t, int, bool);
 void end_net(struct app *);
+// A finished download whose bytes are being decoded stays reserved.
+void net_release(struct app *, int request);
 bool fetch(struct app *, const char *url, int request, unsigned version);
 void received(struct app *, int request, unsigned version, const unsigned char *data, size_t len);
+// Artwork decodes on a background thread. A queued job reads data in place
+// until art_event applies it, so the caller keeps the bytes until
+// net_release. False means decode synchronously with received().
+bool art_queue(struct app *, int request, const unsigned char *data, size_t len);
+void art_event(struct app *, int res);
+void art_stop(struct app *);
 void read_cache(struct app *);
 void cache_event(struct app *, uint64_t, int);
 void refresh(struct app *);
@@ -242,6 +255,7 @@ void player_action(struct app *, enum action, double);
 bool player_seekable(const struct app *);
 bool ui_open(struct app *);
 void ui_close(struct app *);
+void ui_forget_image(struct app *, const uint32_t *pixels);
 bool ui_resize(struct app *, unsigned, unsigned, unsigned);
 bool benchmark_discover(struct app *);
 void compose(struct app *);

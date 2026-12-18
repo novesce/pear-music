@@ -17,6 +17,7 @@ struct task {
     unsigned version;
     int request;
     bool apple;
+    bool held; // finished artwork the decode thread still reads
     char market[3];
 };
 struct watched {
@@ -112,9 +113,9 @@ static bool begin(struct app *a, const char *url, int request, unsigned version,
     if (i >= MAX_JOBS) return false;
     if (request == ART) {
         i = MAX_JOBS - 1;
-        if (n->tasks[i].easy) return false;
+        if (n->tasks[i].easy || n->tasks[i].held) return false;
     } else if (request >= 0) {
-        while (i < MAX_JOBS - 1 && n->tasks[i].easy)
+        while (i < MAX_JOBS - 1 && (n->tasks[i].easy || n->tasks[i].held))
             i++;
         if (i == MAX_JOBS - 1) return false;
     }
@@ -245,9 +246,18 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
             lyrics_received(a, t->version, t->data, ok ? t->used : 0);
         else if (t->apple)
             apple_api_received(a, t->request, t->version, code, t->data, ok ? t->used : 0);
+        else if (ok && t->used && t->request >= 0 && t->request <= ART &&
+                 art_queue(a, t->request, t->data, t->used))
+            t->held = true;
         else
             received(a, t->request, t->version, t->data, ok ? t->used : 0);
     }
+}
+void net_release(struct app *a, int request) {
+    struct network *n = a->net;
+    if (!n) return;
+    for (unsigned i = 2; i < MAX_JOBS; i++)
+        if (n->tasks[i].held && n->tasks[i].request == request) n->tasks[i].held = false;
 }
 void end_net(struct app *a) {
     struct network *n = a->net;

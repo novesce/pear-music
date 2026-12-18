@@ -1059,6 +1059,8 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         controls_event(a, tag, res);
     else if (tag == CACHE_CHART || tag == CACHE_HISTORY)
         cache_event(a, tag, res);
+    else if (tag == ART_DONE)
+        art_event(a, res);
     else if (tag == NET_TIMER || (tag >= NET_START && tag < NET_END))
         net_event(a, tag, res, more);
     else if (tag >= 300 && tag < 400)
@@ -1656,10 +1658,14 @@ int main(int argc, char **argv) {
     if (getenv("PEAR_FRAME_STATS")) v.stats = calloc(1, sizeof *v.stats);
     const char *bench = smoke ? getenv("PEAR_BENCH_SCROLL") : NULL;
     if (bench) {
-        // PEAR_BENCH_SCROLL=discover measures the home page; anything else
-        // measures Preferences, which offline smoke runs can always fill.
+        // PEAR_BENCH_SCROLL=discover measures the home page online as a
+        // guest, so real artwork downloads and decodes while it scrolls.
+        // Anything else measures Preferences, which offline runs can fill.
         v.bench = true;
-        if (strcmp(bench, "discover")) startup = CMD_SETTINGS;
+        if (!strcmp(bench, "discover"))
+            a->offline = false;
+        else
+            startup = CMD_SETTINGS;
     }
     if (smoke && getenv("PEAR_TEST_SCROLL")) {
         v.scroll_probe = true;
@@ -1719,7 +1725,8 @@ int main(int argc, char **argv) {
         studio_sync(a);
     }
     read_cache(a);
-    if (a->page == SEARCH) refresh(a);
+    // Guests have no chart cache: the online benchmark asks for the chart.
+    if (a->page == SEARCH || (v.bench && a->guest && !a->offline)) refresh(a);
     char music[PATH_MAX + 32];
     if (!a->guest) {
         const char *home = getenv("HOME");
@@ -1771,6 +1778,7 @@ out:
         }
         player_finish(a);
         apple_api_close(a);
+        art_stop(a);
         end_net(a);
         ring_close(a->ring);
         cider_close(a);
@@ -1783,6 +1791,7 @@ out:
     if (use_curl) curl_global_cleanup();
     if (signal_fd >= 0) close(signal_fd);
     ui_close(a);
+    area_free(&a->cover_area);
     area_free(&a->frame);
     area_free(&storage);
     return code;

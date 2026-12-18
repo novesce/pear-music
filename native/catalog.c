@@ -16,6 +16,12 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <errno.h>
+#include <linux/futex.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 
 static json_t *get(const json_t *obj, const char *field) { return json_object_get(obj, field); }
 static const char *str(const json_t *obj, const char *field) {
@@ -461,6 +467,11 @@ struct art *cover(struct app *a, const struct song *s) {
         if (!c->pending && (!slot || c->serial < slot->serial)) slot = c;
     }
     if (!slot) return NULL;
+    if (!slot->pixels) {
+        if (!a->cover_area.base && !(a->cover_area = area_new((size_t)ART * COVER * COVER * 4, false)).base)
+            return NULL;
+        slot->pixels = (uint32_t *)a->cover_area.base + (size_t)(slot - a->covers) * COVER * COVER;
+    }
     char url[880];
     COPY(url, s->art);
     char *tail = strrchr(url, '/');
@@ -500,19 +511,160 @@ const uint32_t *panorama(struct app *a, const struct song *s, int *size) {
     return im ? im->pixels : NULL;
 }
 
-void received(struct app *a, int request, unsigned version, const unsigned char *data, size_t len) {
+static uint32_t *art_pixels(struct app *a, int request, unsigned *edge) {
+    *edge = request == ART ? POSTER : COVER;
+    return request == ART ? a->poster.pixels : a->covers[request].pixels;
+}
+// Publishes a decoded cover or banner. Until then it stays pending, so no
+// frame reads pixels the decoder is writing and no new download reuses them.
+static void art_done(struct app *a, int request, bool ok) {
     a->dirty = true;
+    unsigned edge;
+    ui_forget_image(a, art_pixels(a, request, &edge));
     if (request == ART) {
         a->poster.pending = false;
-        if (len && a->poster.pixels && decode(a->poster.pixels, POSTER, data, len))
-            a->poster.size = POSTER;
-        return;
+        if (ok) a->poster.size = POSTER;
+    } else {
+        a->covers[request].pending = false;
+        a->covers[request].ready = ok;
     }
+}
+
+// Decoding runs on one background thread. On the UI thread a 1200 px
+// banner took 2.5 ms and each cover 0.2 ms, enough to make the frame that
+// received them late while scrolling. Jobs read the downloaded bytes in
+// place; completions wake the UI through an io_uring futex wait.
+enum { ART_QUEUE = 16 };
+struct art_job {
+    const unsigned char *src;
+    size_t len;
+    uint32_t *dst;
+    unsigned edge;
+    int request;
+    bool ok;
+};
+struct art_worker {
+    _Atomic uint32_t queued; // jobs submitted, written by the UI thread
+    _Atomic uint32_t done;   // jobs decoded, written by the worker
+    _Atomic uint32_t bell;   // changes whenever the worker should look again
+    _Atomic bool quit;
+    uint32_t taken;          // completions the UI thread has applied
+    bool running, armed, polling;
+    struct ring *ring;
+    pthread_t thread;
+    struct art_job jobs[ART_QUEUE];
+};
+
+static void *art_main(void *arg) {
+    struct art_worker *w = arg;
+    // Off the UI core and its sibling, below interactive work.
+    ring_pin_worker(w->ring);
+    struct sched_param batch = {0};
+    sched_setscheduler(0, SCHED_BATCH, &batch);
+    setpriority(PRIO_PROCESS, 0, 5);
+    uint32_t next = 0;
+    for (;;) {
+        uint32_t bell = atomic_load_explicit(&w->bell, memory_order_acquire);
+        if (next == atomic_load_explicit(&w->queued, memory_order_acquire)) {
+            if (atomic_load_explicit(&w->quit, memory_order_acquire)) return NULL;
+            syscall(SYS_futex, &w->bell, FUTEX_WAIT_PRIVATE, bell, NULL, NULL, 0);
+            continue;
+        }
+        struct art_job *j = &w->jobs[next % ART_QUEUE];
+        j->ok = decode(j->dst, j->edge, j->src, j->len);
+        atomic_store_explicit(&w->done, ++next, memory_order_release);
+        // io_uring futex waits are shared, so this wake is too.
+        syscall(SYS_futex, &w->done, FUTEX_WAKE, 1, NULL, NULL, 0);
+    }
+}
+
+static void art_take(struct app *a) {
+    struct art_worker *w = a->artwork;
+    uint32_t done = atomic_load_explicit(&w->done, memory_order_acquire);
+    for (; w->taken != done; w->taken++) {
+        const struct art_job *j = &w->jobs[w->taken % ART_QUEUE];
+        net_release(a, j->request);
+        art_done(a, j->request, j->ok);
+    }
+}
+
+static void art_arm(struct app *a) {
+    struct art_worker *w = a->artwork;
+    if (w->armed || w->taken == atomic_load_explicit(&w->queued, memory_order_relaxed)) return;
+    // The wait completes at once if a job finished after taken was read.
+    if (!w->polling) w->armed = ring_futex_wait(a->ring, &w->done, w->taken, ART_DONE);
+    if (!w->armed) w->armed = ring_timeout(a->ring, 1, ART_DONE, false);
+}
+
+static bool art_begin(struct app *a) {
+    struct art_worker *w = take(&a->storage, sizeof *w);
+    if (!w) return false;
+    *w = (struct art_worker){.ring = a->ring};
+    a->artwork = w;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr)) return false;
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    w->running = !pthread_create(&w->thread, &attr, art_main, w);
+    pthread_attr_destroy(&attr);
+    if (w->running) pthread_setname_np(w->thread, "pear:art");
+    return w->running;
+}
+
+bool art_queue(struct app *a, int request, const unsigned char *data, size_t len) {
+    if (request < 0 || request > ART || !len || !a->ring) return false;
+    unsigned edge;
+    uint32_t *dst = art_pixels(a, request, &edge);
+    if (!dst) return false;
+    struct art_worker *w = a->artwork;
+    if (!w ? !art_begin(a) : !w->running) return false;
+    w = a->artwork;
+    uint32_t queued = atomic_load_explicit(&w->queued, memory_order_relaxed);
+    if (queued - w->taken >= ART_QUEUE) return false;
+    w->jobs[queued % ART_QUEUE] = (struct art_job){
+        .src = data, .len = len, .dst = dst, .edge = edge, .request = request};
+    atomic_store_explicit(&w->queued, queued + 1, memory_order_release);
+    atomic_fetch_add_explicit(&w->bell, 1, memory_order_release);
+    syscall(SYS_futex, &w->bell, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+    art_arm(a);
+    if (!w->armed) {
+        // A full ring cannot report completion: wait here rather than lose it.
+        uint32_t done;
+        while ((done = atomic_load_explicit(&w->done, memory_order_acquire)) != queued + 1)
+            syscall(SYS_futex, &w->done, FUTEX_WAIT, done, NULL, NULL, 0);
+        art_take(a);
+    }
+    return true;
+}
+
+void art_event(struct app *a, int res) {
+    struct art_worker *w = a->artwork;
+    if (!w) return;
+    w->armed = false;
+    if (res == -ECANCELED) return;
+    // Kernels without io_uring futex waits fall back to a 1 ms poll.
+    if (res < 0 && res != -EAGAIN && res != -ETIME && res != -EINTR) w->polling = true;
+    art_take(a);
+    art_arm(a);
+}
+
+void art_stop(struct app *a) {
+    struct art_worker *w = a->artwork;
+    if (!w || !w->running) return;
+    atomic_store_explicit(&w->quit, true, memory_order_release);
+    atomic_fetch_add_explicit(&w->bell, 1, memory_order_release);
+    syscall(SYS_futex, &w->bell, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+    pthread_join(w->thread, NULL);
+    w->running = false;
+    art_take(a);
+}
+
+void received(struct app *a, int request, unsigned version, const unsigned char *data, size_t len) {
+    a->dirty = true;
     if (request > ART) return;
     if (request >= 0) {
-        struct art *c = a->covers + request;
-        c->pending = false;
-        c->ready = len > 0 && decode(c->pixels, COVER, data, len);
+        unsigned edge;
+        uint32_t *dst = art_pixels(a, request, &edge);
+        art_done(a, request, len && dst && decode(dst, edge, data, len));
         return;
     }
     bool search = request == -2 || request == -3;

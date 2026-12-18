@@ -6,6 +6,7 @@
 #include "library.h"
 #include "lyrics.h"
 #include "download.h"
+#include <stdatomic.h>
 #include <ctype.h>
 #include <time.h>
 #include "firefox.h"
@@ -38,6 +39,18 @@ struct glyph_cache {
     struct glyph slots[GLYPH_SLOTS];
     unsigned char pixels[GLYPH_BYTES];
 };
+// Resampled images kept between frames. Tiles sit on whole device pixels,
+// so an image drawn at one size samples the same pixels on every frame: the
+// band that first draws a row samples it into the entry, later frames copy.
+enum { SCALED = 32, SCALED_EDGE = 640 };
+enum { ROW_EMPTY, ROW_WRITING, ROW_OPAQUE, ROW_TRANSLUCENT };
+struct scaled {
+    const uint32_t *img;
+    int size, w, h;
+    uint64_t used; // the ops batch that last drew it; that batch keeps it
+    uint32_t *pixels;
+    _Atomic unsigned char rows[SCALED_EDGE];
+};
 struct graphics {
     int clip_top, clip_bottom;
     FT_Library ft;
@@ -52,6 +65,10 @@ struct graphics {
     char last_cover[768];
     float colors[COVER_SIDE * COVER_SIDE][3];
     uint32_t logo[256 * 256];
+    struct scaled scaled[SCALED];
+    struct area scaled_area;
+    uint64_t batch; // ops_flush calls so far
+    bool scaled_failed;
     int font;
     unsigned last_w, last_h;
     struct {
@@ -99,6 +116,15 @@ void ui_close(struct app *a) {
     a->ui->glyphs = NULL;
     free(a->ui->ops);
     a->ui->ops = NULL;
+    area_free(&a->ui->scaled_area);
+    for (int i = 0; i < SCALED; i++)
+        a->ui->scaled[i].img = NULL;
+}
+// A cover slot decoded new pixels: its resampled copies are stale.
+void ui_forget_image(struct app *a, const uint32_t *pixels) {
+    if (!a->ui) return;
+    for (int i = 0; i < SCALED; i++)
+        if (a->ui->scaled[i].img == pixels) a->ui->scaled[i].img = NULL;
 }
 static int clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 #define RGBA(r, g, b, a)                                                                                 \
@@ -234,15 +260,9 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
 // filtering, lens shading and final blending run on the GPU.
 #include "blend.h"
 #include "raster.h"
-// Use multiple taps for shrinking the app icon and cover thumbnails.
-// Avoid recomputing the source image when all target samples coincide.
+// The app icon and cover thumbnails average four source taps per pixel:
+// columns (4i+1)/4 and (4i+3)/4 of the way across, rows likewise.
 static inline uint32_t mean(uint32_t x, uint32_t y) { return (x & y) + (((x ^ y) & 0xfefefefeu) >> 1); }
-static uint32_t thumbnail(const uint32_t *pixels, int size, int i, int j, int w, int h) {
-    int x0 = (4 * i + 1) * size / (4 * w), x1 = (4 * i + 3) * size / (4 * w);
-    int y0 = (4 * j + 1) * size / (4 * h), y1 = (4 * j + 3) * size / (4 * h);
-    return mean(mean(pixels[y0 * size + x0], pixels[y0 * size + x1]),
-                mean(pixels[y1 * size + x0], pixels[y1 * size + x1]));
-}
 // Drawing records row jobs and replays them band by band. A band of overlay
 // rows stays in cache while every job that touches it runs, in recorded
 // order, so each pixel sees exactly the operations immediate drawing gave
@@ -279,6 +299,7 @@ static void ops_flush(struct app *a) {
     int bands = (r.hi - r.lo + BAND_ROWS - 1) / BAND_ROWS;
     raster_rows(replay_bands, &r, bands, (size_t)BAND_ROWS * a->width * sizeof *a->overlay);
     g->nops = 0;
+    g->batch++;
 }
 static void record(struct app *a, raster_fn *fn, const void *ctx, size_t size, int base, int rows) {
     struct graphics *g = a->ui;
@@ -337,39 +358,106 @@ static void mask_rows(void *ctx, int from, int to) {
 struct tile_job {
     uint32_t *origin; // the tile's top-left pixel
     const uint32_t *img;
+    struct scaled *cache; // img resampled at w x h, or NULL
     size_t pitch;
     int w, h, radius, low, high, line, size, first;
     uint32_t color, border;
     bool replace;
 };
 // Rows are independent, so large tiles split across raster helpers.
+static inline void tile_edge(uint32_t *p, uint32_t c, int fade, bool replace) {
+    if (replace && fade == 255) *p = 0;
+    over(p, c, fade);
+}
+static bool sample_row(uint32_t *out, const uint32_t *top, const uint32_t *bottom, const int *left,
+                       const int *right, int n) {
+    uint32_t all = 0xffffffffu;
+    for (int i = 0; i < n; i++) {
+        uint32_t c = mean(mean(top[left[i]], top[right[i]]), mean(bottom[left[i]], bottom[right[i]]));
+        out[i] = c;
+        all &= c;
+    }
+    return all >> 24 == 255;
+}
 static void tile_rows(void *ctx, int from, int to) {
     const struct tile_job *t = ctx;
     const int w = t->w, h = t->h, radius = t->radius, low = t->low, high = t->high;
+    // Images sample four source taps per pixel. A cached row was sampled by
+    // an earlier frame; an opaque one (every JPEG cover) is copied, ends
+    // aside. Without a cache entry, each distinct pair of source rows is
+    // sampled once per band. Cached rows span the whole tile, uncached ones
+    // only the visible columns. ui_resize caps the width at 8192, so these
+    // stay within 96 KiB.
+    struct scaled *cache = t->cache;
+    const int origin = cache ? 0 : low, n = t->img ? (cache ? w : high - low) : 1;
+    int left[n], right[n];
+    uint32_t sampled[n];
+    const uint32_t *sampled_top = NULL, *sampled_bottom = NULL;
+    bool tables = false, sampled_opaque = false;
     for (int j = t->first + from; j < t->first + to; j++) {
         int dy = j < radius ? radius - j - 1 : j >= h - radius ? j - h + radius : 0;
         float inset = dy ? radius - sqrtf(radius * radius - (dy + .5f) * (dy + .5f)) : 0;
         int cut = (int)inset, fade = (int)(255 * (1 - (inset - cut)));
         int x0 = cut > low ? cut : low, x1 = w - cut < high ? w - cut : high;
         uint32_t *row = t->origin + (size_t)j * t->pitch;
-        if (!t->img && !t->border) {
+        const uint32_t *fill = NULL;
+        bool opaque = false;
+        if (t->img) {
+            unsigned char state = ROW_EMPTY;
+            if (cache) state = atomic_load_explicit(&cache->rows[j], memory_order_acquire);
+            const uint32_t *top = NULL, *bottom = NULL;
+            if (state < ROW_OPAQUE) {
+                top = t->img + (size_t)((4 * j + 1) * t->size / (4 * h)) * t->size;
+                bottom = t->img + (size_t)((4 * j + 3) * t->size / (4 * h)) * t->size;
+                if (!tables)
+                    for (int i = 0; i < n; i++) {
+                        left[i] = (4 * (i + origin) + 1) * t->size / (4 * w);
+                        right[i] = (4 * (i + origin) + 3) * t->size / (4 * w);
+                    }
+                tables = true;
+            }
+            unsigned char empty = ROW_EMPTY;
+            // Only the band that claims a row writes it. Another drawing of
+            // the same image this frame samples for itself meanwhile.
+            if (cache && state == ROW_EMPTY &&
+                atomic_compare_exchange_strong_explicit(&cache->rows[j], &empty, ROW_WRITING,
+                                                        memory_order_acquire, memory_order_relaxed)) {
+                state = sample_row(cache->pixels + (size_t)j * w, top, bottom, left, right, n) ? ROW_OPAQUE
+                                                                                                : ROW_TRANSLUCENT;
+                atomic_store_explicit(&cache->rows[j], state, memory_order_release);
+            }
+            if (state >= ROW_OPAQUE) {
+                fill = cache->pixels + (size_t)j * w;
+                opaque = state == ROW_OPAQUE;
+            } else {
+                if (top != sampled_top || bottom != sampled_bottom) {
+                    sampled_opaque = sample_row(sampled, top, bottom, left, right, n);
+                    sampled_top = top;
+                    sampled_bottom = bottom;
+                }
+                fill = sampled - origin;
+                opaque = sampled_opaque;
+            }
+        }
+        if ((!t->img || opaque) && !t->border) {
             // Interior pixels have full coverage: fill the run in one pass and
             // keep the exact per-pixel blend for the two antialiased ends.
             int s0 = x0, s1 = x1;
-            for (int i = s0; i < s1 && (i == cut || i == w - cut - 1); i = ++s0) {
-                if (t->replace && fade == 255) row[i] = 0;
-                over(&row[i], t->color, fade);
-            }
+            for (int i = s0; i < s1 && (i == cut || i == w - cut - 1); i = ++s0)
+                tile_edge(&row[i], fill ? fill[i] : t->color, fade, t->replace);
             while (s1 > s0 && (s1 - 1 == cut || s1 - 1 == w - cut - 1)) {
                 s1--;
-                if (t->replace && fade == 255) row[s1] = 0;
-                over(&row[s1], t->color, fade);
+                tile_edge(&row[s1], fill ? fill[s1] : t->color, fade, t->replace);
             }
-            if (s1 > s0) over_span(row + s0, (size_t)(s1 - s0), t->color, t->replace);
+            if (s1 <= s0) continue;
+            if (fill)
+                memcpy(row + s0, fill + s0, (size_t)(s1 - s0) * sizeof *row);
+            else
+                over_span(row + s0, (size_t)(s1 - s0), t->color, t->replace);
             continue;
         }
         for (int i = x0; i < x1; i++) {
-            uint32_t c = t->img ? thumbnail(t->img, t->size, i, j, w, h) : t->color;
+            uint32_t c = fill ? fill[i] : t->color;
             if (t->border &&
                 (i < cut + t->line || i >= w - cut - t->line || j < t->line || j >= h - t->line))
                 c = t->border;
@@ -378,6 +466,40 @@ static void tile_rows(void *ctx, int from, int to) {
             over(&row[i], c, coverage);
         }
     }
+}
+// The entry for img drawn at w x h, claiming the least recently drawn one
+// on a miss. Entries the pending ops batch draws are never taken.
+static struct scaled *scaled_find(struct app *a, const uint32_t *img, int size, int w, int h) {
+    struct graphics *g = a->ui;
+    if (w > SCALED_EDGE || h > SCALED_EDGE || g->scaled_failed) return NULL;
+    struct scaled *spare = NULL;
+    for (int i = 0; i < SCALED; i++) {
+        struct scaled *e = &g->scaled[i];
+        if (e->img == img && e->size == size && e->w == w && e->h == h) {
+            e->used = g->batch;
+            return e;
+        }
+        if (e->img && e->used == g->batch) continue;
+        if (!spare || (spare->img && (!e->img || e->used < spare->used))) spare = e;
+    }
+    if (!spare) return NULL;
+    if (!g->scaled_area.base) {
+        // Lazily faulted: an entry touches only its own rows.
+        g->scaled_area = area_new((size_t)SCALED * SCALED_EDGE * SCALED_EDGE * sizeof(uint32_t), false);
+        if (!g->scaled_area.base) {
+            g->scaled_failed = true;
+            return NULL;
+        }
+    }
+    spare->img = img;
+    spare->size = size;
+    spare->w = w;
+    spare->h = h;
+    spare->used = g->batch;
+    spare->pixels = (uint32_t *)g->scaled_area.base + (size_t)(spare - g->scaled) * SCALED_EDGE * SCALED_EDGE;
+    for (int r = 0; r < h; r++)
+        atomic_store_explicit(&spare->rows[r], ROW_EMPTY, memory_order_relaxed);
+    return spare;
 }
 static void tile_layer(struct app *a, int x, int y, int w, int h, int radius, uint32_t color,
                        const uint32_t *img, int size, uint32_t border, bool replace) {
@@ -400,6 +522,7 @@ static void tile_layer(struct app *a, int x, int y, int w, int h, int radius, ui
                          .w = w, .h = h, .radius = radius, .low = low, .high = high,
                          .line = border ? pixels(a, 1) : 0, .size = size, .first = first,
                          .color = color, .border = border, .replace = replace};
+    if (img && end > first) t.cache = scaled_find(a, img, size, w, h);
     record(a, tile_rows, &t, sizeof t, y + first, end - first);
 }
 #define tile(...) tile_layer(__VA_ARGS__, false)
