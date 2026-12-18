@@ -19,8 +19,8 @@ enum {
     MOTION_HOVER_OUT = 180,
     MOTION_PRESS = 220,
     MOTION_PAGE = 260,
-    MOTION_SHEET_OPEN = 300,
-    MOTION_SHEET_CLOSE = 170,
+    MOTION_SHEET = 264, // critical, 0.18 s response, the same both ways
+    MOTION_DISSOLVE = 120, // reduced motion: the scrim fades, nothing moves
     MOTION_GLIDE = 320,
     MOTION_LIST = 200,
 };
@@ -28,17 +28,19 @@ struct motion {
     double now, hover_at, released, entered, modal; // monotonic milliseconds
     struct hit hot, old, down;
     float hover, previous, leaving, pressure, reveal, shade;
-    struct glide nav, side, list, switches[32];
+    struct glide nav, side, list, panel, switches[32];
     int switch_ids[32], used;
     int page, sheet, shift, lift;
+    float fade; // scrim when the sheet last changed, for the reduced-motion dissolve
     bool ready, reduced, held, next, opening;
 };
 
 // Damped springs, as in SwiftUI's spring(duration:bounce:). Motion starts with
 // zero velocity instead of a jump and lands softly. Critical damping never
-// overshoots. Bounce (ζ = 0.76) overshoots by about 2.5% for switches, pills
-// and the sheet. Each is exact for any frame interval, so refresh rate and a
-// missed frame do not change the path.
+// overshoots. Bounce (ζ = 0.76) overshoots by about 2.5%, for the sliding
+// tab and sidebar highlights only: never on a value clamped afterwards, where
+// the overshoot would turn into a hard stop. Each is exact for any frame
+// interval, so refresh rate and a missed frame do not change the path.
 struct spring {
     float omega, zeta, damped;
 };
@@ -126,14 +128,15 @@ static inline int motion_list(struct motion *m, int target, int row) {
 static inline float motion_switch(struct motion *m, int id, bool on) {
     if (!m || m->reduced)
         return on;
+    // A click carries no momentum, so the knob lands without a bounce.
     for (int i = 0; i < m->used; ++i)
         if (m->switch_ids[i] == id)
-            return motion_glide(m, &m->switches[i], on);
+            return motion_tween(m, &m->switches[i], on, MOTION_GLIDE, false);
     if (m->used == (int)LEN(m->switches))
         return on;
     m->switch_ids[m->used] = id;
     m->switches[m->used].set = false;
-    return motion_glide(m, &m->switches[m->used++], on);
+    return motion_tween(m, &m->switches[m->used++], on, MOTION_GLIDE, false);
 }
 
 static inline bool motion_target(struct hit h) {
@@ -180,8 +183,14 @@ static inline void motion_begin(struct motion *m, double now, int page, int shee
                                 bool reset) {
     if (!m)
         return;
-    if (!m->ready || reset || reduced || m->reduced)
+    if (!m->ready || reset || reduced != m->reduced) {
         *m = (struct motion){.ready = true, .page = page, .sheet = sheet, .reduced = reduced};
+        m->shade = sheet ? 1 : 0;
+    } else if (reduced) {
+        // Reduced motion keeps no hover, press or glide, only the dissolve.
+        *m = (struct motion){.ready = true, .page = page, .sheet = m->sheet, .reduced = true,
+                             .modal = m->modal, .fade = m->fade, .shade = m->shade};
+    }
     m->now = now;
     m->next = false;
     if (m->page != page) {
@@ -194,13 +203,28 @@ static inline void motion_begin(struct motion *m, double now, int page, int shee
         m->opening = !m->sheet;
         m->sheet = sheet;
         m->modal = now;
+        m->fade = m->shade;
+    }
+    if (reduced) {
+        float to = sheet ? 1 : 0, t = 1;
+        if (m->modal && now - m->modal < MOTION_DISSOLVE) {
+            t = (float)((now - m->modal) / MOTION_DISSOLVE);
+            m->next = true;
+        }
+        m->shade = m->fade + (to - m->fade) * t;
+        m->reveal = 1;
+        return;
     }
     m->reveal = motion_curve(m, m->entered, MOTION_PAGE, false);
     m->shift = (int)lroundf(11 * (1 - m->reveal));
-    float panel = motion_curve(m, m->modal, sheet ? MOTION_SHEET_OPEN : MOTION_SHEET_CLOSE, !!sheet);
-    m->lift = sheet ? (int)lroundf((m->opening ? 16 : 8) * fmaxf(0, 1 - panel)) : 0;
-    m->shade = sheet ? (m->opening ? fminf(1, .4f + .6f * panel) : 1) : 1 - panel;
+    // The scrim and the lift follow one spring that reverses from where it
+    // is drawn: closing a half-open menu fades from there, not from full.
+    float scrim = motion_tween(m, &m->panel, sheet ? 1 : 0, MOTION_SHEET, false);
+    // One menu replacing another keeps the scrim; only the new rows rise.
+    float rise = sheet && !m->opening ? motion_curve(m, m->modal, MOTION_SHEET, false) : scrim;
+    m->lift = sheet ? (int)lroundf((m->opening ? 16 : 8) * fmaxf(0, 1 - rise)) : 0;
+    m->shade = scrim;
     m->hover = m->hot.action ? motion_curve(m, m->hover_at, MOTION_HOVER_IN, false) : 0;
     m->previous = m->leaving * (1 - motion_curve(m, m->hover_at, MOTION_HOVER_OUT, false));
-    m->pressure = m->held ? 1 : fmaxf(0, 1 - motion_curve(m, m->released, MOTION_PRESS, true));
+    m->pressure = m->held ? 1 : fmaxf(0, 1 - motion_curve(m, m->released, MOTION_PRESS, false));
 }

@@ -31,6 +31,7 @@
 #include "cursor-shape.h"
 #include "decoration.h"
 #include "presentation-time.h"
+#include "pointer-gestures.h"
 #include "scanout.h"
 #include <sys/resource.h>
 #include <wayland-client.h>
@@ -49,6 +50,7 @@
 
 struct axis_frame {
     int64_t distance, ticks;
+    uint32_t time, stop_time; // compositor milliseconds of the motion and the lift
     bool wheel, stop;
 };
 struct scroll_input {
@@ -57,6 +59,8 @@ struct scroll_input {
     int unit, speed;
     enum page page;
     enum sheet sheet;
+    struct scroll_history history; // recent finger motion, for the fling on lift
+    bool holding, scrolled;        // fingers rest on the touchpad; they moved since
 };
 struct view {
     struct app *a;
@@ -70,7 +74,10 @@ struct view {
     struct wl_pointer *pointer;
     struct wp_cursor_shape_manager_v1 *cursor_manager;
     struct wp_cursor_shape_device_v1 *cursor_device;
-    uint32_t enter_serial, cursor_shape, manager_name;
+    struct zwp_pointer_gestures_v1 *gestures;
+    struct zwp_pointer_gesture_hold_v1 *hold;
+    uint32_t enter_serial, cursor_shape, manager_name, gestures_name;
+    struct hit pressed; // acts on release over the same control
     bool inside, legacy_axis;
     struct scroll_input scroll;
     struct scroll_motion scroller, sheet_scroller;
@@ -105,7 +112,7 @@ struct view {
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
     unsigned probe_frames;
-    bool scroll_probe, bench;
+    bool scroll_probe, bench, fling_bench;
     struct frame_stats *stats;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
@@ -381,27 +388,57 @@ static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
     struct view *v = d;
     v->inside = false;
     v->scroll = (struct scroll_input){0};
+    v->pressed = (struct hit){0};
     release_fader(v, false);
     v->x = v->y = -1;
     motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
     hover(v);
 }
+// Drags, text fields and the window act on press. Everything else acts on
+// release over the control that was pressed, so sliding off cancels it.
+static bool acts_on_press(enum action act) {
+    switch (act) {
+    case SEEK:
+    case VOLUME:
+    case PREF_SLIDER:
+    case GAIN_SLIDER:
+    case TITLEBAR:
+    case FOCUS:
+    case PANEL_BLOCK:
+    case DISMISS:
+        return true;
+    default:
+        return false;
+    }
+}
 static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button,
                   uint32_t state) {
     (void)p;
     (void)time;
+    struct view *v = d;
     if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_RELEASED) {
-        struct view *v = d;
         release_fader(v, true);
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
+        struct hit pressed = v->pressed;
+        v->pressed = (struct hit){0};
+        if (pressed.action && v->inside) {
+            struct hit h = hit_at(v);
+            if (h.action == pressed.action && h.data == pressed.data) action(v, h, serial);
+        }
     }
     if ((button != BTN_LEFT && button != BTN_RIGHT) || state != WL_POINTER_BUTTON_STATE_PRESSED) return;
-    struct view *v = d;
     if (!v->inside) return;
     plugins_serial(v->a, v->seat, serial);
     unsigned edge = resize_edge(v);
     if (edge && button == BTN_LEFT) {
         xdg_toplevel_resize(v->top, v->seat, serial, edge);
+        return;
+    }
+    // A press while a list coasts only stops it: the row under the pointer
+    // is moving and was not the one aimed at.
+    if (scroll_press(v->a, motion_ms())) {
+        v->pressed = (struct hit){0};
+        v->a->dirty = true;
         return;
     }
     struct hit h = hit_at(v);
@@ -411,7 +448,11 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
         return;
     }
     motion_button(v->a->motion, h, true, motion_ms());
-    action(v, h, serial);
+    if (acts_on_press(h.action)) {
+        v->pressed = (struct hit){0};
+        action(v, h, serial);
+    } else
+        v->pressed = h;
 }
 // One wheel detent may arrive as several high-resolution events. Each also
 // carries a regular axis distance. Resolve the pair once, at wl_pointer.frame.
@@ -453,6 +494,12 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         amount += s->remainder;
         int64_t steps = amount / unit;
         s->remainder = amount % unit;
+        if (wheel)
+            s->history.n = 0;
+        else {
+            scroll_sample(&s->history, f.time, (double)amount / unit);
+            s->scrolled = true;
+        }
         if (steps) {
             if (v->stats && !v->input_ns) v->input_ns = monotonic_ns();
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
@@ -462,13 +509,18 @@ static void axis_frame(void *d, struct wl_pointer *p) {
                 scroll_pixels(a, by, wheel, motion_ms());
         }
     }
-    if (f.stop) s->remainder = 0;
+    if (f.stop) {
+        s->remainder = 0;
+        // Fingers lifted: their velocity carries the view on.
+        if (v->inside) scroll_lift(v->a, scroll_velocity(&s->history, f.stop_time), motion_ms());
+        s->history.n = 0;
+    }
 }
 static void axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t which, wl_fixed_t value) {
-    (void)t;
     if (which != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
     struct view *v = d;
     v->scroll.frame.distance += value;
+    v->scroll.frame.time = t;
     if (v->legacy_axis) axis_frame(d, p);
 }
 static void axis_source(void *d, struct wl_pointer *p, uint32_t source) {
@@ -478,8 +530,48 @@ static void axis_source(void *d, struct wl_pointer *p, uint32_t source) {
 }
 static void axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t which) {
     (void)p;
-    (void)t;
-    if (which == WL_POINTER_AXIS_VERTICAL_SCROLL) ((struct view *)d)->scroll.frame.stop = true;
+    if (which != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+    struct axis_frame *f = &((struct view *)d)->scroll.frame;
+    f->stop = true;
+    f->stop_time = t;
+}
+// Two or more fingers resting on the touchpad hold a coasting list where it
+// is. Lifting them without scrolling lets a stretched page spring back.
+static void hold_begin(void *d, struct zwp_pointer_gesture_hold_v1 *g, uint32_t serial, uint32_t time,
+                       struct wl_surface *surface, uint32_t fingers) {
+    (void)g;
+    (void)serial;
+    (void)time;
+    struct view *v = d;
+    if (surface != v->surface || fingers < 2) return;
+    v->scroll.holding = true;
+    v->scroll.scrolled = false;
+    v->scroll.history.n = 0;
+    scroll_hold(v->a, motion_ms());
+}
+static void hold_end(void *d, struct zwp_pointer_gesture_hold_v1 *g, uint32_t serial, uint32_t time,
+                     int32_t cancelled) {
+    (void)g;
+    (void)serial;
+    (void)time;
+    (void)cancelled;
+    struct view *v = d;
+    if (!v->scroll.holding) return;
+    v->scroll.holding = false;
+    if (!v->scroll.scrolled) scroll_lift(v->a, 0, motion_ms());
+}
+static const struct zwp_pointer_gesture_hold_v1_listener hold_listen = {.begin = hold_begin,
+                                                                         .end = hold_end};
+static void bind_gestures(struct view *v) {
+    if (v->gestures && v->pointer && !v->hold &&
+        zwp_pointer_gestures_v1_get_version(v->gestures) >= ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION) {
+        v->hold = zwp_pointer_gestures_v1_get_hold_gesture(v->gestures, v->pointer);
+        zwp_pointer_gesture_hold_v1_add_listener(v->hold, &hold_listen, v);
+    }
+}
+static void clear_gestures(struct view *v) {
+    if (v->hold) zwp_pointer_gesture_hold_v1_destroy(v->hold);
+    v->hold = NULL;
 }
 static void axis_discrete(void *d, struct wl_pointer *p, uint32_t which, int32_t value) {
     (void)p;
@@ -621,13 +713,16 @@ static void capabilities(void *d, struct wl_seat *seat, uint32_t caps) {
         v->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(v->pointer, &mouse, v);
         bind_cursor(v);
+        bind_gestures(v);
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && v->pointer) {
         v->inside = false;
         v->scroll = (struct scroll_input){0};
+        v->pressed = (struct hit){0};
         release_fader(v, false);
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
         hover(v);
         clear_cursor(v);
+        clear_gestures(v);
         wl_pointer_release(v->pointer);
         v->pointer = NULL;
     }
@@ -719,6 +814,10 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
         v->cursor_manager = wl_registry_bind(r, name, &wp_cursor_shape_manager_v1_interface, 1);
         v->manager_name = name;
         bind_cursor(v);
+    } else if (!strcmp(type, zwp_pointer_gestures_v1_interface.name) && !v->gestures) {
+        v->gestures = wl_registry_bind(r, name, &zwp_pointer_gestures_v1_interface, version < 3 ? version : 3);
+        v->gestures_name = name;
+        bind_gestures(v);
     } else if (!strcmp(type, wp_presentation_interface.name) && !v->presentation) {
         v->presentation = wl_registry_bind(r, name, &wp_presentation_interface, 1);
         wp_presentation_add_listener(v->presentation, &presentation_listen, v);
@@ -737,6 +836,11 @@ static void unglobal(void *d, struct wl_registry *r, uint32_t n) {
         clear_cursor(v);
         wp_cursor_shape_manager_v1_destroy(v->cursor_manager);
         v->cursor_manager = NULL;
+    }
+    if (v->gestures && n == v->gestures_name) {
+        clear_gestures(v);
+        zwp_pointer_gestures_v1_destroy(v->gestures);
+        v->gestures = NULL;
     }
 }
 static const struct wl_registry_listener registry_listen = {.global = global, .global_remove = unglobal};
@@ -813,8 +917,16 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
         // PEAR_BENCH_SCROLL: glide between the ends of the page for the
         // whole smoke run, so PEAR_FRAME_STATS has animation to measure.
         struct scroll_motion *s = &v->scroller;
-        if (v->bench && v->frames > 1 && s->limit > 0 && s->position == s->target)
+        bool still = s->phase == SCROLL_GLIDE && s->position == s->target;
+        if (v->bench && v->frames > 1 && s->limit > 0 && still && !v->fling_bench)
             scroll_pixels(v->a, s->target ? -s->target : s->limit, true, v->frame_time.mapped);
+        // PEAR_BENCH_FLING: flick the touchpad toward the far end and let go,
+        // so the fling and the spring back from past the end are measured.
+        if (v->fling_bench && v->frames > 1 && s->limit > 0 && still) {
+            int toward = s->target > s->limit / 2 ? -1 : 1;
+            for (int i = 0; i < 4; i++) scroll_pixels(v->a, 24 * toward, false, v->frame_time.mapped);
+            scroll_lift(v->a, 6000.0 * toward, v->frame_time.mapped);
+        }
         return;
     }
     v->sync = NULL;
@@ -994,6 +1106,8 @@ static void dispose(struct view *v) {
     if (v->keyboard) wl_keyboard_release(v->keyboard);
     clear_cursor(v);
     if (v->cursor_manager) wp_cursor_shape_manager_v1_destroy(v->cursor_manager);
+    clear_gestures(v);
+    if (v->gestures) zwp_pointer_gestures_v1_destroy(v->gestures);
     if (v->pointer) wl_pointer_release(v->pointer);
     if (v->seat) wl_seat_destroy(v->seat);
     if (v->decoration) zxdg_toplevel_decoration_v1_destroy(v->decoration);
@@ -1662,6 +1776,7 @@ int main(int argc, char **argv) {
         // guest, so real artwork downloads and decodes while it scrolls.
         // Anything else measures Preferences, which offline runs can fill.
         v.bench = true;
+        v.fling_bench = getenv("PEAR_BENCH_FLING") != NULL;
         if (!strcmp(bench, "discover"))
             a->offline = false;
         else

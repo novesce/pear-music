@@ -277,6 +277,6 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     if (!p->maximum) return;
     int thumb = clamp(view * view / length, 28, view);
     box(a, end - 3, 78, 2, view, 1, FAINT);
-    box(a, end - 3, 78 + (view - thumb) * offset / p->maximum, 2, thumb, 1, GRAY);
+    thumb_bar(a, end - 3, 78, view, thumb, offset, p->maximum, 2, GRAY);
     reg(a, end - 7, 78, 13, view, PREF_SLIDER, PR_SCROLL);
 }

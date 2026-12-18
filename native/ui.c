@@ -1300,7 +1300,11 @@ static void banner(struct app *a, int x, int end, int tall, int offset) {
     bool interacting = m && ((m->hot.x >= x && m->hot.y >= 78 && m->hot.y < bottom) ||
                              (m->previous && m->old.x >= x && m->old.y >= 78 && m->old.y < bottom) ||
                              (m->pressure && m->down.x >= x && m->down.y >= 78 && m->down.y < bottom));
-    if (g->spot.height && (interacting || offset == tall)) {
+    // Pulled down past the top (offset < 0), the cached banner slides down
+    // like any scroll, while all of it stays above the clip. A deeper pull
+    // would copy rows the banner never drew, so it is drawn afresh instead.
+    bool deep = offset < 0 && bottom > g->clip_bottom;
+    if (g->spot.height && (interacting || offset == tall || deep)) {
         slide_banner(a, x, end, g->spot.height);
         g->spot.height = 0;
     }
@@ -1321,7 +1325,7 @@ static void banner(struct app *a, int x, int end, int tall, int offset) {
     g->spot.recording = true;
     spotlight(a, x, end, tall, offset);
     g->spot.recording = false;
-    if (!interacting && zoom(a) == 100 && g->spot.nhits <= (int)LEN(g->spot.hits) &&
+    if (!interacting && !deep && zoom(a) == 100 && g->spot.nhits <= (int)LEN(g->spot.hits) &&
         a->poster.size && !a->poster.pending && !strcmp(song->art, a->poster.url)) {
         g->spot.left = x;
         g->spot.height = tall;
@@ -1331,6 +1335,15 @@ static void banner(struct app *a, int x, int end, int tall, int offset) {
         COPY(g->spot.market, a->market);
         g->spot.track = *song;
     }
+}
+// A scrollbar thumb. Past either end of the page it shrinks against that end
+// by the stretch, as the page does.
+static void thumb_bar(struct app *a, int x, int top, int height, int thumb, int offset, int maximum,
+                      int width, uint32_t color) {
+    int over = offset < 0 ? -offset : offset > maximum ? offset - maximum : 0;
+    int size = clamp(thumb - over, clamp(thumb / 4, 6, 20), thumb);
+    int at = top + (height - thumb) * clamp(offset, 0, maximum) / maximum + (offset > maximum ? thumb - size : 0);
+    box(a, x, at, width, size, 1, color);
 }
 static void discover(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[DISCOVER];
@@ -1354,12 +1367,16 @@ static void discover(struct app *a, int x, int end, int h) {
     int maximum = tall + extra * stride;
     a->visible = num + rows + !tall;
     l->first = clamp(l->first, 0, extra + (tall != 0));
-    int offset = scroll_offset(a, maximum, tall, stride);
-    int collapse = clamp(offset, 0, tall), remaining = tall - collapse;
+    int offset = scroll_offset(a, maximum, tall, stride), scrolled = offset;
+    // Pulled down past the top, everything moves down by `pull`. Past the
+    // bottom the rows move up and leave space after the last.
+    int pull = offset < 0 ? -offset : 0;
+    if (offset < 0) offset = 0;
+    int collapse = clamp(offset, 0, tall), remaining = tall - collapse + pull;
     struct graphics *g = a->ui;
     g->clip_top = top;
     g->clip_bottom = bottom;
-    banner(a, x, end, tall, collapse);
+    banner(a, x, end, tall, collapse - pull);
     int y = heading + remaining;
     char title[64], place[40];
     country(a, place);
@@ -1393,7 +1410,7 @@ static void discover(struct app *a, int x, int end, int h) {
     g->clip_top = g->clip_bottom = 0;
     if (maximum > 0) {
         int height = h - 191, thumb = clamp(height * height / (height + maximum), 28, height);
-        box(a, end + 23, top + (height - thumb) * offset / maximum, 2, thumb, 1, EDGE);
+        thumb_bar(a, end + 23, top, height, thumb, scrolled, maximum, 2, EDGE);
     }
 }
 static void sheet(struct app *a, int w, int h) {
@@ -1601,13 +1618,15 @@ static void tracks(struct app *a, int x, int end, int h) {
     int height = a->visible * stride;
     a->ui->clip_top = top;
     a->ui->clip_bottom = top + height;
-    draw_rows(a, x, end, start - offset % stride, offset / stride,
-              a->visible + (offset % stride != 0));
+    // Past the top the rows move down; past the bottom, up past the last.
+    int pull = offset < 0 ? -offset : 0, shown = offset < 0 ? 0 : offset;
+    draw_rows(a, x, end, start + pull - shown % stride, shown / stride,
+              a->visible + (shown % stride != 0));
     a->ui->clip_top = a->ui->clip_bottom = 0;
     if (maximum) {
         int thumb = clamp(height * a->visible / l->n, 20, height);
         box(a, end + 18, top, 3, height, 1, FAINT);
-        box(a, end + 18, top + (height - thumb) * offset / maximum, 3, thumb, 1, GRAY);
+        thumb_bar(a, end + 18, top, height, thumb, offset, maximum, 3, GRAY);
     }
 }
 // Reuse the opaque hero in-place. Album arrivals and player status messages
