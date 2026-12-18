@@ -783,7 +783,7 @@ static uint32_t panel_fill(const struct app *a, enum paint color) {
 // covers stay in the full-resolution foreground. Nested controls get rim light
 // rather than another optical pass over their parent.
 static void lens(struct app *a, int x, int y, int w, int h, int radius, float opacity, bool modal) {
-    if (!a->glass || w <= 0 || h <= 0) return;
+    if (!a->glass || a->legacy || w <= 0 || h <= 0) return;
     if (a->ui->clip_bottom) {
         // Keep the light on a scrolling card within its viewport. Ease out
         // before clipping instead of drawing a false edge across its middle.
@@ -2332,6 +2332,31 @@ static void clear_overlay(struct app *a) {
     fill_rect(a, 0, 0, (int)a->width, (int)a->height, 0);
 }
 #include "preferences_view.h"
+// Legacy mode: the overlay, premultiplied, goes over the backdrop on the
+// CPU, row bands in parallel. bgr writes the compositor's XRGB order.
+struct flatten_job {
+    const uint32_t *background, *overlay;
+    uint32_t *dst;
+    unsigned width;
+    bool bgr;
+};
+static void flatten_rows(void *ctx, int from, int to) {
+    const struct flatten_job *j = ctx;
+    for (size_t i = (size_t)from * j->width, end = (size_t)to * j->width; i < end; i++) {
+        uint32_t o = j->overlay[i], b = j->background[i], k = 255 - (o >> 24);
+        uint32_t r = (o & 255) + div255((b & 255) * k), g = (o >> 8 & 255) + div255((b >> 8 & 255) * k),
+                 bl = (o >> 16 & 255) + div255((b >> 16 & 255) * k);
+        r = r > 255 ? 255 : r;
+        g = g > 255 ? 255 : g;
+        bl = bl > 255 ? 255 : bl;
+        j->dst[i] = 0xff000000u | (j->bgr ? r << 16 | g << 8 | bl : bl << 16 | g << 8 | r);
+    }
+}
+void ui_flatten(struct app *a, uint32_t *dst, bool bgr) {
+    struct flatten_job j = {a->background, a->overlay, dst, a->width, bgr};
+    record(a, flatten_rows, &j, sizeof j, 0, (int)a->height);
+    ops_flush(a);
+}
 // The accent drawn from the playing song's cover: its most common vivid
 // hue, set light on dark themes and deep on light ones so the ink on it
 // stays readable. A grey cover keeps the chosen accent.

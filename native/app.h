@@ -199,6 +199,8 @@ struct app {
     char catalog_title[240], catalog_artist[192], catalog_artist_id[24], catalog_year[8];
     int catalog_mode, catalog_albums_n;
     bool catalog_pending;
+    unsigned autoplay_ticket;
+    bool legacy; // drawing on the CPU without the GPU's glass
     unsigned catalog_ticket;
     struct song catalog_albums[40];
     unsigned library_kind;
@@ -265,6 +267,10 @@ void player_stop(struct app *);
 void player_finish(struct app *);
 void player_select(struct app *, int);
 void player_action(struct app *, enum action, double);
+double player_gain(const struct app *, double volume);
+void ui_flatten(struct app *, uint32_t *dst, bool bgr);
+bool auto_lyrics(const struct app *); // Preferences allow automatic LRCLIB lookups // background and overlay into one opaque frame // the slider through the volume curve
+void catalog_autoplay(struct app *); // queue more of the artist when the music runs out
 bool player_seekable(const struct app *);
 bool ui_open(struct app *);
 void ui_close(struct app *);

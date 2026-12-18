@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
+#include "controls.h"
 #include "output.h"
 #include "sys.h"
 #include <fcntl.h>
@@ -15,6 +16,13 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+
+// Perceived loudness follows roughly the square of the amplitude, so the
+// natural curve gives the slider even steps of loudness.
+double player_gain(const struct app *a, double v) {
+    v = isfinite(v) ? fmax(0, fmin(v, 1)) : 0;
+    return a->controls && a->controls->view.natural_volume ? v * v : v;
+}
 
 void local_init(struct app *a) {
     a->local = (struct local){.fd = -1,
@@ -216,7 +224,7 @@ static bool prepare(struct app *a) {
                      "{\"command\":[\"set_property\",\"speed\",%d.%03d],\"request_id\":2}\n"
                      "{\"command\":[\"af\",\"set\",\"%s\"],\"request_id\":3}\n"
                      "{\"command\":[\"loadfile\",\"fd://4\",\"replace\"],\"request_id\":1}\n",
-                     (int)(volume(a->volume) * 100 + .5), speed / 1000, speed % 1000, filters[eq]);
+                     (int)(volume(player_gain(a, a->volume)) * 100 + .5), speed / 1000, speed % 1000, filters[eq]);
     if (n < 0 || (size_t)n >= sizeof p->out) return fail(a, "Could not prepare playback.");
     p->unsent = (size_t)n;
     return true;

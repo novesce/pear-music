@@ -9,6 +9,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// Automatic online lookups stay off in tests.
+bool fetch(struct app *a, const char *url, int request, unsigned version) {
+    (void)a, (void)url, (void)request, (void)version;
+    return false;
+}
+bool auto_lyrics(const struct app *a) { return (void)a, false; }
 static struct app a;
 static unsigned request;
 static bool fake_get(struct app *app, const char *url, int kind, unsigned version)

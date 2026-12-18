@@ -232,7 +232,7 @@ void command(struct app *a, int id) {
         break;
     case CMD_UP:
     case CMD_DOWN:
-        player_action(a, VOLUME, a->volume + (id == CMD_UP ? STEP_UP : STEP_DOWN));
+        player_action(a, VOLUME, a->volume + (id == CMD_UP ? 1 : -1) * c->view.volume_step / 100.0);
         break;
     case CMD_MUTE:
         if (a->volume > 0) c->resume_volume = a->volume;

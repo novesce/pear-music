@@ -12,6 +12,12 @@
 #include <unistd.h>
 #include <zlib.h>
 
+// Automatic online lookups stay off in tests.
+bool fetch(struct app *a, const char *url, int request, unsigned version) {
+    (void)a, (void)url, (void)request, (void)version;
+    return false;
+}
+bool auto_lyrics(const struct app *a) { return (void)a, false; }
 static struct app app;
 static const struct plugin_pack *load(const char *path) {
     assert(cider_load(&app, path) && !cider_pack(&app));

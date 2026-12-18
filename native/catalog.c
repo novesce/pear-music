@@ -3,6 +3,7 @@
 #include "apple_api.h"
 #include "library.h"
 #include "controls.h"
+#include "queue.h"
 #include "firefox.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -361,7 +362,8 @@ void catalog_open(struct app *a, const char *route, const char *title) {
 // Album and artist pages come from the public catalog lookup, which needs
 // no account: a song's id gives its album and artist ids, and those give
 // the album's tracks or the artist's songs and albums.
-enum { STEP_RESOLVE_ALBUM, STEP_RESOLVE_ARTIST, STEP_ALBUM_SONGS, STEP_ARTIST_SONGS, STEP_ARTIST_ALBUMS };
+enum { STEP_RESOLVE_ALBUM, STEP_RESOLVE_ARTIST, STEP_ALBUM_SONGS, STEP_ARTIST_SONGS, STEP_ARTIST_ALBUMS,
+       STEP_AUTO_RESOLVE, STEP_AUTO_SONGS };
 static bool lookup(struct app *a, const char *id, const char *entity, int limit, int step) {
     char url[256];
     if (entity)
@@ -369,7 +371,49 @@ static bool lookup(struct app *a, const char *id, const char *entity, int limit,
                  entity, limit, a->market);
     else
         snprintf(url, sizeof url, "https://itunes.apple.com/lookup?id=%s&country=%s", id, a->market);
+    if (step >= STEP_AUTO_RESOLVE) return fetch(a, url, CATALOG_LOOKUP, a->autoplay_ticket * 8 + step);
     return a->catalog_pending = fetch(a, url, CATALOG_LOOKUP, a->catalog_ticket * 8 + step);
+}
+// Autoplay keeps the music going with more of the last song's artist.
+void catalog_autoplay(struct app *a) {
+    a->autoplay_ticket++;
+    COPY(a->status, lookup(a, a->current.id, NULL, 0, STEP_AUTO_RESOLVE) ? "Autoplay: finding more music…"
+                                                                       : "Autoplay could not reach the catalog.");
+    a->dirty = true;
+}
+static void autoplay_songs(struct app *a, json_t *items) {
+    struct song pool[60];
+    int n = 0;
+    json_t *v;
+    size_t i;
+    json_array_foreach(items, i, v) {
+        if (n == (int)LEN(pool) || strcmp(str(v, "wrapperType"), "track") || strcmp(str(v, "kind"), "song")) continue;
+        struct song *s = &pool[n];
+        *s = (struct song){0};
+        snprintf(s->id, sizeof s->id, "%lld", (long long)json_integer_value(get(v, "trackId")));
+        if (!song_id(s->id) || !strcmp(s->id, a->current.id)) continue;
+        bool queued = false;
+        for (int k = 0; k < a->tabs[QUEUE].n && !queued; k++) queued = !strcmp(a->tabs[QUEUE].songs[k].id, s->id);
+        if (queued) continue;
+        COPY(s->name, str(v, "trackName"));
+        COPY(s->artist, str(v, "artistName"));
+        COPY(s->album, str(v, "collectionName"));
+        COPY(s->art, str(v, "artworkUrl100"));
+        s->duration = seconds(get(v, "trackTimeMillis"));
+        if (*s->name) n++;
+    }
+    int added = 0;
+    while (n && added < 10) {
+        int k = (int)queue_random(a, (unsigned)n);
+        if (queue_request(a, &pool[k])) added++;
+        pool[k] = pool[--n];
+    }
+    if (!added) {
+        COPY(a->status, "Autoplay found nothing new to play.");
+        return;
+    }
+    a->status[0] = 0;
+    player_action(a, NEXT, 0);
 }
 void catalog_show(struct app *a, const char *id, int how) {
     if (!song_id(id)) {
@@ -407,10 +451,10 @@ static void id_of(char out[24], const json_t *item, const char *field) {
         out[0] = 0;
 }
 void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, size_t len) {
-    if (version / 8 != a->catalog_ticket) return;
     int step = (int)(version % 8);
+    if (version / 8 != (step >= STEP_AUTO_RESOLVE ? a->autoplay_ticket : a->catalog_ticket)) return;
     a->dirty = true;
-    a->catalog_pending = false;
+    if (step < STEP_AUTO_RESOLVE) a->catalog_pending = false;
     json_t *root = len ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL) : NULL;
     json_t *items = get(root, "results"), *first = json_array_get(items, 0);
     if (!json_is_object(first)) {
@@ -450,6 +494,13 @@ void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, 
         if (!l->n) COPY(a->status, "No playable songs in the Apple catalog for this region.");
         if (step == STEP_ARTIST_SONGS && *a->catalog_artist_id)
             lookup(a, a->catalog_artist_id, "album", 40, STEP_ARTIST_ALBUMS);
+        break;
+    case STEP_AUTO_RESOLVE:
+        id_of(id, first, "artistId");
+        if (!*id || !lookup(a, id, "song", 50, STEP_AUTO_SONGS)) COPY(a->status, "Autoplay found nothing to play.");
+        break;
+    case STEP_AUTO_SONGS:
+        autoplay_songs(a, items);
         break;
     case STEP_ARTIST_ALBUMS:
         a->catalog_albums_n = 0;

@@ -41,6 +41,7 @@ struct lyrics {
     char key[PATH_MAX + 16], next[PATH_MAX], cache[PATH_MAX];
     char input[MAX_BYTES + 1], output[MAX_BYTES + 1];
     bool reading, stale, manual, writing, pending, edited;
+    bool quiet, searched; // an automatic lookup; its search fallback was sent
     struct {
         char title[240], artist[192], album[192];
         int seconds;
@@ -227,6 +228,7 @@ static bool schedule(struct app *a, const char *path, bool manual) {
     l->manual = manual;
     return l->reading;
 }
+static void automatic(struct app *a);
 void lyrics_track(struct app *a) {
     if (!a->have_song && !a->lyrics) return;
     if (!ensure(a)) return;
@@ -263,8 +265,9 @@ void lyrics_track(struct app *a) {
             if (schedule(a, sidecar, false)) return;
         }
     }
-    if (*l->cache) schedule(a, l->cache, false);
+    bool cached = *l->cache && schedule(a, l->cache, false);
     l->cache[0] = 0;
+    if (!cached && catalog) automatic(a);
 }
 
 bool lyrics_load(struct app *a, const char *path) {
@@ -348,8 +351,9 @@ void lyrics_event(struct app *a, uint64_t tag, int result) {
         } else if (l->manual) {
             note(a, "Choose UTF-8 lyrics with timestamps such as [00:12.34] Words.");
         }
-        if (*l->cache) schedule(a, l->cache, false);
+        bool cached = *l->cache && schedule(a, l->cache, false);
         l->cache[0] = 0;
+        if (!cached && !l->manual && !l->sheet->n) automatic(a);
     }
 }
 void lyrics_close(struct app *a) {
@@ -377,20 +381,34 @@ static int64_t monotonic_ms(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
+// Quietly, for songs with no lyric file: the status line stays free.
+static bool say(struct app *a, const char *s) {
+    if (a->lyrics && a->lyrics->quiet) return false;
+    return note(a, s);
+}
+static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet);
+static void automatic(struct app *a) {
+    if (auto_lyrics(a)) lookup(a, fetch, true);
+}
 bool lyrics_lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned)) {
+    return lookup(a, get, false);
+}
+static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet) {
     if (!get || a->offline || a->guest || a->native_test || !ensure(a))
-        return note(a, "Online lyric lookup unavailable.");
+        return quiet ? false : note(a, "Online lyric lookup unavailable.");
     lyrics_track(a);
     struct lyrics *l = a->lyrics;
+    l->quiet = quiet;
+    l->searched = false;
     const struct song *s = &a->current;
-    if (l->pending || l->reading) return note(a, "Wait for lyrics to load first.");
+    if (l->pending || l->reading) return say(a, "Wait for lyrics to load first.");
     if (!*l->key || s->path || s->video || s->id[0] == '0' || strlen(s->id) > 20 ||
         !field(l->query.title, sizeof l->query.title, s->name) || !*l->query.title ||
         !field(l->query.artist, sizeof l->query.artist, s->artist) || !*l->query.artist ||
         !field(l->query.album, sizeof l->query.album, s->album))
-        return note(a, "Choose an Apple Music catalog song for LRCLIB.");
-    if (l->edited) return note(a, "Export your draft before looking up new lyrics.");
-    if (monotonic_ms() < l->retry) return note(a, "Please wait before searching LRCLIB again.");
+        return say(a, "Choose an Apple Music catalog song for LRCLIB.");
+    if (l->edited) return say(a, "Export your draft before looking up new lyrics.");
+    if (monotonic_ms() < l->retry) return say(a, "Please wait before searching LRCLIB again.");
     char url[2048], duration[32] = "";
     double seconds = a->duration > 0 ? a->duration : s->duration;
     l->query.seconds = seconds >= 1 && seconds <= 3600 ? (int)nearbyint(seconds) : 0;
@@ -407,9 +425,9 @@ bool lyrics_lookup(struct app *a, bool (*get)(struct app *, const char *, int, u
     curl_free(artist);
     curl_free(album);
     if (n < 0 || (size_t)n >= sizeof url || !get(a, url, LRC_LOOKUP, ++l->version))
-        return note(a, "Could not start LRCLIB lookup.");
+        return say(a, "Could not start LRCLIB lookup.");
     l->pending = true;
-    note(a, "Searching LRCLIB…");
+    say(a, "Searching LRCLIB…");
     return true;
 }
 static bool matches(json_t *obj, const char *key, const char *expected) {
@@ -417,6 +435,7 @@ static bool matches(json_t *obj, const char *key, const char *expected) {
     char value[240];
     return s && field(value, sizeof value, s) && !strcasecmp(expected, value);
 }
+static json_t *best(json_t *list, const struct lyrics *l);
 void lyrics_received(struct app *a, unsigned version, const unsigned char *data, size_t len) {
     struct lyrics *l = a->lyrics;
     if (!l || !l->pending || version != l->version) return;
@@ -425,9 +444,10 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
     l->pending = false;
     l->retry = monotonic_ms() + 250;
     if (a->offline || a->guest || a->native_test || l->reading || l->edited) return;
-    json_t *obj = data && len && len <= MIB
-                      ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL)
-                      : NULL;
+    json_t *root = data && len && len <= MIB
+                       ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL)
+                       : NULL;
+    json_t *obj = json_is_array(root) ? best(root, l) : root;
     json_t *instrumental = json_object_get(obj, "instrumental");
     json_t *duration = json_object_get(obj, "duration");
     json_t *lyrics = json_object_get(obj, "syncedLyrics");
@@ -438,21 +458,56 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
         (!*l->query.album || matches(obj, "albumName", l->query.album)) &&
         (!l->query.seconds ||
          (json_is_number(duration) && fabs(json_number_value(duration) - l->query.seconds) <= 2));
+    if (l->searched && obj) ok = bytes && bytes <= MAX_BYTES; // checked by best()
     if (ok) {
         memcpy(l->input, json_string_value(lyrics), bytes);
         ok = parse(l->temp, l->input, bytes);
     }
-    json_decref(obj);
+    json_decref(root);
+    if (!ok && !l->searched && len) {
+        // No exact match: LRCLIB's search finds versions with another album
+        // or a slightly different title, checked against the length.
+        char url[1024];
+        char *title = curl_easy_escape(NULL, l->query.title, 0), *artist = curl_easy_escape(NULL, l->query.artist, 0);
+        int n = title && artist ? snprintf(url, sizeof url, "https://lrclib.net/api/search?track_name=%s&artist_name=%s",
+                                           title, artist)
+                                : -1;
+        curl_free(title);
+        curl_free(artist);
+        l->searched = true;
+        if (n > 0 && (size_t)n < sizeof url && fetch(a, url, LRC_LOOKUP, ++l->version)) {
+            l->pending = true;
+            return;
+        }
+    }
     if (!ok) {
-        note(a,
-             !len ? "LRCLIB unavailable or no matching song." : "No exact timed lyrics on LRCLIB.");
+        say(a, !len ? "LRCLIB unavailable or no matching song." : "No exact timed lyrics on LRCLIB.");
         return;
     }
     struct sheet *old = l->sheet;
     l->sheet = l->temp;
     l->temp = old;
     index_lines(l);
-    note(a, "Loaded LRCLIB lyrics. Export to keep them.");
+    a->dirty = true;
+    say(a, "Loaded LRCLIB lyrics. Export to keep them.");
+}
+// The best timed result of an LRCLIB search: the same artist, and the
+// length within three seconds when both are known.
+static json_t *best(json_t *list, const struct lyrics *l) {
+    json_t *v;
+    size_t i;
+    json_array_foreach(list, i, v) {
+        json_t *synced = json_object_get(v, "syncedLyrics"), *duration = json_object_get(v, "duration");
+        const char *artist = json_string_value(json_object_get(v, "artistName"));
+        if (!json_string_length(synced) || json_is_true(json_object_get(v, "instrumental")) || !artist ||
+            !strcasestr(artist, l->query.artist))
+            continue;
+        if (l->query.seconds && (!json_is_number(duration) ||
+                                 fabs(json_number_value(duration) - l->query.seconds) > 3))
+            continue;
+        return v;
+    }
+    return NULL;
 }
 
 static bool editable(struct app *a, int index) {

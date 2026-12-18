@@ -59,7 +59,8 @@ static void play(struct app *a, enum page p, int i, bool automatic) {
         pear_transition(a, ms, o.adaptive, o.tempo, o.loudness, o.energy);
         a->remote = true;
         bool ok =
-            s->video ? firefox_video(a->ff, s->id, a->volume) : firefox_play(a->ff, s->id, a->volume);
+            s->video ? firefox_video(a->ff, s->id, player_gain(a, a->volume))
+                     : firefox_play(a->ff, s->id, player_gain(a, a->volume));
         if (!ok) {
             a->playing = a->pending = a->have_song = false;
             COPY(a->status, firefox_state(a->ff)->message);
@@ -158,6 +159,7 @@ void player_action(struct app *a, enum action action, double value) {
     if (action == SEEK && !player_seekable(a)) return;
     if (action == SEEK && a->studio) pear_transition(a, 0, false, 0, 0, false);
     const char *cmd = action == PLAY ? "toggle" : action == VOLUME ? "volume" : "seek";
+    if (action == VOLUME) value = player_gain(a, value);
     if (action == SEEK) value = a->duration * fmax(0, fmin(1, value));
     if (a->remote) {
         firefox_control(a->ff, cmd, value);
@@ -324,6 +326,11 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
     }
     if (a->auto_advance) {
         a->auto_advance = false;
-        play(a, QUEUE, queue_step(a, 1, true), true);
+        int next = queue_step(a, 1, true);
+        // At the end of the music, Autoplay queues more from the artist.
+        if (next < 0 && a->controls && a->controls->view.autoplay && song_id(a->current.id) && !a->current.video)
+            catalog_autoplay(a);
+        else
+            play(a, QUEUE, next, true);
     }
 }

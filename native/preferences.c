@@ -5,6 +5,7 @@
 #include "studio.h"
 #include "firefox.h"
 #include "scroll.h"
+#include "lyrics.h"
 #include <strings.h>
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
@@ -28,6 +29,7 @@ static void reset_glass(struct app *a) {
     a->tint = 0;
     a->roundness = 50;
 }
+bool auto_lyrics(const struct app *a) { return a->controls && !a->controls->view.no_auto_lyrics; }
 void preferences_defaults(struct app *a) {
     struct preferences *p = &a->controls->view;
     p->opacity = 84;
@@ -39,6 +41,7 @@ void preferences_defaults(struct app *a) {
     p->player_round = 74;
     p->lyric_size = 1;
     p->backdrop = 50;
+    p->volume_step = 5;
     a->diffusion = 50;
 }
 void preferences_read(struct app *a, json_t *j, bool initial) {
@@ -54,6 +57,11 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         }
         p->no_history = json_is_false(json_object_get(j, "historyEnabled"));
         p->lyric_offset = number(j, "lyricOffsetMs", -3000, 3000, 0) / 100 * 100;
+        p->autoplay = json_is_true(json_object_get(j, "autoplay"));
+        p->legacy = json_is_true(json_object_get(j, "legacyRenderer"));
+        p->no_auto_lyrics = json_is_false(json_object_get(j, "autoLyrics"));
+        p->natural_volume = json_is_true(json_object_get(j, "naturalVolume"));
+        p->volume_step = number(j, "volumeStep", 1, 20, 5);
         json_t *profiles = json_object_get(j, "appearanceProfiles");
         if (json_is_array(profiles) && json_array_size(profiles) <= 16)
             p->profiles = json_incref(profiles);
@@ -137,6 +145,11 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "historyEnabled", json_boolean(!p->no_history));
     json_object_set_new(j, "rememberVolume", json_boolean(p->remember));
     json_object_set_new(j, "lyricOffsetMs", json_integer(p->lyric_offset));
+    json_object_set_new(j, "autoplay", json_boolean(p->autoplay));
+    json_object_set_new(j, "legacyRenderer", json_boolean(p->legacy));
+    json_object_set_new(j, "autoLyrics", json_boolean(!p->no_auto_lyrics));
+    json_object_set_new(j, "naturalVolume", json_boolean(p->natural_volume));
+    json_object_set_new(j, "volumeStep", json_integer(p->volume_step));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
 }
@@ -414,6 +427,26 @@ void preferences_action(struct app *a, int id) {
             break;
         case PR_CONTRAST:
             p->contrast = !p->contrast;
+            break;
+        case PR_AUTOPLAY:
+            p->autoplay = !p->autoplay;
+            break;
+        case PR_AUTO_LYRICS:
+            p->no_auto_lyrics = !p->no_auto_lyrics;
+            if (!p->no_auto_lyrics && a->have_song && !lyrics_count(a)) lyrics_lookup(a, fetch);
+            break;
+        case PR_LEGACY:
+            p->legacy = !p->legacy;
+            COPY(a->status, p->legacy == a->legacy ? "" : "Restart Pear to switch the renderer.");
+            break;
+        case PR_VOLUME_CURVE:
+            p->natural_volume = !p->natural_volume;
+            player_action(a, VOLUME, a->volume);
+            break;
+        case PR_VOLUME_STEP:
+        case PR_VOLUME_STEP + 1:
+        case PR_VOLUME_STEP + 2:
+            p->volume_step = (int[]){2, 5, 10}[id - PR_VOLUME_STEP];
             break;
         case PR_ZOOM:
             open_menu(a, PREF_SCALE);

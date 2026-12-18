@@ -11,6 +11,7 @@
 #include "library.h"
 #include "lyrics.h"
 #include "queue.h"
+#include "shm.h"
 #include "discord.h"
 #include "download.h"
 #include "output.h"
@@ -109,6 +110,8 @@ struct view {
     struct xkb_context *keys;
     struct xkb_state *state;
     struct pear_gpu *gpu;
+    struct shm_out *soft; // legacy mode
+    struct wl_shm *shm;
     const char *device;
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
@@ -818,6 +821,8 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
     struct view *v = d;
     if (!strcmp(type, "wl_compositor") && version >= 4 && !v->compositor)
         v->compositor = wl_registry_bind(r, name, &wl_compositor_interface, version >= 6 ? 6 : 4);
+    else if (!strcmp(type, "wl_shm") && !v->shm)
+        v->shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
     else if (!strcmp(type, "xdg_wm_base") && !v->wm) {
         v->wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(v->wm, &wm_listen, v);
@@ -995,10 +1000,18 @@ static bool present(struct view *v) {
         return true;
     // Start browser IPC and socket work before blocking this thread on the frame.
     if (a->dirty && !ring_flush(a->ring)) return false;
-    if (!v->gpu) {
+    if (!v->gpu && !v->soft) {
         if (v->direct) gpu_direct(true);
         ring_pin_worker(a->ring);
-        v->gpu = gpu_open(v->display, v->surface, v->device);
+        // Legacy mode, or no usable Vulkan: the CPU draws whole frames.
+        a->legacy |= a->controls->view.legacy;
+        if (!a->legacy) v->gpu = gpu_open(v->display, v->surface, v->device);
+        if (!v->gpu) {
+            if (!a->legacy) fprintf(stderr, "Pear: Vulkan unavailable, drawing in legacy mode\n");
+            a->legacy = true;
+            v->soft = soft_open(v->shm);
+            v->resize = true;
+        }
         // Still on the worker CPUs, so raster helpers inherit that mask and
         // stay off the UI's core. The UI thread and helpers ask the kernel
         // for a CFS boost just below PipeWire's; KWin's real-time thread and
@@ -1006,7 +1019,7 @@ static bool present(struct view *v) {
         if (!getenv("PEAR_NO_BOOST")) raster_priority(-10);
         raster_start(raster_helpers());
         ring_pin_ui(a->ring);
-        if (!v->gpu) return false;
+        if (!v->gpu && !v->soft) return false;
     }
     if (v->mini != a->mini) {
         v->mini = a->mini;
@@ -1027,14 +1040,15 @@ static bool present(struct view *v) {
     if (v->resize) {
         unsigned sc = v->scale;
         if (!v->h || !v->w || v->h > 8192 || v->w > 8192) return false;
-        if (!ui_resize(a, v->w * sc, v->h * sc, sc) || !gpu_resize(v->gpu, a->width, a->height))
+        if (!ui_resize(a, v->w * sc, v->h * sc, sc) ||
+            !(v->gpu ? gpu_resize(v->gpu, a->width, a->height) : soft_resize(v->soft, a->width, a->height)))
             return false;
         wl_surface_set_buffer_scale(v->surface, (int)sc);
         v->resize = v->uploaded = false;
     }
     // Draw straight into the GPU's upload memory when the CPU caches it: the
     // overlay is then never copied. Compose only runs with no draw in flight.
-    uint32_t *resident = gpu_ui_memory(v->gpu);
+    uint32_t *resident = v->gpu ? gpu_ui_memory(v->gpu) : NULL;
     if (resident && a->overlay != resident) {
         a->overlay = resident;
         v->uploaded = false;
@@ -1060,11 +1074,22 @@ static bool present(struct view *v) {
     wl_callback_add_listener(v->frame, &wake, v);
     // Requested before the swapchain's commit inside gpu_draw_region.
     struct feedback *feedback = request_feedback(v);
-    gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
     struct preferences *prefs = &a->controls->view;
-    prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
-    int fd = gpu_draw_region(v->gpu, (v->uploaded && !a->backdrop_changed) ? NULL : a->background,
+    int fd = -4;
+    if (v->soft) {
+        prefs->can_blend = false;
+        uint32_t *frame = soft_next(v->soft);
+        if (frame) {
+            ui_flatten(a, frame, true);
+            soft_present(v->soft, v->surface);
+            fd = -1;
+        }
+    } else {
+        gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
+        prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
+        fd = gpu_draw_region(v->gpu, (v->uploaded && !a->backdrop_changed) ? NULL : a->background,
                              a->overlay, a->lenses, a->count, partial ? damage : NULL);
+    }
     if (v->stats && fd == -4) v->stats->skipped++;
     if (fd < -1) {
         wl_callback_destroy(v->frame);
@@ -1115,6 +1140,8 @@ static void dispose(struct view *v) {
     if (v->presentation) wp_presentation_destroy(v->presentation);
     raster_stop();
     if (v->gpu) gpu_close(v->gpu);
+    soft_close(v->soft);
+    if (v->shm) wl_shm_destroy(v->shm);
     gpu_globals_close();
     if (v->keyboard) wl_keyboard_release(v->keyboard);
     clear_cursor(v);
@@ -1678,8 +1705,10 @@ static bool offscreen(struct view *v, bool picture) {
             }
         }
         compose(a);
-        if (!a->nhits || a->count > 12 || (!a->glass && a->count) ||
-            (a->glass && !a->count && a->controls->sheet != IMMERSIVE)) return false;
+        // Legacy mode draws no lenses: glass shows as flat panels.
+        bool lensed = a->glass && !a->legacy;
+        if (!a->nhits || a->count > 12 || (!lensed && a->count) ||
+            (lensed && !a->count && a->controls->sheet != IMMERSIVE)) return false;
         if (!picture && a->controls->sheet == STUDIO) {
             int faders = 0;
             for (int i = 0; i < a->nhits; i++)
@@ -1698,10 +1727,16 @@ static bool offscreen(struct view *v, bool picture) {
             if (faders != 10) return false;
         }
         gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
-        int fd = gpu_draw(v->gpu, n && !a->backdrop_changed ? NULL : a->background, a->overlay, a->lenses,
+        int fd = -1;
+        bool ok = true;
+        if (a->legacy)
+            ui_flatten(a, pixels, false);
+        else {
+            fd = gpu_draw(v->gpu, n && !a->backdrop_changed ? NULL : a->background, a->overlay, a->lenses,
                           a->count);
-        if (fd < -1) return false;
-        bool ok = gpu_readback(v->gpu, pixels);
+            if (fd < -1) return false;
+            ok = gpu_readback(v->gpu, pixels);
+        }
         if (fd >= 0) close(fd);
         if (!ok) return false;
         size_t foreground = 0;
@@ -1818,6 +1853,8 @@ int main(int argc, char **argv) {
             v.device = argv[++i];
         else if (!strcmp(arg, "--dmabuf"))
             v.direct = true;
+        else if (!strcmp(arg, "--legacy"))
+            a->legacy = true;
         else if (!strcmp(arg, "--offline"))
             a->offline = true;
         else if (!strcmp(arg, "--folder") && i + 1 < argc && argv[i + 1][0] == '/')

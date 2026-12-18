@@ -17,6 +17,8 @@ struct preferences {
     bool docked_player, small_titles, header_right, plain_menus, adaptive;
     bool drop_sung, no_times, hide_empty, bold, contrast;
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
+    bool autoplay, natural_volume, legacy, no_auto_lyrics;
+    int volume_step; // 2, 5 or 10 percent
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -69,6 +71,11 @@ enum preference_id {
     PR_BACKDROP,
     PR_BOLD,
     PR_CONTRAST,
+    PR_AUTOPLAY,
+    PR_VOLUME_CURVE,
+    PR_VOLUME_STEP, // three steps follow
+    PR_LEGACY = PR_VOLUME_STEP + 3,
+    PR_AUTO_LYRICS,
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,
