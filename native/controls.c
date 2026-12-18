@@ -198,8 +198,13 @@ void command(struct app *a, int id) {
         open_menu(a, LYRIC_MENU);
         break;
     case CMD_LYRICS:
+        // Lyrics live in a column beside the page, as a toggle, not a sheet.
+        c->view.lyrics = !c->view.lyrics;
+        c->changed = true;
+        if (c->sheet == WORDS) open_menu(a, HIDDEN);
+        break;
     case CMD_IMMERSIVE:
-        open_menu(a, lyrics_count(a) ? (id == CMD_LYRICS ? WORDS : IMMERSIVE) : LYRIC_MENU);
+        open_menu(a, lyrics_count(a) ? IMMERSIVE : LYRIC_MENU);
         break;
     case CMD_SMART:
         open_menu(a, SMART_LISTS);
@@ -1580,7 +1585,7 @@ void controls_update(struct app *a) {
         lyrics_track(a);
         if (a->dirty || a->progress_dirty) discord_update(a);
     }
-    if ((c->sheet == WORDS || c->sheet == IMMERSIVE) &&
+    if ((c->sheet == WORDS || c->sheet == IMMERSIVE || c->view.lyrics) &&
         (a->progress_dirty || c->cue != lyrics_current(a))) {
         c->cue = lyrics_current(a);
         a->dirty = true;

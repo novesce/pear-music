@@ -1568,6 +1568,33 @@ static bool offscreen(struct view *v, bool picture) {
             return false;
         }
     }
+    // PEAR_SNAPSHOT_LYRICS=seconds plays the first track there with sample
+    // timed lyrics and the lyrics column open; PEAR_SNAPSHOT_IMMERSIVE=1
+    // shows them full-window.
+    const char *at = picture ? getenv("PEAR_SNAPSHOT_LYRICS") : NULL;
+    if (at && a->tabs[a->page].n) {
+        static const char *const sample[] = {
+            "Streetlights hum a quiet tune", "", "We walked until the city slept",
+            "Counting windows like the stars", "Every one a story kept",
+            "Hold the night a little longer", "Before the morning finds us here",
+            "Every word I meant to tell you", "Falls like rain and disappears"};
+        static const double times[] = {12, 15.5, 22, 25.5, 29, 32.5, 36, 39.5, 43};
+        a->current = a->tabs[a->page].songs[0];
+        a->have_song = a->playing = true;
+        a->duration = 200;
+        a->guest = false; // lyrics keep no storage for guests
+        for (size_t i = 0; i < LEN(sample); i++) {
+            a->position = times[i];
+            if (*sample[i] && !lyrics_add(a, sample[i])) {
+                fprintf(stderr, "Sample lyrics: %s\n", a->status);
+                return false;
+            }
+        }
+        a->guest = true;
+        a->position = atof(at);
+        a->controls->view.lyrics = true;
+        if (getenv("PEAR_SNAPSHOT_IMMERSIVE")) open_menu(a, IMMERSIVE);
+    }
     uint32_t *pixels = take(&a->storage, (size_t)w * h * 4);
     if (!pixels) return false;
     static const enum sheet views[] = {
@@ -1641,7 +1668,7 @@ static bool offscreen(struct view *v, bool picture) {
         for (int first = 0; first <= 1; first++) {
             discover->first = first;
             compose(a);
-            struct view cursor = {.a = a, .w = 820, .h = 632, .x = 108, .y = 37};
+            struct view cursor = {.a = a, .w = 820, .h = 632, .x = 450, .y = 37};
             if (hit_at(&cursor).action != TITLEBAR ||
                 pointer_shape(&cursor) != WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT)
                 return false;

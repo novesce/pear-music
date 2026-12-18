@@ -10,7 +10,7 @@ struct hit;
 enum { SCROLL_MIN = 10, SCROLL_DEFAULT = 50 };
 struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
-    bool fine, translucent, can_blend, compact, hide_hero, reduce_motion;
+    bool fine, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
     bool filtering, shortcut_here, remember, no_history;
     char filter[96];
     json_t *profiles, *desktop_profiles;

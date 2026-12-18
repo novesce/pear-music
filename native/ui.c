@@ -71,8 +71,10 @@ struct graphics {
     bool scaled_failed;
     int font;
     unsigned last_w, last_h;
+    bool last_vivid;
+    float reveal; // the immersive view's colour coming through, 0 to 1
     struct {
-        int left, height, offset, index, total, nhits;
+        int left, right, height, offset, index, total, nhits;
         bool recording;
         uint32_t accent;
         char market[3];
@@ -185,7 +187,7 @@ int ui_coord(const struct app *a, int v) { return v * 100 / zoom(a); }
 static int pixels(const struct app *a, int n) {
     return (n * (int)a->scale * zoom(a) + (n < 0 ? -50 : 50)) / 100;
 }
-static void aurora(struct app *a) {
+static void aurora(struct app *a, bool vivid) {
     struct graphics *g = a->ui;
     // The light takes its colour from the playing song, or from the chart's
     // No. 1 until something plays.
@@ -198,8 +200,9 @@ static void aurora(struct app *a) {
     int strength = a->glass ? a->intensity : 0;
     if (g->last_w == a->width && g->last_h == a->height && g->last_accent == LIME &&
         g->last_background == COLOR(WINDOW_FILL) && g->intensity == strength &&
-        !strcmp(g->last_cover, url))
+        g->last_vivid == vivid && !strcmp(g->last_cover, url))
         return;
+    g->last_vivid = vivid;
     g->last_w = a->width;
     g->last_h = a->height;
     g->last_accent = LIME;
@@ -226,9 +229,20 @@ static void aurora(struct app *a) {
                 int ix = clamp((int)fx, 0, S - 2);
                 fx -= ix;
                 const float (*rgb)[3] = &g->colors[iy * S + ix];
+                float field[3];
                 for (int k = 0; k < 3; k++) {
                     float top = lerp(rgb[0][k], rgb[1][k], fx), bottom = lerp(rgb[S][k], rgb[S + 1][k], fx);
-                    pixel |= (unsigned)(lerp(base[k], lerp(top, bottom, fy), lum * 1.6f) + .5f) << (8 * k);
+                    field[k] = lerp(top, bottom, fy);
+                }
+                // Behind full-window lyrics the artwork's colour is the
+                // whole backdrop: saturated, dimmed, darker at the foot.
+                float grey = (field[0] + field[1] + field[2]) / 3, dim = .6f * (1 - .32f * v);
+                // Pale covers still leave white lyrics room to read.
+                if (grey * dim > 84) dim = 84 / grey;
+                for (int k = 0; k < 3; k++) {
+                    float value = vivid ? port_clamp((grey + (field[k] - grey) * 1.9f) * dim, 0, 255)
+                                        : lerp(base[k], field[k], lum * 1.6f);
+                    pixel |= (unsigned)(value + .5f) << (8 * k);
                 }
             } else
                 for (int k = 0; k < 3; k++)
@@ -994,129 +1008,170 @@ static void highlight(struct app *a, int x, int y, int w, int h, int radius, uin
     box(a, x, y, w, h, radius, fill);
     glint(a, x, y, w, h, radius, 96);
 }
-static void side(struct app *a, int y, int h, enum icon_id glyph, const char *name, enum action op,
-                 int arg, bool active) {
-    if (active) {
-        int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
-        highlight(a, 21, at, 160, h - 4, (h - 4) / 2, PAINT(TEXT_INK, 36));
-    }
-    feedback(a, op, arg, 21, y, 160, h - 4, (h - 4) / 2);
-    int center = y + (h - 4) / 2;
-    icon(a, 44, center, 18, glyph, WHITE);
-    text(a, 63, center + 5, 111, 15, WHITE, name, active);
-    reg(a, 21, y, 160, h - 4, op, arg);
+// The window reads like a desktop music library: a full-height sidebar for
+// places, a slim toolbar, the page, and an optional lyrics column docked on
+// the right. Measurements follow common desktop players: a 212-236 px
+// sidebar, 32-38 px rows and a toolbar 78 px deep.
+enum { BAR = 78 };
+static int side_width(int w) { return w >= 1180 ? 236 : 212; }
+static int words_width(int w) { return clamp(w * 27 / 100, 300, 420); }
+static bool words_shown(const struct app *a, int w, int h) {
+    return a->controls->view.lyrics && !a->mini && w >= 800 && h >= 560;
 }
-static void header(struct app *a, int w, int h) {
-    reg(a, 0, 0, w, 76, TITLEBAR, 0);
-    tile(a, 24, 22, 34, 34, 0, 0, a->ui->logo, 256, 0);
-    text(a, 68, 46, 126, 21, WHITE, "Pear Music", true);
-    reg(a, 20, 14, 42, 50, TAB, DISCOVER);
-    static const enum page tabs[] = {DISCOVER, TOP, LIBRARY, RADIO};
-    static const char *labels[] = {"Discover", "Top 50", "Library", "Radio"};
-    int nav = w >= 1020 ? 217 : 189, cell = clamp((w - 553) / 4, 67, 89);
-    if (a->glass)
-        glass(a, nav, 16, cell * 4 + 10, 45, 23, PANEL_FILL);
-    else {
-        box(a, nav, 16, cell * 4 + 10, 45, 23, PAINT(TEXT_INK, 38));
-        box(a, nav + 1, 17, cell * 4 + 8, 43, 22, PAINT(PANEL_FILL, 170));
-    }
-    int selected = -1;
-    for (int i = 0; i < 4; i++)
-        if (tabs[i] == a->page || (i == 2 && a->page == FAVORITES)) selected = i;
-    if (selected >= 0) {
-        float at = a->motion ? motion_glide(a->motion, &a->motion->nav, selected) : selected;
-        highlight(a, nav + 5 + (int)lroundf(at * cell), 21, cell, 35, 18, PAINT(TEXT_INK, 44));
-    } else if (a->motion)
-        a->motion->nav.set = false;
-    for (int i = 0; i < 4; i++) {
-        int x = nav + 5 + i * cell;
-        bool active = i == selected;
-        feedback(a, TAB, tabs[i], x, 21, cell, 35, 18);
-        text(a, x + (cell - (int)strlen(labels[i]) * (cell < 76 ? 6 : 7)) / 2, 43, cell - 4,
-             cell < 76 ? 13 : 15, active ? WHITE : GRAY, labels[i], active);
-        reg(a, x, 21, cell, 35, TAB, tabs[i]);
-    }
-    int right = w - 32;
-    if (!a->decorated) {
-        tool(a, right, 38, ICON_CLOSE, GRAY, QUIT, 0);
-        tool(a, right - 31, 38, ICON_MINI, GRAY, MAXIMIZE, 0);
-        box(a, right - 69, 38, 13, 2, 0, GRAY);
-        reg(a, right - 77, 22, 30, 32, MINIMIZE, 0);
-    }
-    const struct ff_state *f = firefox_state(a->ff);
-    bool sign_in = a->decorated && !a->offline && (!f || !f->authorized);
-    int ax = right - (a->decorated ? (sign_in ? 60 : 10) : 110);
-    if (a->glass) glass(a, ax - 97, 20, sign_in ? 172 : 121, 37, 19, PANEL_FILL);
-    if (sign_in) {
-        text(a, ax + 23, 43, 56, 14, WHITE, "Sign in", false);
-        reg(a, ax + 17, 19, 64, 38, LOGIN, 0);
-    }
-    box(a, ax - 16, 22, 32, 32, 16, f && f->authorized ? LIME : GRAY);
-    box(a, ax - 15, 23, 30, 30, 15, PAINT(PANEL_FILL, 255));
-    tool(a, ax, 38, ICON_USER, a->offline ? GRAY : WHITE, LOGIN, 0);
-    char market[] = {(char)toupper(a->market[0]), (char)toupper(a->market[1]), 0};
-    icon(a, ax - 81, 38, 18, ICON_GLOBE, WHITE);
-    text(a, ax - 63, 43, 31, 14, WHITE, market, true);
-    reg(a, ax - 94, 19, 67, 39, MARKET, 0);
-    int b = ax - 108, l = nav + cell * 4 + 22;
-    if (a->hide_side) {
-        tool(a, l + 13, 38, ICON_LIST, WHITE, COMMAND, CMD_SIDE);
-        l += 32;
-    }
-    int width = clamp(b - l, 30, 252);
-    l = b - width;
-    if (a->glass)
-        glass(a, l, 20, width, 37, 19, PANEL_FILL);
-    else {
-        box(a, l, 20, width, 37, 19, PAINT(TEXT_INK, 36));
-        box(a, l + 1, 21, width - 2, 35, 18, PAINT(PANEL_FILL, 162));
-    }
-    icon(a, l + 22, 38, 16, ICON_SEARCH, GRAY);
+// The page sits between the sidebar and the lyrics. When the window is too
+// narrow to give the page 480 px, the lyrics float over it instead.
+static bool columns(const struct app *a, int w, int h, int *x, int *end) {
+    *x = a->hide_side ? 30 : 40 + side_width(w);
+    *end = w - 30;
+    if (!words_shown(a, w, h)) return false;
+    int edge = w - 36 - words_width(w);
+    if (edge - *x < 480) return false;
+    *end = edge;
+    return true;
+}
+static void search(struct app *a, int l, int y, int width, bool chrome) {
+    if (chrome && a->glass)
+        glass(a, l, y, width, 36, 18, PANEL_FILL);
+    else
+        box(a, l, y, width, 36, 18, PAINT(TEXT_INK, chrome ? 30 : a->glass ? 13 : 18));
+    icon(a, l + 20, y + 18, 16, ICON_SEARCH, GRAY);
     if (width > 75) {
-        bool hint = width > 196 && !a->typing && !*a->query;
-        text(a, l + 39, 44, width - (hint ? 99 : 47), 14, a->typing ? WHITE : GRAY,
+        bool hint = width > 176 && !a->typing && !*a->query;
+        text(a, l + 37, y + 23, width - (hint ? 96 : 47), 14, a->typing || *a->query ? WHITE : GRAY,
              *a->query           ? a->query
              : a->page == VIDEOS ? "Search videos"
-                                 : "Search music",
+                                 : "Search",
              false);
-        if (hint) text(a, b - 53, 43, 45, 12, GRAY, keys_label(&a->controls->keys, CMD_FIND), false);
+        if (hint)
+            text(a, l + width - 54, y + 23, 46, 12, GRAY, keys_label(&a->controls->keys, CMD_FIND), false);
     }
-    if (a->typing) box(a, l + 19, 54, width - 38, 2, 1, LIME);
-    reg(a, l, 20, width, 37, FOCUS, 1);
-    if (a->motion && a->page != PREFS_PAGE && a->page != PLAYLISTS && a->page != VIDEOS &&
-        a->page != FAVORITES && a->page != HISTORY && a->page != FILES && a->page != QUEUE)
-        a->motion->side.set = false;
-    if (a->mini || a->hide_side) return;
-    glass(a, 12, 78, 178, h - 191, 27, SIDE_FILL);
-    int gap = clamp((h - 299) / 11, 30, 43), top = 131;
-    text(a, 36, 113, 83, 13, GRAY, "My music", true);
-    tool(a, 128, 108, ICON_LEFT, a->controls->nav ? WHITE : GRAY, NAV_BACK, 0);
-    tool(a, 164, 108, ICON_RIGHT, a->controls->nav < a->controls->last ? WHITE : GRAY, NAV_NEXT, 0);
-    static const enum page rows[] = {VIDEOS, FAVORITES, HISTORY, FILES, QUEUE};
-    static const enum icon_id glyphs[] = {ICON_VIDEO, ICON_HEART, ICON_HISTORY, ICON_DOWNLOAD,
-                                          ICON_QUEUE};
-    for (int i = 0; i < 5; i++)
-        side(a, top + gap * i, gap, glyphs[i], i == 0 ? "Videos" : names[rows[i]], TAB, rows[i],
-             a->page == rows[i]);
-    int y = top + gap * 5 + gap / 2;
-    text(a, 36, y + 17, 115, 13, GRAY, "Playlists", true);
-    reg(a, 25, y - 6, 112, 30, PLAYLIST_LIST, 0);
-    tool(a, 164, y + 12, ICON_PLUS, WHITE, COMMAND, CMD_ADD);
-    y += gap - 3;
-    int bottom = h - 130 - gap * 3;
+    if (a->typing) box(a, l + 18, y + 33, width - 36, 2, 1, LIME);
+    reg(a, l, y, width, 36, FOCUS, 1);
+}
+// A place in the sidebar. The selection is a solid accent pill that glides
+// between rows; its icon and label turn to the ink that reads on the accent
+// once the pill has arrived.
+static void side(struct app *a, int x, int width, int y, int h, enum icon_id glyph, const char *name,
+                 enum action op, int arg, bool active) {
+    int rh = h - 2, r = a->glass ? clamp(12 * a->roundness / 50, 4, rh / 2) : 8;
+    bool lit = false;
+    if (active) {
+        int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
+        highlight(a, x, at, width, rh, r, LIME);
+        lit = abs(at - y) < rh / 2;
+    } else
+        feedback(a, op, arg, x, y, width, rh, r);
+    int center = y + rh / 2;
+    icon(a, x + 19, center, 18, glyph, lit ? DARK : LIME);
+    text(a, x + 38, center + 5, width - 46, 14, lit ? DARK : WHITE, name, false);
+    reg(a, x, y, width, rh, op, arg);
+}
+static int section(struct app *a, int x, int y, int width, const char *label) {
+    text(a, x + 8, y + 13, width - 16, 12, GRAY, label, true);
+    return y + 21;
+}
+static void sidebar(struct app *a, int w, int h) {
+    int sw = side_width(w), bottom = h - 112, left = 24, width = sw - 24;
+    glass(a, 12, 12, sw, bottom - 12, 27, SIDE_FILL);
+    search(a, left, 24, width, false);
+    int gap = clamp(32 + (h - 640) / 40, 32, 38);
+    static const enum page places[] = {DISCOVER, TOP, RADIO, VIDEOS, LIBRARY, FAVORITES, HISTORY, FILES};
+    static const enum icon_id glyphs[] = {ICON_COMPASS, ICON_CHART, ICON_RADIO,   ICON_VIDEO,
+                                          ICON_MUSIC,   ICON_HEART, ICON_HISTORY, ICON_DOWNLOAD};
+    static const char *const labels[] = {"Discover",      "Top 50",         "Radio",   "Videos",
+                                         "Apple Library", "Pear favorites", "History", "Downloads"};
+    bool placed = false;
+    int y = 72;
+    for (int i = 0; i < 8; i++) {
+        if (i % 4 == 0) y = section(a, left, y + (i ? 8 : 0), width, i ? "Library" : "Apple Music");
+        bool active = a->page == places[i];
+        placed |= active;
+        side(a, left, width, y, gap, glyphs[i], labels[i], TAB, places[i], active);
+        y += gap;
+    }
+    int foot = bottom - 54;
+    y = section(a, left, y + 8, width, "Playlists");
+    reg(a, left, y - 21, width - 40, 21, PLAYLIST_LIST, 0);
+    tool(a, left + width - 16, y - 12, ICON_PLUS, GRAY, COMMAND, CMD_ADD);
     if (playlist_count(a)) {
-        int i = 0;
-        while (i < playlist_count(a) && y + gap <= bottom) {
-            side(a, y, gap, ICON_LIST, playlist_name(a, i), SHOW_PLAYLIST, i,
-                 a->page == PLAYLISTS && playlist_active(a) == i);
-            y += gap;
-            i++;
+        for (int i = 0; i < playlist_count(a) && y + gap <= foot; i++, y += gap) {
+            bool active = a->page == PLAYLISTS && playlist_active(a) == i;
+            placed |= active;
+            side(a, left, width, y, gap, ICON_LIST, playlist_name(a, i), SHOW_PLAYLIST, i, active);
         }
-    } else if (y + gap <= bottom)
-        side(a, y, gap, ICON_LIST, "New playlist", COMMAND, CMD_ADD, false);
-    side(a, bottom, gap, ICON_SETTINGS, "Music tools", TOOLS, 0, false);
-    side(a, bottom + gap, gap, ICON_COMMAND, "Commands", COMMANDS, 0, false);
-    side(a, bottom + gap * 2, gap, ICON_SETTINGS, "Preferences", PREFERENCES, 0, a->page == PREFS_PAGE);
+    } else if (y + gap <= foot)
+        side(a, left, width, y, gap, ICON_PLUS, "New playlist", COMMAND, CMD_ADD, false);
+    // The account, the store region and preferences live at the foot.
+    const struct ff_state *f = firefox_state(a->ff);
+    bool authorized = f && f->authorized;
+    int fy = bottom - 50;
+    feedback(a, LOGIN, 0, left, fy, width - 86, 40, 20);
+    box(a, left + 4, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
+    icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? DARK : a->offline ? GRAY : WHITE);
+    text(a, left + 45, fy + 25, width - 135, 14, WHITE,
+         a->offline ? "Offline" : authorized ? "Account" : "Sign in", true);
+    reg(a, left, fy, width - 86, 40, LOGIN, 0);
+    char market[] = {(char)toupper(a->market[0]), (char)toupper(a->market[1]), 0};
+    int mx = left + width - 82;
+    feedback(a, MARKET, 0, mx, fy + 4, 48, 32, 16);
+    icon(a, mx + 14, fy + 20, 15, ICON_GLOBE, GRAY);
+    text(a, mx + 25, fy + 25, 22, 12, GRAY, market, true);
+    reg(a, mx, fy + 4, 48, 32, MARKET, 0);
+    placed |= a->page == PREFS_PAGE;
+    tool(a, left + width - 16, fy + 20, ICON_SETTINGS, a->page == PREFS_PAGE ? LIME : WHITE, PREFERENCES, 0);
+    if (a->motion && !placed) a->motion->side.set = false;
+}
+// A row of round controls on one glass capsule.
+enum { PLAIN, LIT, DIM };
+struct control {
+    enum icon_id icon;
+    enum action op;
+    int arg, state;
+};
+static int capsule(struct app *a, int x, int y, const struct control *c, int n) {
+    int width = n * 36 + 8;
+    if (a->glass)
+        glass(a, x, y, width, 37, 19, PANEL_FILL);
+    else
+        box(a, x, y, width, 37, 19, PAINT(TEXT_INK, 30));
+    for (int i = 0; i < n; i++)
+        tool(a, x + 22 + 36 * i, y + 18, c[i].icon,
+             c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
+    return width;
+}
+static void toolbar(struct app *a, int w, int x) {
+    reg(a, 0, 0, w, 76, TITLEBAR, 0);
+    struct controls *c = a->controls;
+    int l = a->hide_side || a->mini ? 30 : x;
+    // The arrows dim at either end of the history.
+    struct control nav[] = {{ICON_LIST, COMMAND, CMD_SIDE, PLAIN},
+                            {ICON_LEFT, NAV_BACK, 0, c->nav ? PLAIN : DIM},
+                            {ICON_RIGHT, NAV_NEXT, 0, c->nav < c->last ? PLAIN : DIM}};
+    int used = capsule(a, l, 20, nav, 3);
+    int right = a->decorated ? w - 30 : w - 128;
+    struct control tools[7];
+    int n = 0;
+    tools[n++] = (struct control){ICON_MUSIC, COMMAND, CMD_LYRICS, c->view.lyrics ? LIT : PLAIN};
+    tools[n++] = (struct control){ICON_QUEUE, TAB, QUEUE, a->page == QUEUE ? LIT : PLAIN};
+    tools[n++] = (struct control){ICON_SOUND, TOOLS, 0, PLAIN};
+    tools[n++] = (struct control){ICON_COMMAND, COMMANDS, 0, PLAIN};
+    if (a->hide_side || a->mini) {
+        tools[n++] = (struct control){ICON_USER, LOGIN, 0, a->offline ? DIM : PLAIN};
+        tools[n++] = (struct control){ICON_SETTINGS, PREFERENCES, 0, a->page == PREFS_PAGE ? LIT : PLAIN};
+    }
+    int width = n * 36 + 8;
+    capsule(a, right - width, 20, tools, n);
+    if (a->hide_side || a->mini) {
+        int s = l + used + 12, room = right - width - 12 - s;
+        if (room >= 36) search(a, s, 20, clamp(room, 36, 300), true);
+    }
+    if (!a->decorated) {
+        int edge = w - 32;
+        tool(a, edge, 38, ICON_CLOSE, GRAY, QUIT, 0);
+        tool(a, edge - 31, 38, ICON_MINI, GRAY, MAXIMIZE, 0);
+        box(a, edge - 69, 38, 13, 2, 0, GRAY);
+        reg(a, edge - 77, 22, 30, 32, MINIMIZE, 0);
+    }
 }
 struct hero_job {
     struct app *a;
@@ -1328,6 +1383,7 @@ static void banner(struct app *a, int x, int end, int tall, int offset) {
     if (!interacting && !deep && zoom(a) == 100 && g->spot.nhits <= (int)LEN(g->spot.hits) &&
         a->poster.size && !a->poster.pending && !strcmp(song->art, a->poster.url)) {
         g->spot.left = x;
+        g->spot.right = end;
         g->spot.height = tall;
         g->spot.index = index;
         g->spot.total = l->n;
@@ -1413,6 +1469,342 @@ static void discover(struct app *a, int x, int end, int h) {
         thumb_bar(a, end + 23, top, height, thumb, scrolled, maximum, 2, EDGE);
     }
 }
+// Lyrics, drawn as a column the eye can follow: big bold lines, the sung
+// line lit from the left as it plays, the rest dimmed, and the column
+// springing so the current line rests a third of the way down.
+// Measurements follow popular lyric views: 7% of the column for the type,
+// 45-51% opacity for lines out of play, a 1.05 lift for the current line,
+// a feathered edge of 0.9 em on the fill, and 16-64 px fades at both ends.
+struct sweep_job {
+    uint32_t *overlay;
+    const unsigned char *bits;
+    size_t pitch;
+    int x, y, width, i0, i1, first;
+    int lit, edge, bright, dim; // columns from the glyph's left; alphas
+    int fade[4];                // rows: fade in over [0,1], out over [2,3]
+    uint32_t color;
+};
+static void sweep_rows(void *ctx, int from, int to) {
+    const struct sweep_job *m = ctx;
+    for (int j = m->first + from; j < m->first + to; j++) {
+        int y = m->y + j, v = 256;
+        if (y < m->fade[1]) v = y <= m->fade[0] ? 0 : (y - m->fade[0]) * 256 / (m->fade[1] - m->fade[0]);
+        if (y > m->fade[2]) {
+            int out = y >= m->fade[3] ? 0 : (m->fade[3] - y) * 256 / (m->fade[3] - m->fade[2]);
+            if (out < v) v = out;
+        }
+        if (!v) continue;
+        uint32_t *row = m->overlay + (size_t)y * m->pitch + m->x;
+        const unsigned char *src = m->bits + (size_t)j * m->width;
+        for (int i = m->i0; i < m->i1; i++) {
+            if (!src[i]) continue;
+            int t = i - m->lit;
+            int alpha = t <= 0           ? m->bright
+                        : t >= m->edge   ? m->dim
+                                         : m->bright + (m->dim - m->bright) * t / m->edge;
+            over(&row[i], (m->color & 0xffffffu) | (uint32_t)(alpha * v >> 8) << 24, src[i]);
+        }
+    }
+}
+// Advance of [s, stop) at a device font size, as text() lays it out.
+static int advance(struct app *a, const char *s, const char *stop, int size) {
+    int pen = 0;
+    while (s < stop && *s) {
+        unsigned c = codepoint(&s);
+        if (c < 32) continue;
+        const struct glyph *gl = glyph(a, c, size, true, -1);
+        if (!gl) break;
+        if (!gl->missing) pen += gl->advance;
+    }
+    return pen;
+}
+struct sweep {
+    int lit, edge, bright, dim, fade[4];
+    uint32_t color;
+};
+// One row of a lyric in device pixels, lit up to `lit` px from its start.
+static void sweep_text(struct app *a, int left, int baseline, const char *s, const char *stop, int size,
+                       const struct sweep *k) {
+    struct graphics *g = a->ui;
+    int top = pixels(a, g->clip_top), bottom = g->clip_bottom ? pixels(a, g->clip_bottom) : (int)a->height;
+    if (bottom > (int)a->height) bottom = (int)a->height;
+    int pen = left;
+    while (s < stop && *s) {
+        unsigned c = codepoint(&s);
+        if (c < 32) continue;
+        const struct glyph *gl = glyph(a, c, size, true, -1);
+        if (!gl) break;
+        if (gl->missing) continue;
+        int x0 = pen + gl->left, y0 = baseline - gl->top;
+        int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
+        if (x0 + i1 > (int)a->width) i1 = (int)a->width - x0;
+        int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
+        if (i0 < i1 && j0 < j1) {
+            struct sweep_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0, gl->width,
+                                  i0, i1, j0, k->lit - (pen - left) - gl->left, k->edge, k->bright,
+                                  k->dim, {k->fade[0], k->fade[1], k->fade[2], k->fade[3]}, k->color};
+            record(a, sweep_rows, &m, sizeof m, y0 + j0, j1 - j0);
+        }
+        pen += gl->advance;
+    }
+}
+enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6 };
+struct verse {
+    int row, rows, height, top; // first row, row count, layout height, offset in the column
+    short lyric;                // index into the lyrics, -1 for the opening dots
+    bool dots;
+};
+static struct {
+    uint64_t key;
+    int count, verses;
+    struct verse verse[VERSES + 1];
+    const char *row[VERSE_ROWS], *row_end[VERSE_ROWS];
+    int row_width[VERSE_ROWS];
+} lay;
+static bool blank(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    return !*s;
+}
+static double verse_end(const struct app *a, int i) {
+    double next = lyrics_time(a, i + 1);
+    return next > 0 ? next : a->duration > 0 ? a->duration : lyrics_time(a, i) + 4;
+}
+// Wrap every line once per change of lyrics, width or size; drawing then
+// only walks the rows in view.
+static void lay_out(struct app *a, int width, int size, int line, int gap) {
+    int n = lyrics_count(a);
+    uint64_t key = 1469598103934665603ull ^ (uint64_t)n;
+    key = (key ^ (uint64_t)width) * 1099511628211ull;
+    key = (key ^ (uint64_t)size) * 1099511628211ull;
+    key = (key ^ (uint64_t)(a->duration * 10)) * 1099511628211ull;
+    for (int i = 0; i < n; i++) {
+        key = (key ^ (uint64_t)(int64_t)(lyrics_time(a, i) * 1000)) * 1099511628211ull;
+        for (const char *p = lyrics_text(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
+    }
+    if (key == lay.key && lay.count == n) return;
+    lay.key = key;
+    lay.count = n;
+    lay.verses = 0;
+    int rows = 0, top = 0;
+    bool timed = n && lyrics_time(a, 0) >= 0;
+    // A long instrumental opening gets the waiting dots, as a gap does.
+    if (timed && lyrics_time(a, 0) >= 3) {
+        lay.verse[lay.verses++] = (struct verse){0, 0, line, 0, -1, true};
+        top += line + gap;
+    }
+    for (int i = 0; i < n && lay.verses < VERSES; i++) {
+        const char *s = lyrics_text(a, i);
+        struct verse *v = &lay.verse[lay.verses];
+        *v = (struct verse){rows, 0, 0, top, (short)i, false};
+        if (blank(s)) {
+            // Short breaks collapse. Longer ones wait with dots.
+            if (!timed || verse_end(a, i) - lyrics_time(a, i) < 2.5) continue;
+            v->dots = true;
+            v->height = line;
+        } else {
+            while (*s == ' ') s++;
+            while (*s && v->rows < ROW_LIMIT && rows < VERSE_ROWS) {
+                const char *fit = NULL, *q = s;
+                for (;;) {
+                    const char *end = q;
+                    while (*end && *end != ' ') end++;
+                    if (fit && advance(a, s, end, size) > width) break;
+                    fit = end;
+                    while (*end == ' ') end++;
+                    if (!*end) break;
+                    q = end;
+                }
+                lay.row[rows] = s;
+                lay.row_end[rows] = fit;
+                lay.row_width[rows] = advance(a, s, fit, size);
+                rows++;
+                v->rows++;
+                s = fit;
+                while (*s == ' ') s++;
+            }
+            v->height = v->rows * line;
+        }
+        top += v->height + gap;
+        lay.verses++;
+    }
+}
+// The verse in play, or -1 before the first.
+static int verse_now(const struct app *a, double t) {
+    int cue = lyrics_current(a), found = -1;
+    for (int j = 0; j < lay.verses; j++) {
+        const struct verse *v = &lay.verse[j];
+        if (v->lyric < 0) {
+            if (cue < 0 && t < lyrics_time(a, 0)) found = j;
+        } else if (v->lyric <= cue)
+            found = j;
+    }
+    return found;
+}
+static void dots(struct app *a, int x, int y, int line, float on, float progress, int alpha) {
+    int d = clamp(line * 2 / 5, 8, 24);
+    float breath = 1 + .06f * on * sinf((float)a->position * 4.2f);
+    for (int k = 0; k < 3; k++) {
+        float fill = port_clamp(progress * 3 - k, 0, 1) * on;
+        int size = (int)lroundf(d * (.75f + .25f * on) * breath);
+        int shine = (int)lroundf(alpha * (.35f + .65f * fill));
+        int cx = x + d / 2 + k * (d + d * 3 / 5), cy = y + line / 2;
+        box(a, cx - size / 2, cy - size / 2, size, size, size / 2, PAINT(TEXT_INK, shine));
+    }
+}
+// Draws the lyrics into a column and returns whether the fill is moving,
+// so the caller asks for the next frame.
+static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, float anchor) {
+    struct graphics *g = a->ui;
+    int line = (int)lroundf(size * 1.18f), gap = (int)lroundf(size * .5f);
+    int wrap = w - w / 20;
+    int device = pixels(a, size);
+    lay_out(a, pixels(a, wrap), device, line, gap);
+    if (!lay.verses) return false;
+    double t = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+    bool timed = lyrics_time(a, 0) >= 0;
+    int now = timed ? verse_now(a, t) : -1;
+    int target = now >= 0 ? lay.verse[now].top : 0;
+    int scroll = motion_list(a->motion, target, line + gap);
+    int rest = y + (timed ? (int)(h * anchor) : 28);
+    int saved_top = g->clip_top, saved_bottom = g->clip_bottom;
+    g->clip_top = y;
+    g->clip_bottom = y + h;
+    int fade[4] = {pixels(a, y + 16), pixels(a, y + 64), pixels(a, y + h - 64), pixels(a, y + h - 16)};
+    bool moving = false;
+    struct motion *m = a->motion;
+    for (int j = 0; j < lay.verses; j++) {
+        const struct verse *v = &lay.verse[j];
+        int top = rest + v->top - scroll;
+        if (top + v->height < y || top > y + h) continue;
+        // How far the scroll has arrived at this verse: 1 at rest on it.
+        float on = 0;
+        if (j == now) {
+            int span = j ? v->top - lay.verse[j - 1].top : line + gap;
+            on = port_clamp(1 - fabsf((float)(scroll - v->top)) / (float)(span ? span : 1), 0, 1);
+        } else if (now >= 0 && j < now) {
+            int span = lay.verse[now].top - v->top;
+            if (j == now - 1) on = port_clamp(1 - (float)(scroll - v->top) / (float)(span ? span : 1), 0, 1);
+        }
+        double start = v->lyric < 0 ? 0 : lyrics_time(a, v->lyric);
+        double end = v->lyric < 0 ? lyrics_time(a, 0) : verse_end(a, v->lyric);
+        // Sung lines take their own length, not the silence after them.
+        if (!v->dots && v->lyric >= 0) {
+            int chars = 0;
+            for (int r = 0; r < v->rows; r++) chars += (int)(lay.row_end[v->row + r] - lay.row[v->row + r]);
+            end = fmin(end, start + .6 + .085 * chars);
+        }
+        float progress = j < now ? 1 : j > now || end <= start ? 0 : port_clamp((float)((t - start) / (end - start)), 0, 1);
+        if (j == now && a->playing && progress > 0 && progress < 1) moving = true;
+        bool hot = m && v->lyric >= 0 && motion_same(m->hot, LYRICS_LINE, v->lyric, x + 8, top + v->height / 2);
+        int base = !timed ? 205 : j < now ? 105 : 125;
+        if (hot) base = 215;
+        if (v->dots) {
+            if (j == now && a->playing) moving = true;
+            // Shapes take the column's edge fade at their centre.
+            int mid = top + line / 2, near = mid - y < y + h - mid ? mid - y : y + h - mid;
+            int shown = clamp((near - 16) * 255 / 48, 0, 255);
+            if (shown) dots(a, x, top, line, on, progress, shown);
+        } else {
+            // The current line grows 5% from its left edge in two steps, so
+            // the glyph cache holds three sizes rather than one per frame.
+            int grown = on > .66f ? device * 105 / 100 : on > .33f ? device * 1025 / 1000 : device;
+            int total = 0;
+            for (int r = 0; r < v->rows; r++) total += lay.row_width[v->row + r];
+            int edge = device * 9 / 10;
+            int lit = (int)lroundf(-edge + progress * (total + edge));
+            struct sweep k = {0, edge, base + (int)lroundf((255 - base) * on), base,
+                              {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
+            int done = 0;
+            for (int r = 0; r < v->rows; r++) {
+                int i = v->row + r;
+                k.lit = (lit - done) * grown / device;
+                int baseline = pixels(a, top + r * line + size);
+                sweep_text(a, pixels(a, x), baseline, lay.row[i], lay.row_end[i], grown, &k);
+                done += lay.row_width[i];
+            }
+        }
+        if (v->lyric >= 0 && timed) reg(a, x - 8, top - gap / 2, w + 8, v->height + gap, LYRICS_LINE, v->lyric);
+    }
+    g->clip_top = saved_top;
+    g->clip_bottom = saved_bottom;
+    return moving;
+}
+static void words_panel(struct app *a, int w, int h, bool docked) {
+    int width = words_width(w), x = w - 12 - width, y = BAR, height = h - 112 - BAR;
+    if (!docked) {
+        // Over the page: hide what is underneath and take its clicks.
+        box(a, x, y, width, height, 27, PAINT(WINDOW_FILL, 242));
+        reg(a, x, y, width, height, PANEL_BLOCK, 0);
+    }
+    glass(a, x, y, width, height, 27, SIDE_FILL);
+    int pad = 26, size = clamp((width - 2 * pad) * 9 / 100, 22, 30);
+    if (!a->have_song) {
+        text(a, x + pad, y + 54, width - 2 * pad, 15, GRAY, "Play a song to see its lyrics.", false);
+        return;
+    }
+    if (!lyrics_count(a)) {
+        text(a, x + pad, y + 54, width - 2 * pad, 18, WHITE, "No lyrics for this song", true);
+        text(a, x + pad, y + 80, width - 2 * pad, 13, GRAY, "Add a synced .lrc file or look one up.", false);
+        pill(a, x + pad, y + 100, 126, "Find lyrics", OPEN_PANEL, LYRIC_MENU);
+        return;
+    }
+    tool(a, x + width - 34, y + 30, ICON_MORE, GRAY, OPEN_PANEL, LYRIC_MENU);
+    if (lyric_column(a, x + pad, y + 8, width - 2 * pad, height - 16, size, .26f) && a->motion)
+        a->motion->next = true;
+}
+// Full-window lyrics over the song's own colour, with the artwork, the
+// time and the transport beside them.
+static void immersive(struct app *a, int w, int h, float shade, float reveal) {
+    int veil = (int)lroundf(255 * shade * (1 - reveal) + 64 * reveal);
+    box(a, 0, 0, w, h, 0, RGBA(6, 6, 8, veil));
+    reg(a, 0, 0, w, h, PANEL_BLOCK, 0);
+    reg(a, 0, 0, w, 64, TITLEBAR, 0);
+    tool(a, w - 45, 43, ICON_CLOSE, WHITE, DISMISS, 0);
+    if (!a->have_song) return;
+    bool beside = w >= 900;
+    int lx = 64, lw = w - 128, ly = 84, lh = h - 124;
+    if (beside) {
+        int column = w * 42 / 100, s = clamp(h * 46 / 100 < column - 96 ? h * 46 / 100 : column - 96, 180, 520);
+        int left = column / 2 + 24 - s / 2, top = (h - s) / 2 - 70;
+        art(a, &a->current, left, top, s, -1);
+        int ty = top + s + 40;
+        text(a, left, ty, s, 24, WHITE, a->current.name, true);
+        text(a, left, ty + 28, s, 17, PAINT(TEXT_INK, 170), a->current.artist, false);
+        int by = ty + 52;
+        double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+        box(a, left, by, s, 4, 2, PAINT(TEXT_INK, 56));
+        if (a->duration > 0) {
+            box(a, left, by, (int)lround(fmin(1, fmax(0, shown / a->duration)) * s), 4, 2, WHITE);
+            reg(a, left, by - 8, s, 20, SEEK, 0);
+        }
+        char l[16], r[16];
+        stamp(l, shown);
+        stamp(r, a->duration);
+        text(a, left, by + 22, 60, 12, GRAY, l, false);
+        text(a, left + s - 7 * (int)strlen(r), by + 22, 60, 12, GRAY, r, false);
+        int cx = left + s / 2, cy = by + 60;
+        tool(a, cx - 66, cy, ICON_PREVIOUS, WHITE, PREV, 0);
+        knob(a, cx, cy, 52, WHITE);
+        icon(a, cx, cy, 24, a->playing ? ICON_PAUSE : ICON_PLAY, RGBA(10, 10, 12, 255));
+        reg(a, cx - 26, cy - 26, 52, 52, PLAY, 0);
+        tool(a, cx + 66, cy, ICON_NEXT, WHITE, NEXT, 0);
+        lx = column + 40;
+        lw = w - lx - 72;
+        ly = 40;
+        lh = h - 80;
+    } else {
+        text(a, 64, 52, w - 160, 20, WHITE, a->current.name, true);
+        text(a, 64, 74, w - 160, 15, GRAY, a->current.artist, false);
+        ly = 100;
+        lh = h - 140;
+    }
+    if (!lyrics_count(a)) {
+        text(a, lx, ly + lh / 3, lw, 26, WHITE, "No lyrics for this song", true);
+        return;
+    }
+    int size = clamp(lw * 7 / 100, 30, 52);
+    if (lyric_column(a, lx, ly, lw, lh, size, .3f) && a->motion) a->motion->next = true;
+}
 static void sheet(struct app *a, int w, int h) {
     struct controls *c = a->controls;
     float shade = a->motion ? a->motion->shade : c->sheet != HIDDEN;
@@ -1423,20 +1815,7 @@ static void sheet(struct app *a, int w, int h) {
         return;
     }
     if (c->sheet == IMMERSIVE) {
-        box(a, 0, 0, w, h, 0, PAINT(WINDOW_FILL, (int)lroundf(230 * shade)));
-        reg(a, 0, 0, w, h, DISMISS, 0);
-        tool(a, w - 45, 43, ICON_CLOSE, WHITE, DISMISS, 0);
-        text(a, 48, 52, w - 146, 23, GRAY, a->current.name, true);
-        int cue = lyrics_current(a), n = lyrics_count(a);
-        int stride = clamp(h / 10, 50, 90);
-        int center = motion_list(a->motion, stride * cue, stride);
-        for (int i = 0; i < n; i++) {
-            int y = h / 2 + stride * i - center;
-            if (y < 102 || y > h - 46) continue;
-            text(a, 50, y, w - 92, i == cue ? clamp(w / 30, 25, 46) : clamp(w / 41, 18, 33),
-                 i == cue ? WHITE : GRAY, lyrics_text(a, i), i == cue);
-            reg(a, 40, y - stride * 2 / 3, w - 80, stride, LYRICS_LINE, i);
-        }
+        immersive(a, w, h, shade, a->ui->reveal);
         return;
     }
     int panel = clamp(w - 56, 320, 568);
@@ -1634,14 +2013,16 @@ static void tracks(struct app *a, int x, int end, int h) {
 static void clear_overlay(struct app *a) {
     struct graphics *g = a->ui;
     const struct list *l = &a->tabs[DISCOVER];
+    int x, end;
+    columns(a, (int)(a->width / a->scale), (int)(a->height / a->scale), &x, &end);
     if (g->spot.height && zoom(a) == 100 && !a->controls->view.hide_hero && !a->mini &&
         a->page == DISCOVER && g->spot.total == l->n && g->spot.index == a->featured &&
-        g->spot.left == (a->hide_side ? 30 : 218) && g->spot.accent == LIME &&
+        g->spot.left == x && g->spot.right == end && g->spot.accent == LIME &&
         !strcmp(a->market, g->spot.market) &&
         !memcmp(&g->spot.track, &l->songs[g->spot.index], sizeof(struct song))) {
         const size_t pitch = a->width, top = 78 * a->scale;
         size_t bottom = top + (g->spot.height - g->spot.offset) * a->scale;
-        size_t left = g->spot.left * a->scale, right = (a->width / a->scale - 30) * a->scale;
+        size_t left = g->spot.left * a->scale, right = g->spot.right * a->scale;
         fill_rect(a, 0, 0, (int)pitch, (int)top, 0);
         fill_rect(a, 0, (int)top, (int)left, (int)bottom, 0);
         fill_rect(a, (int)right, (int)top, (int)pitch, (int)bottom, 0);
@@ -1657,33 +2038,50 @@ void compose(struct app *a) {
     clear_overlay(a);
     a->count = 0;
     a->nhits = 0;
+    struct controls *c = a->controls;
+    struct graphics *g = a->ui;
     int w = ui_coord(a, a->width / a->scale), h = ui_coord(a, a->height / a->scale);
-    int x = a->hide_side ? 30 : 218, end = w - 30;
-    aurora(a);
-    header(a, w, h);
-    if (a->motion && a->page != DISCOVER) {
-        x += a->motion->shift;
-        end += a->motion->shift;
-    }
-    if (!a->mini && h >= 560 && w >= 800) {
-        if (a->page == PREFS_PAGE)
-            preferences_page(a, x + 2, end, h);
-        else if (a->page == DISCOVER && a->tabs[DISCOVER].n)
-            discover(a, x, end, h);
-        else
-            tracks(a, x, end, h);
-        const char *status = download_active(a) ? download_status(a) : a->status;
-        if (status && *status &&
-            !(a->page == PREFS_PAGE &&
-              (!strcmp(status, "Apple Music") || !strcmp(status, "Offline mode")))) {
-            box(a, x - 4, h - 139, end - x + 8, 28, 10, PAINT(PANEL_FILL, 240));
-            text(a, x + 7, h - 120, end - x - 18, 13, GRAY, status, false);
+    // Once the immersive view has covered the window, the page steps aside
+    // and the song's colour comes up behind the lyrics.
+    float shade = a->motion ? a->motion->shade : c->sheet != HIDDEN;
+    bool covered = c->sheet == IMMERSIVE && shade > .995f;
+    g->reveal = !a->motion ? covered : port_clamp(motion_switch(a->motion, 0x1a5e, covered), 0, 1);
+    if (c->sheet != IMMERSIVE) g->reveal = 0;
+    bool immersed = c->sheet == IMMERSIVE && g->reveal > 0;
+    aurora(a, immersed);
+    int x, end;
+    bool docked = columns(a, w, h, &x, &end);
+    if (!immersed) {
+        toolbar(a, w, x);
+        if (!a->mini && !a->hide_side)
+            sidebar(a, w, h);
+        else if (a->motion)
+            a->motion->side.set = false;
+        if (a->motion && a->page != DISCOVER) {
+            x += a->motion->shift;
+            end += a->motion->shift;
         }
+        if (!a->mini && h >= 560 && w >= 800) {
+            if (a->page == PREFS_PAGE)
+                preferences_page(a, x + 2, end, h);
+            else if (a->page == DISCOVER && a->tabs[DISCOVER].n)
+                discover(a, x, end, h);
+            else
+                tracks(a, x, end, h);
+            const char *status = download_active(a) ? download_status(a) : a->status;
+            if (status && *status &&
+                !(a->page == PREFS_PAGE &&
+                  (!strcmp(status, "Apple Music") || !strcmp(status, "Offline mode")))) {
+                box(a, x - 4, h - 139, end - x + 8, 28, 10, PAINT(PANEL_FILL, 240));
+                text(a, x + 7, h - 120, end - x - 18, 13, GRAY, status, false);
+            }
+        }
+        if (words_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS) words_panel(a, w, h, docked);
+        deck(a, w, h);
     }
-    deck(a, w, h);
     sheet(a, w, h);
     ops_flush(a);
-    if (a->controls->sheet != HIDDEN || (a->motion && a->motion->shade)) a->ui->spot.height = 0;
+    if (c->sheet != HIDDEN || (a->motion && a->motion->shade)) a->ui->spot.height = 0;
 }
 
 // Optional offscreen benchmark. Compare the exact same catalog data with

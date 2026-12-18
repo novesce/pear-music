@@ -56,6 +56,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     }
     p->compact = json_is_true(json_object_get(j, "compact"));
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
+    p->lyrics = json_is_true(json_object_get(j, "lyricsPanel"));
     p->translucent = json_is_true(json_object_get(j, "translucent"));
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
@@ -91,6 +92,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("windowOpacity", p->opacity);
     NUM("sidebarOpacity", p->sidebar);
     FLAG("showHero", !p->hide_hero);
+    FLAG("lyricsPanel", p->lyrics);
     FLAG("hideSide", a->hide_side);
     FLAG("translucent", p->translucent);
     FLAG("reduceMotion", p->reduce_motion);
