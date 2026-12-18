@@ -270,6 +270,11 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case TRACK_MENU:
         menu_track(a, h.data);
         break;
+    case CLEAR_SEARCH:
+        a->query[0] = 0;
+        navigate(a, a->page == VIDEOS ? VIDEOS : SEARCH);
+        a->dirty = true;
+        break;
     case CATALOG_ARTIST:
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
         break;
@@ -1615,6 +1620,8 @@ static bool offscreen(struct view *v, bool picture) {
     // a collection page.
     // PEAR_SNAPSHOT_STYLE='{"boldText":true}' applies appearance settings
     // and PEAR_SNAPSHOT_PREFS_AT=px scrolls Preferences, to check options.
+    // PEAR_SNAPSHOT_TYPING=1 shows the search field being typed in.
+    if (picture && getenv("PEAR_SNAPSHOT_TYPING")) a->typing = true;
     const char *look = picture ? getenv("PEAR_SNAPSHOT_STYLE") : NULL;
     if (look) {
         json_t *j = json_loads(look, 0, NULL);

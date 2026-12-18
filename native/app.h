@@ -105,7 +105,8 @@ enum action {
     GAIN_SLIDER,
     SAVE_COPY,
     SHUFFLE_PLAY,
-    CATALOG_ARTIST
+    CATALOG_ARTIST,
+    CLEAR_SEARCH
 };
 struct hit {
     int x, y, w, h;

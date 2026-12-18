@@ -1057,24 +1057,101 @@ static bool columns(const struct app *a, int w, int h, int *x, int *end) {
     *end = edge;
     return true;
 }
+// An antialiased outline of a rounded box, `line` px wide inside its edge.
+struct ring_job {
+    uint32_t *origin;
+    size_t pitch;
+    int w, h, start;
+    float radius, line;
+    uint32_t color;
+};
+static void ring_rows(void *ctx, int from, int to) {
+    const struct ring_job *r = ctx;
+    float hw = r->w * .5f, hh = r->h * .5f, rad = r->radius;
+    for (int j = r->start + from; j < r->start + to; j++) {
+        uint32_t *row = r->origin + (size_t)j * r->pitch;
+        float qy = fabsf(j + .5f - hh) - (hh - rad);
+        // Rows clear of the top and bottom only touch the rounded ends.
+        bool middle = qy < -r->line - 1;
+        int reach = (int)ceilf(rad + 1);
+        for (int i = 0; i < r->w; i++) {
+            if (middle && i == reach && r->w - reach > i) i = r->w - reach;
+            float qx = fabsf(i + .5f - hw) - (hw - rad);
+            float out = hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - rad;
+            float cover = fminf(.5f - out, out + r->line + .5f);
+            if (cover <= 0) continue;
+            over(&row[i], r->color, cover >= 1 ? 255 : (int)(cover * 255));
+        }
+    }
+}
+static void ring(struct app *a, int x, int y, int w, int h, int radius, int line, uint32_t color) {
+    int left = pixels(a, x), top = pixels(a, y);
+    w = pixels(a, x + w) - left;
+    h = pixels(a, y + h) - top;
+    int start = a->ui->clip_bottom ? pixels(a, a->ui->clip_top) : 0;
+    int end = a->ui->clip_bottom ? pixels(a, a->ui->clip_bottom) : (int)a->height;
+    if (end > (int)a->height) end = (int)a->height;
+    start = clamp(start - top, 0, h);
+    end = clamp(end - top, 0, h);
+    if (start >= end || left < 0 || left + w > (int)a->width || top < 0 || w <= 0) return;
+    struct ring_job job = {a->overlay + (ptrdiff_t)top * a->width + left, a->width, w, h, start,
+                           (float)clamp(pixels(a, radius), 0, (w < h ? w : h) / 2), (float)pixels(a, line), color};
+    record(a, ring_rows, &job, sizeof job, top + start, end - start);
+}
+// Width of text as text() draws it, in device pixels.
+static int measure(struct app *a, const char *s, const char *stop, int size) {
+    bool bold = a->controls->view.bold;
+    int pen = 0;
+    while (s < stop && *s) {
+        unsigned c = codepoint(&s);
+        if (c < 32) continue;
+        const struct glyph *gl = glyph(a, c, size, bold, -1);
+        if (!gl) break;
+        if (!gl->missing) pen += gl->advance;
+    }
+    return pen;
+}
+// A round field, as Cider draws its search: a hairline edge at rest, and
+// while typing an accent ring around the whole field, a caret after the
+// words and a button that clears them. A long query keeps its end in view.
 static void search(struct app *a, int l, int y, int width, bool chrome) {
     if (chrome && a->glass)
         glass(a, l, y, width, 36, 18, PANEL_FILL);
     else
         box(a, l, y, width, 36, 18, PAINT(TEXT_INK, chrome ? 30 : a->glass ? 13 : 18));
-    icon(a, l + 20, y + 18, 16, ICON_SEARCH, GRAY);
-    if (width > 75) {
-        bool hint = width > 176 && !a->typing && !*a->query;
-        text(a, l + 37, y + 23, width - (hint ? 96 : 47), 14, a->typing || *a->query ? WHITE : GRAY,
-             *a->query           ? a->query
-             : a->page == VIDEOS ? "Search videos"
-                                 : "Search",
-             false);
-        if (hint)
-            text(a, l + width - 54, y + 23, 46, 12, GRAY, keys_label(&a->controls->keys, CMD_FIND), false);
-    }
-    if (a->typing) box(a, l + 18, y + 33, width - 36, 2, 1, LIME);
+    bool typing = a->typing, words = *a->query;
+    if (typing)
+        ring(a, l - 2, y - 2, width + 4, 40, 20, 2, (LIME & 0xffffffu) | 200u << 24);
+    else
+        ring(a, l, y, width, 36, 18, 1, PAINT(TEXT_INK, CONTRAST ? 70 : 34));
+    icon(a, l + 20, y + 18, 16, ICON_SEARCH, typing ? WHITE : GRAY);
     reg(a, l, y, width, 36, FOCUS, 1);
+    if (width <= 75) return;
+    bool hint = width > 176 && !typing && !words;
+    int room = width - 37 - (words ? 40 : hint ? 96 : 16);
+    if (!words) {
+        text(a, l + 37, y + 23, room, 14, GRAY, a->page == VIDEOS ? "Search videos" : "Search", false);
+        if (hint) text(a, l + width - 54, y + 23, 46, 12, GRAY, keys_label(&a->controls->keys, CMD_FIND), false);
+    } else {
+        int device = pixels(a, 14), fit = pixels(a, room - 4);
+        const char *shown = a->query, *end = shown + strlen(shown);
+        if (typing)
+            while (*shown && measure(a, shown, end, device) > fit) {
+                shown++;
+                while ((*shown & 0xc0) == 0x80) shown++;
+            }
+        text(a, l + 37, y + 23, room, 14, WHITE, shown, false);
+        if (typing) {
+            int used = measure(a, shown, end, device);
+            int caret = l + 37 + (used * 100 + pixels(a, 100) / 2) / pixels(a, 100) + 1;
+            if (caret < l + 37 + room) box(a, caret, y + 9, 2, 18, 1, LIME);
+        }
+        // Clear: a round button on the right.
+        int cx = l + width - 22;
+        feedback(a, CLEAR_SEARCH, 0, cx - 13, y + 5, 26, 26, 13);
+        icon(a, cx, y + 18, 12, ICON_CLOSE, typing ? WHITE : GRAY);
+        reg(a, cx - 15, y + 3, 30, 30, CLEAR_SEARCH, 0);
+    }
 }
 // A place in the sidebar. The selection is a solid accent pill that glides
 // between rows; its icon and label turn to the ink that reads on the accent
