@@ -1057,12 +1057,15 @@ static void deck(struct app *a, int w, int h) {
     struct motion *m = a->motion;
     float down = m && motion_same(m->down, PLAY, 0, x, cy) ? m->pressure : 0;
     float hot = m && motion_same(m->hot, PLAY, 0, x, cy) ? m->hover : 0;
-    knob(a, x, cy, 46 + 2 * (int)lroundf(hot - 3 * down), LIME);
-    icon(a, x, cy, 23 - (int)lroundf(3 * down), a->playing ? ICON_PAUSE : ICON_PLAY, DARK);
+    // With nothing to play, the transport rests in grey rather than
+    // inviting a press that does nothing.
+    bool idle = !a->have_song && !a->pending && !a->tabs[QUEUE].n;
+    knob(a, x, cy, 46 + 2 * (int)lroundf(hot - 3 * down), idle ? PAINT(TEXT_INK, 46) : LIME);
+    icon(a, x, cy, 23 - (int)lroundf(3 * down), a->playing ? ICON_PAUSE : ICON_PLAY, idle ? GRAY : DARK);
     reg(a, x - 23, cy - 23, 46, 46, PLAY, 0);
     tool(a, x - 102, cy, ICON_SHUFFLE, a->shuffle ? LIME : GRAY, SHUFFLE, 0);
-    tool(a, x - 52, cy, ICON_PREVIOUS, WHITE, PREV, 0);
-    tool(a, x + 52, cy, ICON_NEXT, WHITE, NEXT, 0);
+    tool(a, x - 52, cy, ICON_PREVIOUS, idle ? GRAY : WHITE, PREV, 0);
+    tool(a, x + 52, cy, ICON_NEXT, idle ? GRAY : WHITE, NEXT, 0);
     tool(a, x + 102, cy, ICON_REPEAT, a->repeat ? LIME : GRAY, REPEAT, 0);
     if (a->repeat == REPEAT_ONE) text(a, x + 111, cy - 4, 13, 10, LIME, "1", true);
     timeline(a, x, y + 10);
@@ -1253,7 +1256,7 @@ static bool controls_left(const struct app *a) { return !a->decorated && a->cont
 static void playlist_mark(struct app *a, int index, int cx, int cy, int size, bool lit) {
     struct song art = {0};
     COPY(art.art, playlist_art(a, index));
-    struct art *im = *art.art ? cover(a, &art) : NULL;
+    struct art *im = *art.art && !a->controls->view.plain_playlists ? cover(a, &art) : NULL;
     if (im)
         tile(a, cx - size / 2, cy - size / 2, size, size, clamp(size / 5, 4, 8), 0, im->pixels, COVER, 0);
     else
@@ -1304,8 +1307,10 @@ static void compact_sidebar(struct app *a, int h) {
                                           ICON_MUSIC,   ICON_HEART, ICON_HISTORY, ICON_DOWNLOAD};
     int gap = clamp(40 + (h - 640) / 40, 40, 46), y = 76, foot = bottom - 100;
     bool placed = false;
+    unsigned hidden = a->controls->view.hidden_places;
     for (int i = 0; i < 8; i++) {
-        if (i == 4) {
+        if (hidden >> i & 1) continue;
+        if (i >= 4 && (hidden & 15) != 15 && (hidden >> 4 & ((1u << (i - 4)) - 1)) == (1u << (i - 4)) - 1) {
             box(a, cx - 14, y + 4, 28, 1, 0, FAINT);
             y += 10;
         }
@@ -1356,8 +1361,13 @@ static void sidebar(struct app *a, int w, int h) {
                                          "Apple Library", "Pear favorites", "History", "Downloads"};
     bool placed = false;
     int y = 72 + shift;
+    unsigned hidden = a->controls->view.hidden_places;
     for (int i = 0; i < 8; i++) {
-        if (i % 4 == 0) y = section(a, left, y + (i ? 8 : 0), width, i ? "Library" : "Apple Music");
+        if (hidden >> i & 1) continue;
+        // A group's heading shows above its first shown item.
+        unsigned group = hidden >> (i & ~3) & 15, earlier = (1u << (i % 4)) - 1;
+        if ((group & earlier) == earlier)
+            y = section(a, left, y + (y > 72 + shift ? 8 : 0), width, i < 4 ? "Apple Music" : "Library");
         bool active = a->page == places[i];
         placed |= active;
         side(a, left, width, y, gap, glyphs[i], labels[i], TAB, places[i], active);
@@ -2176,12 +2186,13 @@ static void sung_word(struct app *a, const struct laid *d, int left, int baselin
                       int bright, int dim, const int fade[4], int radius) {
     float fill = port_clamp((float)((ms - d->ms) / (d->end - d->ms)), 0, 1);
     float word = port_clamp((float)((ms - d->from) / (d->to > d->from ? d->to - d->from : 1)), 0, 1);
-    int rise = size * 6 / 100;
+    const struct preferences *pv = &a->controls->view;
+    int rise = size * 6 * pv->lyric_lift / 5000;
     if (d->bg) rise = rise * 6 / 10;
     float up = ease(word) * (1 - settle);
     float held = port_clamp((d->to - d->from) / 900.f, .3f, 1);
     float shine = ms < d->from ? 0 : ms <= d->to ? .35f + .65f * word : expf((float)(d->to - ms) / 320.f);
-    shine *= held * (1 - settle);
+    shine *= held * (1 - settle) * pv->lyric_glow / 50.f;
     int edge = size * 6 / 10 < d->width ? size * 6 / 10 : d->width > 0 ? d->width : 1;
     int lit = (int)lroundf(-edge + fill * (float)(d->width + edge));
     struct sweep k = {lit, edge, bright, dim, {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
@@ -2404,6 +2415,114 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
     }
     int size = lyric_scale(a, clamp(lw * 7 / 100, 30, 52));
     if (lyric_column(a, lx, ly, lw, lh, size, .3f) && a->motion) a->motion->next = true;
+}
+// What a control does, for its tooltip, and its keyboard shortcut. Only
+// controls drawn as a bare icon have one: a labelled button says it already.
+static const char *tip_name(struct app *a, struct hit h, const char **keys) {
+    const struct pear_keys *k = &a->controls->keys;
+    *keys = "";
+    int cmd = -1;
+    const char *name = NULL;
+    switch (h.action) {
+    case COMMAND:
+        if (h.data >= 0 && h.data < CMD_COUNT) cmd = h.data, name = shortcuts[h.data].name;
+        break;
+    case TAB: {
+        static const struct { int page, cmd; } keyed[] = {
+            {DISCOVER, CMD_HOME},    {TOP, CMD_CHART},         {RADIO, CMD_RADIO}, {VIDEOS, CMD_VIDEOS},
+            {FAVORITES, CMD_FAVORITES}, {HISTORY, CMD_HISTORY}, {FILES, CMD_DOWNLOADS}, {QUEUE, CMD_QUEUE}};
+        if (h.data >= 0 && h.data < PAGES) name = names[h.data];
+        for (size_t i = 0; i < LEN(keyed); i++)
+            if (keyed[i].page == h.data) cmd = keyed[i].cmd;
+        break;
+    }
+    case SHOW_PLAYLIST:
+        name = playlist_name(a, h.data);
+        break;
+    case PLAY:
+        name = a->playing ? "Pause" : !a->have_song && !a->tabs[QUEUE].n ? "Choose a song to play" : "Play";
+        cmd = CMD_TOGGLE;
+        break;
+    case NEXT: name = "Next", cmd = CMD_NEXT; break;
+    case PREV: name = "Previous", cmd = CMD_PREVIOUS; break;
+    case SHUFFLE: name = a->shuffle ? "Shuffle is on" : "Shuffle", cmd = CMD_SHUFFLE; break;
+    case REPEAT:
+        name = a->repeat == REPEAT_ONE ? "Repeating this song" : a->repeat ? "Repeating all" : "Repeat";
+        cmd = CMD_REPEAT;
+        break;
+    case NAV_BACK: name = "Back", cmd = CMD_BACKPAGE; break;
+    case NAV_NEXT: name = "Forward", cmd = CMD_NEXTPAGE; break;
+    case TOOLS: name = "Audio tools", cmd = CMD_TOOLS; break;
+    case COMMANDS: name = "All commands", cmd = CMD_COMMANDS; break;
+    case PREFERENCES: name = "Preferences", cmd = CMD_SETTINGS; break;
+    case LOGIN: name = "Apple Music account"; break;
+    case MARKET: name = "Store region"; break;
+    case QUIT: name = "Close"; break;
+    case MINIMIZE: name = "Minimize"; break;
+    case MAXIMIZE: name = "Maximize"; break;
+    case CLEAR_SEARCH: name = "Clear search"; break;
+    case FOCUS: name = h.data == 1 && a->controls->view.compact_side ? "Search" : NULL, cmd = CMD_FIND; break;
+    case OPEN_PANEL: name = h.data == TIMER ? "Sleep timer" : NULL; break;
+    default: break;
+    }
+    if (name && cmd >= 0) *keys = keys_label(k, cmd);
+    return name && *name ? name : NULL;
+}
+static void time_label(char *out, size_t n, double seconds) {
+    int s = (int)seconds;
+    if (s >= 3600)
+        snprintf(out, n, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    else
+        snprintf(out, n, "%d:%02d", s / 60, s % 60);
+}
+// A small label by the control under the pointer: after a short rest for
+// icons, at once for the time bar (the time under the pointer) and volume.
+static bool tooltip(struct app *a, int w, int h) {
+    struct hit t = a->tip;
+    if (!t.action || a->pointer_x < 0 || !a->controls) return false;
+    char line[160];
+    const char *keys = "";
+    bool now = false;
+    int cx = t.x + t.w / 2;
+    if (t.action == SEEK && a->duration > 0 && t.w > 0) {
+        if (a->seekbar.dragging) return false;
+        double at = port_clamp((float)(a->pointer_x - t.x) / t.w, 0, 1) * a->duration;
+        time_label(line, sizeof line, at);
+        cx = clamp(a->pointer_x, t.x, t.x + t.w);
+        now = true;
+    } else if (t.action == VOLUME) {
+        snprintf(line, sizeof line, "Volume %d%%", (int)lround(a->volume * 100));
+        now = true;
+    } else {
+        const char *name = tip_name(a, t, &keys);
+        if (!name) return false;
+        COPY(line, name);
+    }
+    double since = (a->motion ? a->motion->now : scroll_clock()) - a->tip_since;
+    if (!now && since < 600) return false;
+    // A gentle fade in, unless motion is reduced.
+    float fade = now || !a->motion || a->motion->reduced ? 1 : port_clamp((float)(since - 600) / 120, 0, 1);
+    if (fade < 1 && a->motion) a->motion->next = true;
+    int lw = measure(a, line, line + strlen(line), 12);
+    int kw = *keys ? measure(a, keys, keys + strlen(keys), 11) + 12 : 0;
+    int bw = lw + kw + 20, bh = 26;
+    int bx = clamp(cx - bw / 2, 8, w - bw - 8);
+    // Beside a control at the window's left edge, as in the compact
+    // sidebar; below one near the top, above one elsewhere.
+    int by = t.y + t.h / 2 < h / 2 ? t.y + t.h + 6 : t.y - bh - 6;
+    if (t.x + t.w <= 100 && !now) {
+        bx = t.x + t.w + 8;
+        by = t.y + (t.h - bh) / 2;
+    }
+    by = clamp(by, 8, h - bh - 8);
+    unsigned alpha = (unsigned)lroundf(238 * fade);
+    box(a, bx, by, bw, bh, 9, RGBA(22, 22, 26, alpha));
+    ring(a, bx, by, bw, bh, 9, 1, PAINT(TEXT_INK, (int)lroundf(36 * fade)));
+    uint32_t ink = (WHITE & 0xffffffu) | (unsigned)lroundf(255 * fade) << 24;
+    uint32_t dim = (GRAY & 0xffffffu) | (unsigned)lroundf(255 * fade) << 24;
+    text(a, bx + 10, by + 17, lw + 4, 12, ink, line, false);
+    if (kw) text(a, bx + 10 + lw + 12, by + 17, kw, 11, dim, keys, false);
+    return true;
 }
 static void sheet(struct app *a, int w, int h) {
     struct controls *c = a->controls;
@@ -2935,8 +3054,12 @@ void compose(struct app *a) {
         deck(a, w, h);
     }
     sheet(a, w, h);
+    bool tipped = tooltip(a, w, h);
     ops_flush(a);
-    if (c->sheet != HIDDEN || (a->motion && a->motion->shade)) a->ui->spot.height = 0;
+    // A tooltip may lie over the banner, whose pixels are kept between
+    // frames: draw it afresh while one shows and once it goes.
+    if (c->sheet != HIDDEN || (a->motion && a->motion->shade) || tipped || a->tip_drawn) a->ui->spot.height = 0;
+    a->tip_drawn = tipped;
 }
 
 // Optional offscreen benchmark. Compare the exact same catalog data with

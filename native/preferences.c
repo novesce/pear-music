@@ -39,6 +39,7 @@ void preferences_defaults(struct app *a) {
     p->saved_look = 2;
     p->can_blend = true;
     p->player_round = 74;
+    p->lyric_glow = p->lyric_lift = 50;
     p->lyric_size = 1;
     p->backdrop = 50;
     p->volume_step = 5;
@@ -75,6 +76,12 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->controls_left = json_is_true(json_object_get(j, "windowControlsLeft"));
     p->compact_side = json_is_true(json_object_get(j, "compactSidebar"));
     p->show_quality = json_is_true(json_object_get(j, "showAudioQuality"));
+    p->plain_playlists = json_is_false(json_object_get(j, "playlistArtwork"));
+    p->start_page = number(j, "startPage", 0, START_COUNT - 1, 0);
+    p->last_page = number(j, "lastPage", 0, PAGES - 1, DISCOVER);
+    p->hidden_places = (unsigned)number(j, "hiddenSidebarItems", 0, 255, 0);
+    p->lyric_glow = number(j, "lyricGlow", 0, 100, 50);
+    p->lyric_lift = number(j, "lyricLift", 0, 100, 50);
     p->player_round = number(j, "playerRoundness", 0, 100, 74);
     p->small_titles = json_is_false(json_object_get(j, "largeTitles"));
     p->header_right = json_is_true(json_object_get(j, "headerActionsRight"));
@@ -131,6 +138,12 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("windowControlsLeft", p->controls_left);
     FLAG("compactSidebar", p->compact_side);
     FLAG("showAudioQuality", p->show_quality);
+    FLAG("playlistArtwork", !p->plain_playlists);
+    NUM("startPage", p->start_page);
+    NUM("lastPage", a->page == PREFS_PAGE || a->page == SEARCH || a->page == CATALOG ? p->last_page : (int)a->page);
+    NUM("hiddenSidebarItems", (int)p->hidden_places);
+    NUM("lyricGlow", p->lyric_glow);
+    NUM("lyricLift", p->lyric_lift);
     NUM("playerRoundness", p->player_round);
     FLAG("largeTitles", !p->small_titles);
     FLAG("headerActionsRight", p->header_right);
@@ -324,6 +337,12 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
     case PR_PLAYER_ROUND:
         p->player_round = n;
         break;
+    case PR_LYRIC_GLOW:
+        p->lyric_glow = n;
+        break;
+    case PR_LYRIC_LIFT:
+        p->lyric_lift = n;
+        break;
     case PR_BACKDROP:
         p->backdrop = n;
         break;
@@ -331,6 +350,20 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
         return;
     }
     a->controls->changed = a->dirty = true;
+}
+const char *const start_names[START_COUNT] = {"Discover", "Top 50", "Apple Library", "Pear favorites",
+                                              "History",  "Downloads", "Last page"};
+int start_page(const struct app *a) {
+    const struct preferences *p = &a->controls->view;
+    static const int pages[] = {DISCOVER, TOP, LIBRARY, FAVORITES, HISTORY, FILES};
+    if (p->start_page == START_LAST) {
+        int last = p->last_page;
+        return last == DISCOVER || last == TOP || last == LIBRARY || last == FAVORITES || last == HISTORY ||
+                       last == FILES || last == RADIO || last == VIDEOS || last == QUEUE || last == PLAYLISTS
+                   ? last
+                   : -1;
+    }
+    return p->start_page > 0 && p->start_page < (int)LEN(pages) ? pages[p->start_page] : -1;
 }
 void preferences_action(struct app *a, int id) {
     struct controls *c = a->controls;
@@ -344,6 +377,22 @@ void preferences_action(struct app *a, int id) {
     if (id >= PR_PROFILE) {
         p->selected = id - PR_PROFILE;
         open_menu(a, PREF_MANAGE);
+        return;
+    }
+    if (id >= PR_JUMP && id < PR_JUMP_END) {
+        // The section bar glides to a card, as a wheel notch would.
+        int target = clamp(p->anchors[id - PR_JUMP], 0, p->maximum);
+        if (!scroll_glide_to(a, target, scroll_clock())) p->scroll = target;
+        return;
+    }
+    if (id >= PR_START && id < PR_START + START_COUNT) {
+        p->start_page = id - PR_START;
+        c->changed = true;
+        return;
+    }
+    if (id >= PR_PLACE && id < PR_PLACE_END) {
+        p->hidden_places ^= 1u << (id - PR_PLACE);
+        c->changed = true;
         return;
     }
     if (id >= PR_KEY_DEFAULT) {
@@ -465,6 +514,9 @@ void preferences_action(struct app *a, int id) {
         case PR_SIGN_IN:
             player_action(a, LOGIN, 0);
             return;
+        case PR_PLAYLIST_ART:
+            p->plain_playlists = !p->plain_playlists;
+            break;
         case PR_AUTOPLAY:
             p->autoplay = !p->autoplay;
             break;

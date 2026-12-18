@@ -15,7 +15,11 @@ struct preferences {
     // Interface options. Most are stored the other way round so that an
     // empty settings file means the defaults.
     bool docked_player, small_titles, header_right, plain_menus, adaptive;
-    bool controls_left, compact_side, show_quality;
+    bool controls_left, compact_side, show_quality, plain_playlists;
+    int start_page, last_page; // a START_* choice; the page open when Pear closed
+    unsigned hidden_places;    // sidebar items turned off, one bit per place
+    int lyric_glow, lyric_lift; // percent; 50 is the default strength
+    int anchors[9];             // scroll offsets of the sections the bar jumps to
     bool drop_sung, no_times, hide_empty, bold, contrast, sharp_lyrics;
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
     bool autoplay, natural_volume, legacy, no_auto_lyrics, share_media_keys;
@@ -87,6 +91,14 @@ enum preference_id {
     PR_CLEAR_CACHE,
     PR_GUIDE,
     PR_SIGN_IN,
+    PR_PLAYLIST_ART,
+    PR_LYRIC_GLOW,
+    PR_LYRIC_LIFT,
+    PR_START, // START_COUNT choices follow
+    PR_PLACE = PR_START + 7, // eight sidebar places follow
+    PR_PLACE_END = PR_PLACE + 8,
+    PR_JUMP = PR_PLACE_END, // nine sections of the page follow
+    PR_JUMP_END = PR_JUMP + 9,
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,
@@ -107,4 +119,9 @@ void preferences_dialog(struct app *, int);
 void preferences_submit(struct app *, int, const char *);
 extern const char *const glass_styles[];
 extern const uint32_t swatches[];
-_Static_assert(PR_SIGN_IN < PR_LOOK, "Preferences actions overlap the look range");
+_Static_assert(PR_JUMP_END <= PR_LOOK, "Preferences actions overlap the look range");
+// Pages Pear can open at startup, in the order Preferences lists them.
+enum { START_DISCOVER, START_TOP, START_LIBRARY, START_FAVORITES, START_HISTORY, START_FILES, START_LAST,
+       START_COUNT };
+extern const char *const start_names[START_COUNT];
+int start_page(const struct app *); // the page to open, or -1 for the default

@@ -326,10 +326,24 @@ static uint64_t monotonic_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
+enum { TIP_DELAY = 600 };
 static void hover(struct view *v) {
-    if (v->a->motion)
-        motion_point(v->a->motion, v->inside && !resize_edge(v) ? hit_at(v) : (struct hit){0},
-                     motion_ms());
+    struct app *a = v->a;
+    struct hit h = v->inside && !resize_edge(v) ? hit_at(v) : (struct hit){0};
+    if (a->motion) motion_point(a->motion, h, motion_ms());
+    a->pointer_x = v->x < 0 ? -1 : ui_coord(a, v->x);
+    a->pointer_y = v->y < 0 ? -1 : ui_coord(a, v->y);
+    // A tooltip waits for the pointer to rest on one control. The kernel
+    // timer wakes the loop to draw it; moving to another control restarts it.
+    if (h.action != a->tip.action || h.data != a->tip.data || h.x != a->tip.x || h.y != a->tip.y) {
+        a->dirty |= a->tip_drawn;
+        a->tip = h;
+        a->tip_since = motion_ms();
+        if (h.action && h.action != TITLEBAR && h.action != PANEL_BLOCK)
+            ring_timeout(a->ring, TIP_DELAY, TIP_TIMER, false);
+    }
+    // The time bar and volume follow the pointer at once.
+    if (h.action == SEEK || h.action == VOLUME) a->dirty = true;
 }
 static uint32_t pointer_shape(const struct view *v) {
     switch (resize_edge(v)) {
@@ -486,6 +500,13 @@ static void axis_frame(void *d, struct wl_pointer *p) {
     if (v->inside && (f.ticks || f.distance)) {
         struct app *a = v->a;
         struct controls *c = a->controls;
+        // The wheel over the volume slider turns the volume, a key step a notch.
+        if ((f.ticks || f.wheel || v->legacy_axis) && c->sheet == HIDDEN && hit_at(v).action == VOLUME) {
+            int notches = f.ticks / 120;
+            if (!notches) notches = (f.ticks ? f.ticks : f.distance) > 0 ? 1 : -1;
+            for (int i = 0; i < abs(notches) && i < 10; i++) command(a, notches > 0 ? CMD_DOWN : CMD_UP);
+            return;
+        }
         bool menu = c->sheet != HIDDEN;
         bool wheel = f.ticks || f.wheel || v->legacy_axis;
         int speed = c->view.scroll_speed, unit;
@@ -1214,6 +1235,8 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
     else if (tag >= 680 && tag < 700) {
         if (output_event(a, tag, res, more) && a->controls->sheet == AUDIO_OUTPUTS)
             open_menu(a, AUDIO_OUTPUTS);
+    } else if (tag == TIP_TIMER) {
+        a->dirty |= a->tip.action != NO_ACTION;
     } else if (tag == SLEEP_END || tag == READ_PREFS)
         controls_event(a, tag, res);
     else if (tag == CACHE_CHART || tag == CACHE_HISTORY)
@@ -1437,7 +1460,7 @@ static bool check_preferences(struct app *a) {
     if (a->glass != 6 || a->diffusion != 0) return false;
     for (int z = 85; z <= 125; z += 20) {
         p->zoom = z;
-        p->scroll = 500;
+        p->scroll = 548; // past the title and the 48 px section bar
         compose(a);
         int found = 0;
         for (int i = 0; i < a->nhits; i++) {
@@ -1712,6 +1735,26 @@ static bool offscreen(struct view *v, bool picture) {
             fprintf(stderr, "Lyrics %ux%u: %.3f ms per redraw\n", w, h, ms / 240);
             a->position = atof(at);
         }
+    }
+    // PEAR_SNAPSHOT_TIP=x,y rests the pointer there long enough for a tooltip.
+    int tx, ty;
+    if (picture && getenv("PEAR_SNAPSHOT_TIP") && sscanf(getenv("PEAR_SNAPSHOT_TIP"), "%d,%d", &tx, &ty) == 2) {
+        compose(a); // the controls as the hooks above left them
+        for (int i = a->nhits - 1; i >= 0; i--) {
+            struct hit h = a->hits[i];
+            if ((unsigned)(tx - h.x) < (unsigned)h.w && (unsigned)(ty - h.y) < (unsigned)h.h) {
+                a->tip = h;
+                break;
+            }
+        }
+        a->tip_since = -1e9;
+        a->pointer_x = tx;
+        a->pointer_y = ty;
+    }
+    // PEAR_SNAPSHOT_JUMP=n presses the nth chip of the Preferences section bar.
+    if (picture && getenv("PEAR_SNAPSHOT_JUMP")) {
+        compose(a);
+        preferences_action(a, PR_JUMP + abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % 9);
     }
     uint32_t *pixels = take(&a->storage, (size_t)w * h * 4);
     if (!pixels) return false;
@@ -1988,6 +2031,13 @@ int main(int argc, char **argv) {
         firefox_idle_policy(a->ff, a->controls->early_player);
     }
     if (a->ff) firefox_control(a->ff, "speed", a->speed);
+    // The page chosen in Preferences, unless the command line chose one.
+    int first = a->guest || startup >= 0 || a->page != DISCOVER ? -1 : start_page(a);
+    if (first >= 0) {
+        a->page = first;
+        a->controls->pages[a->controls->nav] = first;
+        if (first == LIBRARY || first == TOP) refresh(a);
+    }
     if (!ui_open(a)) {
         fprintf(stderr, "Could not initialize the Pear font or artwork\n");
         goto out;

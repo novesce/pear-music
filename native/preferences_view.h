@@ -36,7 +36,8 @@ static void pref_switch(struct app *a, int x, int y, int width, const char *titl
     reg(a, x, y - 16, width, 32, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg);
 }
 static void pref_slider(struct app *a, int x, int y, int width, const char *title, int amount, int id) {
-    bool wide = id == PR_OPACITY || id == PR_SIDEBAR || id == PR_PLAYER_ROUND || id == PR_BACKDROP;
+    bool wide = id == PR_OPACITY || id == PR_SIDEBAR || id == PR_PLAYER_ROUND || id == PR_BACKDROP ||
+                id == PR_LYRIC_GLOW || id == PR_LYRIC_LIFT;
     int start = x + (wide ? 139 : 113), len = width - (start - x) - 61;
     int min = id == PR_OPACITY ? 55 : id == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
     int pos = (amount - min) * len / (100 - min);
@@ -84,7 +85,7 @@ static void pref_offset(struct app *a, int x, int y, int width) {
     icon(a, end - 18, y, 14, ICON_PLUS, WHITE);
     reg(a, end - 36, y - 18, 36, 36, PREF_ACTION, PR_EARLIER);
 }
-static int layout_height(const struct app *a) { return a->controls->view.docked_player ? 398 : 438; }
+static int layout_height(const struct app *a) { return a->controls->view.docked_player ? 518 : 558; }
 static void pref_layout(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const places[] = {"Below title", "Top right"};
@@ -104,8 +105,19 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     pref_switch(a, x, y + 200, w, "Compact sidebar", p->compact_side, PR_COMPACT_SIDE);
     pref_switch(a, x, y + 240, w, "Window controls on the left", p->controls_left, PR_CONTROLS_LEFT);
     pref_switch(a, x, y + 280, w, "Show audio quality in the player", p->show_quality, PR_QUALITY);
+    pref_switch(a, x, y + 320, w, "Playlist artwork in the sidebar", !p->plain_playlists, PR_PLAYLIST_ART);
+    // Two rows that open a list: the page Pear opens at, and the sidebar's items.
+    text(a, x, y + 365, w - 200, 15, WHITE, "Open at startup", false);
+    int cw = 170;
+    pref_link(a, x + w - cw, y + 360, cw - 6, ICON_COMPASS, start_names[clamp(p->start_page, 0, START_COUNT - 1)],
+              OPEN_PANEL, START_PICK);
+    text(a, x, y + 405, w - 200, 15, WHITE, "Sidebar items", false);
+    char shown[32];
+    int on = 8 - __builtin_popcount(p->hidden_places & 255);
+    snprintf(shown, sizeof shown, "%d of 8 shown", on);
+    pref_link(a, x + w - cw, y + 400, cw - 6, ICON_LIST, shown, OPEN_PANEL, SIDEBAR_ITEMS);
 }
-enum { LYRICS_CARD = 424, ACCESS_CARD = 222 };
+enum { LYRICS_CARD = 504, ACCESS_CARD = 222 };
 static void pref_lyrics(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const sizes[] = {"Small", "Default", "Large", "Largest"};
@@ -122,6 +134,8 @@ static void pref_lyrics(struct app *a, int x, int y, int w) {
     pref_switch(a, x, y + 310, w, "Show line times on hover", !p->no_times, PR_TIMES);
     pref_switch(a, x, y + 350, w, "Hide lyrics when a song has none", p->hide_empty, PR_HIDE_EMPTY);
     pref_slider(a, x, y + 390, w, "Lyrics backdrop", p->backdrop, PR_BACKDROP);
+    pref_slider(a, x, y + 430, w, "Word glow", p->lyric_glow, PR_LYRIC_GLOW);
+    pref_slider(a, x, y + 470, w, "Word lift", p->lyric_lift, PR_LYRIC_LIFT);
 }
 static void pref_access(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
@@ -343,6 +357,46 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
     pref_link(a, x + w - 172, y + 133, 150, ICON_USER, "Welcome guide", PREF_ACTION, PR_GUIDE);
 }
+// The page's sections, as a row of chips under the title. Scrolled past,
+// the row pins to the top of the page on glass, and the chip of the section
+// in view lights up. Cider buries its options in nested pages; here every
+// one is a click away and the page stays one scroll.
+enum { PREF_BAR = 48, SECTIONS = 9 };
+static const char *const section_names[SECTIONS] = {"Account", "Appearance", "Layout",        "Lyrics",
+                                                    "Playback", "Audio",     "Accessibility", "Shortcuts",
+                                                    "Backup"};
+static void pref_sections(struct app *a, int x, int y, int width, bool pinned, int scroll) {
+    const struct preferences *p = &a->controls->view;
+    int now = 0;
+    for (int i = 0; i < SECTIONS; i++)
+        if (p->anchors[i] <= scroll + 24 && p->anchors[i] >= p->anchors[now]) now = i;
+    if (scroll >= p->maximum - 4 && p->maximum) now = SECTIONS - 1;
+    if (!scroll) now = 0;
+    int used = 8, n = 0, wide[SECTIONS];
+    for (; n < SECTIONS; n++) {
+        wide[n] = measure(a, section_names[n], section_names[n] + strlen(section_names[n]), 13) + 26;
+        if (used + wide[n] + 8 > width) break;
+        used += wide[n] + 6;
+    }
+    if (pinned) {
+        if (a->glass)
+            glass(a, x - 6, y - 4, used + 6, 40, 20, PANEL_FILL);
+        else
+            box(a, x - 6, y - 4, used + 6, 40, 20, PAINT(PANEL_FILL, 245));
+    }
+    int cx = x;
+    for (int i = 0; i < n; i++) {
+        bool lit = i == now;
+        feedback(a, PREF_ACTION, PR_JUMP + i, cx, y, wide[i], 32, 16);
+        if (lit)
+            box(a, cx, y, wide[i], 32, 16, LIME);
+        else if (!pinned)
+            box(a, cx, y, wide[i], 32, 16, PAINT(TEXT_INK, 16));
+        text(a, cx + 13, y + 21, wide[i] - 16, 13, lit ? DARK : WHITE, section_names[i], false);
+        reg(a, cx, y, wide[i], 32, PREF_ACTION, PR_JUMP + i);
+        cx += wide[i] + 6;
+    }
+}
 static void preferences_page(struct app *a, int x, int end, int h) {
     struct preferences *p = &a->controls->view;
     int y = 78, bottom = h - 125, view = bottom - y;
@@ -354,7 +408,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     int appearance = appearance_height(a);
     int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
     int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126, second = 306 + 16 + extra + 170 + 42 * count;
-    int length = 87 + (split ? (first > second ? first : second) : first + 16 + second) + 20;
+    int length = 87 + PREF_BAR + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);
     a->ui->clip_top = y;
@@ -366,21 +420,41 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     pref_link(a, x + width - 269, y + 38, 105, ICON_USER, "Profiles", OPEN_PANEL, PREF_PROFILES);
     pref_link(a, x + width - 154, y + 38, 149, ICON_RELOAD, "Restore defaults", OPEN_PANEL, PREF_RESET);
     y += 87;
+    int bar = y, x0 = x;
+    bool pinned = bar < 82;
+    // Pinned, the bar hides the cards scrolling under it.
+    if (pinned) a->ui->clip_top = 82 + 40;
+    y += PREF_BAR;
+    // Where each section's card starts, as a scroll offset that puts it just
+    // under the pinned bar.
+    int *at = p->anchors, lift = offset - 78 - PREF_BAR - 8;
+    int general = y + CONNECTIONS_HEIGHT + 32 + appearance;
+    at[0] = y + lift;
+    at[1] = y + CONNECTIONS_HEIGHT + 16 + lift;
+    at[4] = general + lift;
+    at[8] = general + 954 + lift;
     pref_connections(a, x, y, left);
     pref_appearance(a, x, y + CONNECTIONS_HEIGHT + 16, left);
-    pref_general(a, x, y + CONNECTIONS_HEIGHT + 32 + appearance, left);
+    pref_general(a, x, general, left);
     if (split)
         x += left + 16;
     else
         y += first + 16;
+    at[5] = y + lift;
     pref_spatial(a, x, y, right);
     int top = y + 322;
+    at[2] = top + lift;
     pref_layout(a, x, top, right);
     top += layout_height(a) + 16;
+    at[3] = top + lift;
     pref_lyrics(a, x, top, right);
     top += LYRICS_CARD + 16;
+    at[6] = top + lift;
     pref_access(a, x, top, right);
+    at[7] = top + ACCESS_CARD + 16 + lift;
     pref_keys(a, x, top + ACCESS_CARD + 16, right, count);
+    a->ui->clip_top = 78;
+    pref_sections(a, x0, pinned ? 82 : bar, width, pinned, offset);
     a->ui->clip_top = a->ui->clip_bottom = 0;
     if (!p->maximum) return;
     int thumb = clamp(view * view / length, 28, view);

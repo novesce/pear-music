@@ -903,6 +903,23 @@ void open_menu(struct app *a, enum sheet type) {
         button(a, ICON_RIGHT, "Start listening", GO, DISCOVER);
         break;
     }
+    case START_PICK:
+        COPY(c->title, "Open at startup");
+        COPY(c->hint, "The page Pear shows when it opens.");
+        for (int i = 0; i < START_COUNT; i++)
+            option(a, i == c->view.start_page ? ICON_CHECK : ICON_COMPASS, start_names[i],
+                   i == c->view.start_page ? "Selected" : "", APPLY_PREF, PR_START + i);
+        break;
+    case SIDEBAR_ITEMS: {
+        COPY(c->title, "Sidebar items");
+        COPY(c->hint, "Choose what the sidebar lists. Hidden pages stay in the command palette.");
+        static const char *const places[] = {"Discover",      "Top 50",         "Radio",   "Videos",
+                                             "Apple Library", "Pear favorites", "History", "Downloads"};
+        for (int i = 0; i < 8; i++)
+            option(a, c->view.hidden_places >> i & 1 ? ICON_PLUS : ICON_CHECK, places[i],
+                   c->view.hidden_places >> i & 1 ? "Hidden" : "Shown", APPLY_PREF, PR_PLACE + i);
+        break;
+    }
     case ARTIST_ALBUMS:
         COPY(c->title, *a->catalog_artist ? a->catalog_artist : "Albums");
         for (int i = 0; i < a->catalog_albums_n; i++)
@@ -1249,7 +1266,8 @@ void choose(struct app *a, int i) {
     case APPLY_PREF:
         preferences_action(a, x);
         // The guide stays open while its choices change.
-        if (origin == WELCOME && c->sheet == HIDDEN) open_menu(a, WELCOME);
+        if ((origin == WELCOME || origin == SIDEBAR_ITEMS || origin == START_PICK) && c->sheet == HIDDEN)
+            open_menu(a, origin);
         break;
     case OPEN:
         open_menu(a, x);

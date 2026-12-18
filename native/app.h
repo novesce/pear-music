@@ -29,6 +29,7 @@ enum event {
     READ_PREFS,
     WRITE_PREFS,
     ART_DONE,
+    TIP_TIMER,
     NET_TIMER = 100,
     NET_START = 110,
     NET_END = 210,
@@ -213,6 +214,12 @@ struct app {
     unsigned generation;
     struct hit hits[256];
     int nhits;
+    // The control under the pointer, for tooltips: since when, in monotonic
+    // milliseconds, and where the pointer is, for the time bar's preview.
+    struct hit tip;
+    double tip_since;
+    int pointer_x, pointer_y;
+    bool tip_drawn;
     void *chart, *library;
     unsigned width, height, scale;
     uint32_t *background, *overlay;

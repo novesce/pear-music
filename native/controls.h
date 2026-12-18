@@ -108,7 +108,9 @@ enum sheet {
     ARTIST_ALBUMS,
     SETTINGS_EXPORT,
     SETTINGS_IMPORT,
-    WELCOME
+    WELCOME,
+    START_PICK,
+    SIDEBAR_ITEMS
 };
 struct choice {
     char title[132], detail[128];
