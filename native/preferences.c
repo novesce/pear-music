@@ -9,7 +9,7 @@
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
 const char *const glass_styles[] = {"Regular", "Clear", "Frosted", "Vivid", "Crystal"};
-const uint32_t swatches[] = {0xff60fad9, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
+const uint32_t swatches[] = {0xff64ceb5, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
                              0xffbee186, 0xffffce8f, 0xffffacc1};
 static const int diffusion[] = {50, 20, 85, 45, 0};
 static int number(json_t *p, const char *k, int low, int high, int fallback) {

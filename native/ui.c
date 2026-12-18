@@ -187,14 +187,13 @@ static int pixels(const struct app *a, int n) {
 }
 static void aurora(struct app *a) {
     struct graphics *g = a->ui;
+    // The light takes its colour from the playing song, or from the chart's
+    // No. 1 until something plays.
     const struct art *cover_art = NULL;
-    if (!a->controls->view.reduce_motion && a->have_song && *a->current.art)
-        for (int i = 0; i < ART; i++) {
-            if (a->covers[i].ready && !strcmp(a->covers[i].url, a->current.art)) {
-                cover_art = &a->covers[i];
-                break;
-            }
-        }
+    const struct song *source = a->have_song && *a->current.art ? &a->current
+                                : a->tabs[DISCOVER].n          ? &a->tabs[DISCOVER].songs[0]
+                                                               : NULL;
+    if (!a->controls->view.reduce_motion && source) cover_art = cover(a, source);
     const char *url = cover_art ? cover_art->url : "";
     int strength = a->glass ? a->intensity : 0;
     if (g->last_w == a->width && g->last_h == a->height && g->last_accent == LIME &&
@@ -210,8 +209,9 @@ static void aurora(struct app *a) {
     if (cover_art) colors(g, cover_art);
     a->backdrop_changed = true;
     uint32_t base_color = COLOR(WINDOW_FILL);
-    const float base[] = {base_color & 255, (base_color >> 8) & 255, (base_color >> 16) & 255},
-                accent[] = {LIME & 255, (LIME >> 8) & 255, (LIME >> 16) & 255};
+    const float base[] = {base_color & 255, (base_color >> 8) & 255, (base_color >> 16) & 255};
+    // With nothing playing, the light is a neutral graphite, never the accent.
+    const float plain = a->controls->theme.light ? 255 : 150;
     enum { S = COVER_SIDE };
     for (unsigned y = 0; y < a->height; y++) {
         float v = (float)y / a->height;
@@ -219,22 +219,20 @@ static void aurora(struct app *a) {
         int iy = clamp((int)fy, 0, S - 2);
         fy -= iy;
         for (unsigned x = 0; x < a->width; x++) {
-            float u = (float)x / a->width, t;
-            float lum = backdrop(u, v, strength * .01f, &t);
-            float fx = port_clamp((x + .5f) * S / a->width - .5f, 0, S - 1);
-            int ix = clamp((int)fx, 0, S - 2);
-            fx -= ix;
-            const float (*rgb)[3] = &g->colors[iy * S + ix];
+            float lum = backdrop((float)x / a->width, v, strength * .01f);
             uint32_t pixel = 0xff000000u;
-            for (int k = 0; k < 3; k++) {
-                float hue = lerp(accent[k], accent[2 - k], t);
-                if (cover_art) {
-                    float top = lerp(rgb[0][k], rgb[1][k], fx),
-                          bottom = lerp(rgb[S][k], rgb[S + 1][k], fx);
-                    hue = lerp(hue, lerp(top, bottom, fy), ART_BLEND);
+            if (cover_art) {
+                float fx = port_clamp((x + .5f) * S / a->width - .5f, 0, S - 1);
+                int ix = clamp((int)fx, 0, S - 2);
+                fx -= ix;
+                const float (*rgb)[3] = &g->colors[iy * S + ix];
+                for (int k = 0; k < 3; k++) {
+                    float top = lerp(rgb[0][k], rgb[1][k], fx), bottom = lerp(rgb[S][k], rgb[S + 1][k], fx);
+                    pixel |= (unsigned)(lerp(base[k], lerp(top, bottom, fy), lum * 1.6f) + .5f) << (8 * k);
                 }
-                pixel |= (unsigned)(lerp(base[k], hue, lum) + .5f) << (8 * k);
-            }
+            } else
+                for (int k = 0; k < 3; k++)
+                    pixel |= (unsigned)(lerp(base[k], plain, lum * .45f) + .5f) << (8 * k);
             a->background[(size_t)y * a->width + x] = pixel;
         }
     }
@@ -952,11 +950,14 @@ static void deck(struct app *a, int w, int h) {
         art(a, &a->current, 45, y - 16, 56, -1);
     else {
         box(a, 45, y - 16, 56, 56, 9, RGBA(255, 255, 255, 21));
-        icon(a, 73, y + 12, 25, ICON_MUSIC, LIME);
+        icon(a, 73, y + 12, 25, ICON_MUSIC, GRAY);
     }
     int max = x - 184 - seek_width(w) / 2;
-    text(a, 116, y + 8, max, 16, WHITE, a->have_song ? a->current.name : "Nothing Playing", true);
-    text(a, 116, y + 28, max, 13, GRAY, a->have_song ? a->current.artist : "Pear Music", false);
+    if (a->have_song) {
+        text(a, 116, y + 8, max, 16, WHITE, a->current.name, true);
+        text(a, 116, y + 28, max, 13, GRAY, a->current.artist, false);
+    } else
+        text(a, 116, y + 18, max, 15, GRAY, "Not playing", false);
     if (a->have_song) reg(a, 42, y - 16, max + 78, 56, COMMAND, CMD_DETAILS);
     struct motion *m = a->motion;
     float down = m && motion_same(m->down, PLAY, 0, x, cy) ? m->pressure : 0;
@@ -988,7 +989,7 @@ static void deck(struct app *a, int w, int h) {
 }
 static const char *const names[PAGES] = {
     "Top 50", "Search",    "Apple Library", "History",      "Pear favorites",  "Downloads",  "Radio",
-    "Queue",  "Playlists", "Discover",      "Music Videos", "Smart playlists", "Preferences"};
+    "Queue",  "Playlists", "Discover",      "Music videos", "Smart playlists", "Preferences"};
 static void highlight(struct app *a, int x, int y, int w, int h, int radius, uint32_t fill) {
     box(a, x, y, w, h, radius, fill);
     glint(a, x, y, w, h, radius, 96);
@@ -1001,8 +1002,8 @@ static void side(struct app *a, int y, int h, enum icon_id glyph, const char *na
     }
     feedback(a, op, arg, 21, y, 160, h - 4, (h - 4) / 2);
     int center = y + (h - 4) / 2;
-    icon(a, 44, center, 18, glyph, active ? LIME : WHITE);
-    text(a, 63, center + 5, 111, 15, active ? LIME : WHITE, name, active);
+    icon(a, 44, center, 18, glyph, WHITE);
+    text(a, 63, center + 5, 111, 15, WHITE, name, active);
     reg(a, 21, y, 160, h - 4, op, arg);
 }
 static void header(struct app *a, int w, int h) {
@@ -1088,7 +1089,7 @@ static void header(struct app *a, int w, int h) {
     if (a->mini || a->hide_side) return;
     glass(a, 12, 78, 178, h - 191, 27, SIDE_FILL);
     int gap = clamp((h - 299) / 11, 30, 43), top = 131;
-    text(a, 36, 113, 83, 12, GRAY, "MY MUSIC", true);
+    text(a, 36, 113, 83, 13, GRAY, "My music", true);
     tool(a, 128, 108, ICON_LEFT, a->controls->nav ? WHITE : GRAY, NAV_BACK, 0);
     tool(a, 164, 108, ICON_RIGHT, a->controls->nav < a->controls->last ? WHITE : GRAY, NAV_NEXT, 0);
     static const enum page rows[] = {VIDEOS, FAVORITES, HISTORY, FILES, QUEUE};
@@ -1098,7 +1099,7 @@ static void header(struct app *a, int w, int h) {
         side(a, top + gap * i, gap, glyphs[i], i == 0 ? "Videos" : names[rows[i]], TAB, rows[i],
              a->page == rows[i]);
     int y = top + gap * 5 + gap / 2;
-    text(a, 36, y + 17, 115, 12, GRAY, "PLAYLISTS", true);
+    text(a, 36, y + 17, 115, 13, GRAY, "Playlists", true);
     reg(a, 25, y - 6, 112, 30, PLAYLIST_LIST, 0);
     tool(a, 164, y + 12, ICON_PLUS, WHITE, COMMAND, CMD_ADD);
     y += gap - 3;
@@ -1121,7 +1122,6 @@ struct hero_job {
     struct app *a;
     const uint32_t *im;
     int edge, left, top, W, H, R, first;
-    uint32_t accent;
 };
 static void hero_rows(void *ctx, int from, int to) {
     const struct hero_job *job = ctx;
@@ -1131,15 +1131,9 @@ static void hero_rows(void *ctx, int from, int to) {
     for (int j = job->first + from; j < job->first + to; j++) {
         int dy = j < R ? R - j : j >= H - R ? j - H + R + 1 : 0;
         int cut = dy ? R - (int)sqrtf(R * R - dy * dy) : 0;
-        float v = (float)j / H;
-        int lo[4], hi[4], weight[4];
-        for (int n = 0; n < 4; n++) {
-            lo[n] = (int)(W * lerp(bands[n][1], bands[n][0], v) / 1200);
-            hi[n] = (int)(W * lerp(bands[n][2], bands[n][3], v) / 1200);
-        }
         for (int i = cut; i < W - cut; i++) {
             float u = (float)i / W;
-            uint32_t pixel = RGBA(26, 25, 34, 255);
+            uint32_t pixel = RGBA(24, 24, 28, 255);
             if (im && u >= .37f) {
                 float side = fmaxf(W * .63f, H / .92f);
                 float sx = port_clamp(((i + .5f - W * .685f) / side + .5f) * edge - .5f, 0, edge - 1);
@@ -1162,11 +1156,6 @@ static void hero_rows(void *ctx, int from, int to) {
                 over(&pixel, RGBA(STOP(r), STOP(g), STOP(b), STOP(a)), 255);
 #undef STOP
             }
-            for (int n = 0; n < 4; n++)
-                if (i >= lo[n] && i < hi[n]) {
-                    weight[n] = (int)lerp(bands[n][4], bands[n][5], u);
-                    over(&pixel, job->accent, weight[n]);
-                }
             a->overlay[(size_t)(top + j) * a->width + left + i] = pixel;
         }
     }
@@ -1179,7 +1168,7 @@ static void hero(struct app *a, int x, int w, int h, int offset, const struct so
     int H = pixels(a, h), R = pixels(a, 22);
     int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
     int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
-    struct hero_job job = {a, im, edge, left, top, W, H, R, start, LIME};
+    struct hero_job job = {a, im, edge, left, top, W, H, R, start};
     record(a, hero_rows, &job, sizeof job, top + start, end - start);
 }
 static void draw_rows(struct app *a, int x, int end, int start, int first, int count) {
@@ -1197,8 +1186,8 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
                 active ? PAINT(ACCENT_INK, 30) : FAINT);
         feedback(a, ROW, idx, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, 14);
         char num[16], duration[16] = "";
-        snprintf(num, sizeof num, "%02d", idx + 1);
-        text(a, x + 4, y + 27, 32, 13, active ? LIME : GRAY, num, false);
+        snprintf(num, sizeof num, "%d", idx + 1);
+        text(a, x + 30 - 8 * (int)strlen(num), y + 27, 32, 13, active ? LIME : GRAY, num, false);
         art(a, s, x + 38, y, 44, idx);
         text(a, x + 98, y + 28, col - x - 109, 16, active ? LIME : WHITE, s->name, true);
         text(a, col, y + 27, end - col - 157, 14, GRAY, s->artist, false);
@@ -1206,7 +1195,7 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         if (s->duration > 0)
             stamp(duration, s->duration);
         else if (!strncmp(s->id, "ra.", 3))
-            COPY(duration, "LIVE");
+            COPY(duration, "Live");
         text(a, end - 150, y + 27, 53, 13, GRAY, duration, false);
         if (*s->collection)
             tool(a, end - 12, y + 22, ICON_RIGHT, WHITE, ROW, idx);
@@ -1219,21 +1208,28 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         }
     }
 }
+// "the United States", "Japan": the chart's country as it reads in a sentence.
+static void country(const struct app *a, char out[40]) {
+    const char *name = NULL;
+    for (unsigned i = 0; i < LEN(markets); i++)
+        if (!strcmp(a->market, markets[i].code)) name = markets[i].name;
+    if (!name) {
+        snprintf(out, 40, "%c%c", toupper((unsigned char)a->market[0]), toupper((unsigned char)a->market[1]));
+        return;
+    }
+    bool article = !strncmp(name, "United ", 7) || !strcmp(name, "Philippines");
+    snprintf(out, 40, "%s%s", article ? "the " : "", name);
+}
 static void spotlight(struct app *a, int x, int end, int tall, int offset) {
     struct list *l = &a->tabs[DISCOVER];
     int w = end - x;
     int index = clamp(a->featured, 0, l->n - 1);
     const struct song *s = &l->songs[index];
     hero(a, x, w, tall, offset, s);
-    char caption[120];
-    const char *country = a->market;
-    for (unsigned i = 0; i < LEN(markets); i++)
-        if (!strcmp(a->market, markets[i].code)) country = markets[i].name;
-    snprintf(caption, sizeof caption, "%s   /   NO. %02d", country, index + 1);
-    for (char *p = caption; *p; p++)
-        *p = (char)toupper((unsigned char)*p);
-    icon(a, x + 38, 116 - offset, 15, ICON_CHART, (a->controls->theme.light ? PORT_PEAR : LIME));
-    text(a, x + 55, 121 - offset, w - 80, 12, (a->controls->theme.light ? PORT_PEAR : LIME), caption, true);
+    char caption[120], place[40];
+    country(a, place);
+    snprintf(caption, sizeof caption, "No. %d in %s", index + 1, place);
+    text(a, x + 30, 121 - offset, w - 80, 13, RGBA(200, 198, 206, 255), caption, false);
     int font = clamp((int)fminf(w * .05f, tall * .18f), 28, 60);
     int tx = x + 30, tw = (int)(w * .53f);
     char title[256];
@@ -1262,11 +1258,11 @@ static void spotlight(struct app *a, int x, int end, int tall, int offset) {
          s->favorite ? (a->controls->theme.light ? PORT_PEAR : LIME) : 0xffd2ccd7u, FAVORITE, index);
     tool(a, tx + 122, y, ICON_DOWNLOAD, 0xffd2ccd7u, SAVE_COPY, index);
     tool(a, tx + 169, y, ICON_MORE, 0xfffdfaf9u, TRACK_MENU, index);
-    box(a, end - 158, y - 5, 128, 42, 21, RGBA(16, 17, 25, 221));
+    box(a, end - 158, y - 5, 128, 42, 21, RGBA(18, 18, 22, 205));
     tool(a, end - 139, y + 16, ICON_LEFT, 0xfffdfaf9u, FEATURE, -1);
     int total = clamp(l->n, 1, 5);
-    snprintf(caption, sizeof caption, "%02d  /  %02d", index + 1, total);
-    text(a, end - 120, y + 21, 56, 12, 0xfffdfaf9u, caption, true);
+    snprintf(caption, sizeof caption, "%d of %d", index + 1, total);
+    text(a, end - 111, y + 21, 56, 13, 0xfffdfaf9u, caption, false);
     tool(a, end - 49, y + 16, ICON_RIGHT, 0xfffdfaf9u, FEATURE, 1);
 }
 // At integral zoom the pixels still visible in the banner can move in place.
@@ -1365,9 +1361,13 @@ static void discover(struct app *a, int x, int end, int h) {
     g->clip_bottom = bottom;
     banner(a, x, end, tall, collapse);
     int y = heading + remaining;
-    text(a, x, y, w - 150, 32, WHITE, "Heavy Rotation", true);
-    text(a, end - 99, y - 4, 90, 14, LIME, "View top 50", false);
-    tool(a, end - 8, y - 9, ICON_RIGHT, LIME, TAB, TOP);
+    char title[64], place[40];
+    country(a, place);
+    snprintf(title, sizeof title, "Top songs in %s", place);
+    // Bold 32 px runs about 18 px a character. Drop the place before it clips.
+    text(a, x, y, w - 150, 32, WHITE, (int)strlen(title) * 18 <= w - 150 ? title : "Top songs", true);
+    text(a, end - 92, y - 4, 84, 14, GRAY, "See all 50", false);
+    tool(a, end - 8, y - 9, ICON_RIGHT, GRAY, TAB, TOP);
     reg(a, end - 112, y - 27, 112, 38, TAB, TOP);
     y += 23;
     for (int i = 0; i < num && i + 1 < l->n; i++) {
@@ -1380,7 +1380,7 @@ static void discover(struct app *a, int x, int end, int h) {
         tool(a, left + size - 16, y + size + 28, ICON_DOWNLOAD, GRAY, SAVE_COPY, j);
     }
     if (l->n > num + 1) {
-        text(a, x, more + remaining, w, 30, WHITE, "More to Explore", true);
+        text(a, x, more + remaining, w, 30, WHITE, "Also in the Top 50", true);
         int travel = offset - collapse;
         g->clip_top = row_top + remaining;
         if (g->clip_top < bottom) {
@@ -1409,7 +1409,7 @@ static void sheet(struct app *a, int w, int h) {
         box(a, 0, 0, w, h, 0, PAINT(WINDOW_FILL, (int)lroundf(230 * shade)));
         reg(a, 0, 0, w, h, DISMISS, 0);
         tool(a, w - 45, 43, ICON_CLOSE, WHITE, DISMISS, 0);
-        text(a, 48, 52, w - 146, 23, LIME, a->current.name, true);
+        text(a, 48, 52, w - 146, 23, GRAY, a->current.name, true);
         int cue = lyrics_current(a), n = lyrics_count(a);
         int stride = clamp(h / 10, 50, 90);
         int center = motion_list(a->motion, stride * cue, stride);
@@ -1434,8 +1434,10 @@ static void sheet(struct app *a, int w, int h) {
     a->nhits = 0;
     box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
     reg(a, 0, 0, w, h, DISMISS, 0);
+    // Rows sit 22 px inside the sheet, so their corners follow its curve.
+    int outer = a->glass ? clamp(30 * a->roundness / 50, 0, 45) : 26, inner = clamp(outer - 22, 6, 14);
     if (a->glass) {
-        int r = clamp(30 * a->roundness / 50, 0, 45);
+        int r = outer;
         lens(a, x, y, panel, high, r, 1.f, true);
         // Reveal the soft optical background in the sheet, without sampling
         // the dimmed UI or magnifying the page's text and artwork.
@@ -1451,7 +1453,7 @@ static void sheet(struct app *a, int w, int h) {
     tool(a, x + panel - 37, y + 37, ICON_CLOSE, WHITE, DISMISS, 0);
     if (c->editing) {
         reg(a, x + 24, y + 67, panel - 48, 45, PANEL_BLOCK, 1);
-        highlight(a, x + 24, y + 67, panel - 48, 45, 14, PAINT(PANEL_FILL, 195));
+        highlight(a, x + 24, y + 67, panel - 48, 45, inner, PAINT(PANEL_FILL, 195));
         text(a, x + 40, y + 95, panel - 76, 15, *c->input ? WHITE : GRAY, *c->input ? c->input : c->hint,
              false);
         box(a, x + 40, y + 110, panel - 80, 1, 0, LIME);
@@ -1466,7 +1468,7 @@ static void sheet(struct app *a, int w, int h) {
             int gain = c->draft_bands[i], center = top + 54, value = center - 6 * gain;
             char db[12];
             snprintf(db, sizeof db, "%+d", gain);
-            text(a, mid - 8, top - 12, 26, 12, gain ? LIME : GRAY, db, true);
+            text(a, mid - 8, top - 12, 26, 12, gain ? WHITE : GRAY, db, true);
             box(a, mid - 2, top, 4, 108, 2, EDGE);
             box(a, mid - 8, center - 1, 16, 2, 1, EDGE);
             if (gain) box(a, mid - 2, gain > 0 ? value : center, 4, abs(6 * gain), 2, LIME);
@@ -1499,21 +1501,21 @@ static void sheet(struct app *a, int w, int h) {
         int top = y + head + 48 * n - offset;
         if (words) {
             text(a, x + 30, top + 31, panel - 60, n == cue ? 21 : 17,
-                 n == cue ? LIME : GRAY, lyrics_text(a, n), n == cue);
+                 n == cue ? WHITE : GRAY, lyrics_text(a, n), n == cue);
             reg(a, x + 24, top, panel - 48, 46, LYRICS_LINE, n);
             continue;
         }
         const struct choice *o = c->items + n;
-        if (n == c->cursor)
-            highlight(a, x + 22, top, panel - 44, 43, 14, PAINT(TEXT_INK, 29));
-        else
-            box(a, x + 22, top, panel - 44, 43, 14, FAINT);
-        feedback(a, MENU_CHOICE, n, x + 22, top, panel - 44, 43, 14);
-        if (c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS) {
-            box(a, x + 34, top + 11, 22, 22, 11, GRAY);
-            box(a, x + 35, top + 12, 20, 20, 10, c->paint[n - 1]);
+        // Plain rows. Only the keyboard cursor and the pointer draw a fill.
+        if (n == c->cursor) highlight(a, x + 22, top, panel - 44, 43, inner, PAINT(TEXT_INK, 29));
+        feedback(a, MENU_CHOICE, n, x + 22, top, panel - 44, 43, inner);
+        // Accent choices carry their colour as the argument and no icon.
+        bool accent = c->sheet == ACCENT && o->icon == ICON_COUNT;
+        if (accent || (c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS)) {
+            box(a, x + 34, top + 11, 22, 22, 11, EDGE);
+            box(a, x + 35, top + 12, 20, 20, 10, accent ? (uint32_t)o->argument : c->paint[n - 1]);
         } else
-            icon(a, x + 45, top + 22, 18, o->icon, LIME);
+            icon(a, x + 45, top + 22, 18, o->icon, GRAY);
         int len = *o->detail ? clamp((int)strlen(o->detail) * 8 + 9, 49, panel / 2 - 27) : 0;
         text(a, x + 65, top + 27, panel - 111 - len, 15, WHITE, o->title, true);
         if (len) text(a, x + panel - 38 - len, top + 27, len, 13, GRAY, o->detail, false);
@@ -1568,17 +1570,13 @@ static void tracks(struct app *a, int x, int end, int h) {
     }
     int start = 172;
     if (a->page == FILES) {
-        if (a->glass)
-            glass(a, x, 158, w, 110, 18, PANEL_FILL);
-        else
-            box(a, x, 158, w, 110, 18, FAINT);
-        icon(a, x + 28, 186, 20, ICON_DOWNLOAD, LIME);
-        text(a, x + 46, 194, w - 218, 23, WHITE, "Add Music", true);
+        box(a, x, 158, w, 110, 18, FAINT);
+        text(a, x + 18, 194, w - 218, 20, WHITE, "Add music", true);
         box(a, x + 18, 211, w - 173, 39, 10, RGBA(12, 11, 16, 202));
         text(a, x + 32, 236, w - 203, 14, GRAY, "Paste a direct HTTPS audio link", false);
         reg(a, x + 18, 211, w - 173, 39, OPEN_PANEL, FILE_URL);
         pill(a, end - 139, 214, 120, "Save FLAC", OPEN_PANEL, FILE_URL);
-        text(a, x, 305, w, 24, WHITE, "Saved Tracks", true);
+        text(a, x, 305, w, 24, WHITE, "Saved tracks", true);
         start = 325;
     }
     bool compact = a->controls->view.compact;

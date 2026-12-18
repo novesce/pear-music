@@ -141,7 +141,7 @@ static inline json_t *style_project(const json_t *src, bool profile) {
     // Match Settings.UpgradeAccent only for the legacy default palette.
     if (!accent || (!profile && !json_object_get(src, "accentVersion") && accent == 0xffd3adffu &&
                     !memcmp(colors, dark, sizeof dark)))
-        accent = 0xff60fad9u;
+        accent = 0xff64ceb5u; // PORT_PEAR
     if (json_object_set_new(out, "accent", json_integer(accent)) ||
         json_object_set_new(out, "colors", json_array()))
         goto fail;

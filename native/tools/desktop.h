@@ -117,33 +117,24 @@ static inline int cue_at(const int *times, int length, double seconds)
         }
         return low - 1;
     }
-#define PORT_PEAR 0xff60fad9u
+#define PORT_PEAR 0xff64ceb5u
 #define PORT_ROSE 0xffd3adffu
 static inline double linear_rgb(unsigned component) {
     double x=component/255.0;
     return x <= .04045 ? x / 12.92 : pow((x + .055) / 1.055, 2.4);
 }
 static inline float port_clamp(float x,float lo,float hi){return x<lo?lo:x>hi?hi:x;}
-static inline float backdrop(float u,float v,float amount,float *hue) {
-    float curve = .28f * sinf(u * 5.2f - v * 2.5f);
-    float band = fabsf(v - .77f - curve);
-    float glow = expf(-band * 12) + .42f * expf(-30 * fabsf(u - .16f + curve));
-    float edge = port_clamp(1.15f - 3 * u + .5f * v, 0, 1);
-    *hue = .5f - .5f * cosf(7 * u + 3 * v);
-    return amount * (.04f + .16f * edge + .23f * glow);
+// One broad, soft light from the upper left. The colour comes from the
+// playing artwork, so the glass has something real to refract.
+static inline float backdrop(float u,float v,float amount) {
+    float d = u * u * .7f + v * v;
+    return amount * (.05f + .19f * expf(-1.8f * d));
 }
-#define ART_BLEND .68f
 #define COVER_SIDE 64
 static const struct {float offset; unsigned r,g,b,a;} veil[] = {
-    {0, 23, 18, 28, 255},
-    {.37, 32, 36, 28, 255},
-    {.46, 29, 33, 25, 225},
-    {.62, 17, 21, 15, 104},
-    {.83, 16, 8, 24, 0},
-};
-static const int bands[][6]={
-    {300, 462, 643, 481, 0x03, 0x20},
-    {483, 645, 690, 528, 0x1a, 0x48},
-    {540, 702, 714, 552, 0x31, 0xa3},
-    {569, 731, 950, 788, 0x18, 0x00},
+    {0, 22, 22, 26, 255},
+    {.37, 24, 24, 28, 255},
+    {.46, 22, 22, 26, 225},
+    {.62, 16, 16, 19, 104},
+    {.83, 12, 12, 14, 0},
 };

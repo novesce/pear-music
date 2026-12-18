@@ -67,7 +67,7 @@ void theme_menu(struct app *a) {
         uint32_t n = c->paint[i];
         char text[16];
         snprintf(text, sizeof text, "#%02X%02X%02X", n & 255, n >> 8 & 255, n >> 16 & 255);
-        option(a, ICON_SPARKLE, fields[i], text, THEME_SELECT, i);
+        option(a, ICON_COUNT, fields[i], text, THEME_SELECT, i);
     }
     for (size_t i = 0; i < LEN(palette); i++)
         option(a, ICON_SETTINGS, palette[i].name, "Preset", THEME_SELECT, PAINTS + i);

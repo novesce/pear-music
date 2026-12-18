@@ -423,7 +423,7 @@ void open_menu(struct app *a, enum sheet type) {
         cmd(a, ICON_DOWNLOAD, CMD_DOWNLOADS);
         cmd(a, ICON_VIDEO, CMD_VIDEOS);
         cmd(a, ICON_HEART, CMD_HEART);
-        cmd(a, ICON_SPARKLE, CMD_SMART);
+        cmd(a, ICON_LIST, CMD_SMART);
         cmd(a, ICON_CHART, CMD_STATS);
         cmd(a, ICON_MUSIC, CMD_LYRICEDITOR);
         cmd(a, ICON_LIST, CMD_SAVEPLAYLIST);
@@ -536,13 +536,13 @@ void open_menu(struct app *a, enum sheet type) {
         static const char *names[] = {"Pear", "Rose", "Sky", "Apricot", "Lilac"};
         static const uint32_t colors[] = {PORT_PEAR, PORT_ROSE, 0xffffcf84, 0xff8cc4ff, 0xffffaeca};
         for (size_t i = 0; i < LEN(names); i++)
-            option(a, ICON_SPARKLE, names[i], a->accent == colors[i] ? "Selected" : "", PICK_COLOR,
+            option(a, ICON_COUNT, names[i], a->accent == colors[i] ? "Selected" : "", PICK_COLOR,
                    (int)colors[i]);
         button(a, ICON_SETTINGS, "Custom color", OPEN, CUSTOM_COLOR);
         break;
     }
     case CUSTOM_COLOR:
-        text_entry(a, "Custom accent", "Hex color, e.g. #d9fa60");
+        text_entry(a, "Custom accent", "Hex color, e.g. #b5ce64");
         break;
     case SMART_LISTS:
         COPY(c->title, "Smart playlists");
@@ -636,7 +636,7 @@ void open_menu(struct app *a, enum sheet type) {
     case GLASS_STYLES:
         COPY(c->title, "Liquid Glass");
         for (size_t i = 0; i < LEN(looks); i++)
-            option(a, ICON_SPARKLE, looks[i], (int)i == a->glass ? "Selected" : "", PICK_LOOK, i);
+            option(a, ICON_SETTINGS, looks[i], (int)i == a->glass ? "Selected" : "", PICK_LOOK, i);
         snprintf(detail, sizeof detail, "%d%%", a->roundness);
         option(a, ICON_SETTINGS, "Corner roundness", detail, ROUNDNESS, 0);
         snprintf(detail, sizeof detail, "%d%%", a->tint);
@@ -646,7 +646,7 @@ void open_menu(struct app *a, enum sheet type) {
         COPY(c->title, "Background intensity");
         for (int i = 0; i <= 100; i += 10) {
             snprintf(label, sizeof label, "%d%%", i);
-            option(a, ICON_SPARKLE, label,
+            option(a, ICON_SETTINGS, label,
                    a->intensity == i ? "Selected"
                    : i == 70         ? "Default"
                                      : "",
