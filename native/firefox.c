@@ -50,7 +50,7 @@ enum step {
     STANDBY,
     CLOSING
 };
-enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, FORMATS };
+enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, FORMATS, LYRICS };
 struct firefox {
     struct area storage;
     struct ring *ring;
@@ -573,7 +573,7 @@ static bool yield_read(struct firefox *f) {
         return standby(f);
     }
     if ((!f->song[0] && !heart_waiting(f)) || f->step != REQUEST ||
-        (f->request != SONGS && f->request != FORMATS))
+        (f->request != SONGS && f->request != FORMATS && f->request != LYRICS))
         return true;
     if (!ring_timeout(f->ring, 15000, READ_CLOCK, false)) return true;
     f->read_seq = f->seq;
@@ -608,6 +608,9 @@ static bool request(struct firefox *f) {
     else if (f->request == FORMATS)
         n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs?ids=%s&extend=audioVariants')",
                      js_Session, f->market, f->favorite);
+    else if (f->request == LYRICS)
+        n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs/%s/%s')", js_Session, f->market,
+                     f->favorite, f->route);
     else
         return false;
     if (n < 0 || (size_t)n >= sizeof code) return false;
@@ -664,7 +667,8 @@ static bool tick(struct firefox *f) {
     // A paginated library callback can enqueue the next GET synchronously.
     // Hand control back to the song first. Never cancel or replay writes.
     if (f->state.authorized && f->request != NONE && !f->read_seq && !f->login &&
-        !((f->request == SONGS || f->request == FORMATS) && f->song[0] && f->state.pending))
+        !((f->request == SONGS || f->request == FORMATS || f->request == LYRICS) && f->song[0] &&
+          f->state.pending))
         return request(f);
     return media(f);
 }
@@ -879,7 +883,9 @@ static bool evaluated(struct firefox *f, json_t *value) {
         return media(f);
     case REQUEST: {
         bool ok = yes(value, "ok");
-        if (!ok)
+        if (f->request == LYRICS)
+            ; // Many songs have no timed lyrics: nothing to report.
+        else if (!ok)
             message(f, "Apple Music could not complete this request");
         else if (f->request == SONGS)
             message(f, "Apple Music library");
@@ -1315,6 +1321,16 @@ bool firefox_variants(struct firefox *f, const char *id, void (*done)(void *, js
     if (!f || !done || f->request != NONE || !numeric(id)) return false;
     strcpy(f->favorite, id);
     f->request = FORMATS;
+    f->done = done;
+    f->opaque = opaque;
+    return ensure(f, false);
+}
+bool firefox_lyrics(struct firefox *f, const char *id, bool words, void (*done)(void *, json_t *),
+                    void *opaque) {
+    if (!f || !done || f->request != NONE || !numeric(id) || f->login) return false;
+    strcpy(f->favorite, id);
+    strcpy(f->route, words ? "syllable-lyrics" : "lyrics");
+    f->request = LYRICS;
     f->done = done;
     f->opaque = opaque;
     return ensure(f, false);

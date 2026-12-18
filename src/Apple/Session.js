@@ -18,10 +18,13 @@
     const artistAlbums = query === 'limit=25&offset=0' &&
         /^\/v1\/catalog\/([a-z]{2})\/artists\/[1-9][0-9]{0,19}\/albums$/.exec(route);
     const membership = /^\/v1\/catalog\/[a-z]{2}\/(songs|albums|music-videos)\/[1-9][0-9]{0,19}\/library$/.test(route);
+    // Timed lyrics for the playing song, word by word where Apple has them.
+    const lyrics = /^\/v1\/catalog\/([a-z]{2})\/songs\/[1-9][0-9]{0,19}\/(syllable-lyrics|lyrics)$/.exec(route);
     // Match the exact routes emitted by AppleApi. Reject unknown query fields,
     // duplicate IDs in writes, unrelated operations and untrusted next URLs.
     function readable() {
         if (artistAlbums) return true;
+        if (lyrics) return !query;
         if (route === storefront || membership || detail) return !query;
         if (flags) return variants || /^ids=[1-9][0-9]{0,19}(,[1-9][0-9]{0,19}){0,49}&extend=inFavorites$/.test(query);
         if (/^\/v1\/catalog\/[a-z]{2}\/stations$/.test(route))
@@ -120,6 +123,7 @@
         if (variants && route !== '/v1/catalog/' + country + '/songs') return fail(400);
         const publicRegion = detail?.[1] || artistAlbums?.[1];
         if (publicRegion && publicRegion !== country) return fail(400);
+        if (lyrics && lyrics[1] !== country) return fail(400);
         // MusicKit v3 takes URL parameters separately from fetch options.
         // Never retry a mutation or follow an arbitrary response link.
         // The Apple Music page reads the HTTP method directly from options.
@@ -157,6 +161,14 @@
                     attributes.isrc = a.isrc;
             }
             return {type, id, attributes};
+        }
+        if (lyrics) {
+            // Only the TTML document leaves the page.
+            const a = page.data[0]?.attributes;
+            const ttml = typeof a?.ttml === 'string' ? a.ttml : a?.ttmlLocalizations;
+            if (page.data.length !== 1 || typeof ttml !== 'string' || !ttml.startsWith('<') || ttml.length > 262144)
+                return fail(404);
+            return {ok:true, data:{ttml}};
         }
         if (publicRegion) {
             // Public plugin reads exclude the library projection and any pagination.

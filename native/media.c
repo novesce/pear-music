@@ -2,6 +2,7 @@
 // Single-owner MPRIS endpoint. libdbus handles authentication and framing.
 // io_uring is the only dispatcher. No blocking bus RPC or helper thread.
 #include "app.h"
+#include "controls.h"
 #include "media.h"
 #include "firefox.h"
 #include "queue.h"
@@ -24,7 +25,8 @@
 // clang-format off
 #define ROOT_PROPERTIES(X) \
     X(CanQuit, "b", read) X(CanRaise, "b", read) X(HasTrackList, "b", read) \
-    X(Identity, "s", read) X(SupportedUriSchemes, "as", read) X(SupportedMimeTypes, "as", read)
+    X(Identity, "s", read) X(DesktopEntry, "s", read) X(SupportedUriSchemes, "as", read) \
+    X(SupportedMimeTypes, "as", read)
 #define PLAYER_PROPERTIES(X) \
     X(PlaybackStatus, "s", read) X(Metadata, "a{sv}", read) X(Position, "x", silent) \
     X(Shuffle, "b", readwrite) X(LoopStatus, "s", readwrite) \
@@ -75,7 +77,7 @@ struct media {
     DBusConnection *bus;
     struct watch watches[WATCHES];
     bool ready, failed;
-    dbus_uint32_t hello, claim;
+    dbus_uint32_t hello, claim, names;
     struct state last;
     char track[80], radio_id[24];
     uint64_t serial;
@@ -176,6 +178,8 @@ static bool value(struct media *m, DBusMessageIter *it, enum property key) {
     switch (key) {
     case PROP_Identity:
         return string(it, "Pear Music");
+    case PROP_DesktopEntry:
+        return string(it, "pear-music");
     case PROP_CanQuit:
     case PROP_CanControl:
         v = true;
@@ -285,6 +289,13 @@ void media_publish(struct media *m) {
     CHANGED(CanGoPrevious, now.previous != old.previous);
 #undef CHANGED
     m->last = now;
+    // The desktop sends headphone and media keys to the player that is
+    // playing. Pausing the others when Pear starts keeps those keys here.
+    if (now.playing && !old.playing && m->ready && m->a->controls && !m->a->controls->view.share_media_keys)
+        send_message(m,
+                     dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS,
+                                                  "ListNames"),
+                     &m->names);
     if (!mask || !m->ready) return;
     DBusMessage *sig = dbus_message_new_signal(PATH, PROPS, "PropertiesChanged");
     if (!sig) return;
@@ -440,6 +451,25 @@ static bool claim_name(struct media *m) {
     return send_message(m, msg, &m->claim);
 }
 
+// MPRIS Pause leaves a paused or stopped player as it is. Nothing is read
+// back, and only names in the MPRIS namespace are called.
+static void pause_others(struct media *m, DBusMessage *reply) {
+    DBusMessageIter it, list;
+    if (!dbus_message_iter_init(reply, &it) || dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_ARRAY) return;
+    dbus_message_iter_recurse(&it, &list);
+    for (int n = 0; n < 256 && dbus_message_iter_get_arg_type(&list) == DBUS_TYPE_STRING; n++) {
+        const char *name;
+        dbus_message_iter_get_basic(&list, &name);
+        if (!strncmp(name, ROOT ".", sizeof ROOT) && strcmp(name, SERVICE)) {
+            DBusMessage *call = dbus_message_new_method_call(name, PATH, PLAYER, "Pause");
+            if (call) {
+                dbus_message_set_no_reply(call, TRUE);
+                send_message(m, call, NULL);
+            }
+        }
+        dbus_message_iter_next(&list);
+    }
+}
 static void dispatch(struct media *m, DBusMessage *msg) {
     if (!m->ready) {
         dbus_uint32_t serial = dbus_message_get_reply_serial(msg);
@@ -455,6 +485,12 @@ static void dispatch(struct media *m, DBusMessage *msg) {
                        result == DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER;
             m->failed = !m->ready;
         }
+        return;
+    }
+    if (m->names && dbus_message_get_reply_serial(msg) == m->names &&
+        dbus_message_has_sender(msg, DBUS_SERVICE_DBUS)) {
+        m->names = 0;
+        pause_others(m, msg);
         return;
     }
     if (dbus_message_get_type(msg) != DBUS_MESSAGE_TYPE_METHOD_CALL) return;

@@ -60,6 +60,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         p->autoplay = json_is_true(json_object_get(j, "autoplay"));
         p->legacy = json_is_true(json_object_get(j, "legacyRenderer"));
         p->no_auto_lyrics = json_is_false(json_object_get(j, "autoLyrics"));
+        p->share_media_keys = json_is_true(json_object_get(j, "shareMediaKeys"));
         p->natural_volume = json_is_true(json_object_get(j, "naturalVolume"));
         p->volume_step = number(j, "volumeStep", 1, 20, 5);
         json_t *profiles = json_object_get(j, "appearanceProfiles");
@@ -83,6 +84,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->backdrop = number(j, "immersiveBrightness", 0, 100, 50);
     p->bold = json_is_true(json_object_get(j, "boldText"));
     p->contrast = json_is_true(json_object_get(j, "highContrast"));
+    p->sharp_lyrics = json_is_false(json_object_get(j, "softLyrics"));
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
     p->sidebar = number(j, "sidebarOpacity", 0, 100, 50);
@@ -135,6 +137,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("immersiveBrightness", p->backdrop);
     FLAG("boldText", p->bold);
     FLAG("highContrast", p->contrast);
+    FLAG("softLyrics", !p->sharp_lyrics);
 #undef NUM
 #undef FLAG
 }
@@ -148,6 +151,7 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "autoplay", json_boolean(p->autoplay));
     json_object_set_new(j, "legacyRenderer", json_boolean(p->legacy));
     json_object_set_new(j, "autoLyrics", json_boolean(!p->no_auto_lyrics));
+    json_object_set_new(j, "shareMediaKeys", json_boolean(p->share_media_keys));
     json_object_set_new(j, "naturalVolume", json_boolean(p->natural_volume));
     json_object_set_new(j, "volumeStep", json_integer(p->volume_step));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
@@ -428,8 +432,14 @@ void preferences_action(struct app *a, int id) {
         case PR_CONTRAST:
             p->contrast = !p->contrast;
             break;
+        case PR_SOFT_LYRICS:
+            p->sharp_lyrics = !p->sharp_lyrics;
+            break;
         case PR_AUTOPLAY:
             p->autoplay = !p->autoplay;
+            break;
+        case PR_MEDIA_KEYS:
+            p->share_media_keys = !p->share_media_keys;
             break;
         case PR_AUTO_LYRICS:
             p->no_auto_lyrics = !p->no_auto_lyrics;

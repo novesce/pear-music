@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "lyrics.h"
+#include "firefox.h"
 #include <assert.h>
 #include <limits.h>
 #include <math.h>
@@ -15,6 +16,10 @@ bool fetch(struct app *a, const char *url, int request, unsigned version) {
     return false;
 }
 bool auto_lyrics(const struct app *a) { return (void)a, false; }
+bool firefox_lyrics(struct firefox *f, const char *id, bool words, void (*done)(void *, json_t *), void *opaque) {
+    (void)f, (void)id, (void)words, (void)done, (void)opaque;
+    return false;
+}
 static struct app a;
 static unsigned request;
 static bool fake_get(struct app *app, const char *url, int kind, unsigned version)
@@ -81,6 +86,41 @@ static void put(const char *name, const char *s)
     FILE *f = fopen(name, "wx");
     assert(f && fputs(s, f) >= 0 && !fclose(f));
 }
+// Word timing from Apple-style TTML and enhanced LRC. The text is made up.
+static void word_timing(const char *dir)
+{
+    char ttml[160], lrc[160];
+    snprintf(ttml, sizeof ttml, "%s/words.ttml", dir);
+    snprintf(lrc, sizeof lrc, "%s/words.lrc", dir);
+    put(ttml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Word\">"
+              "<head><metadata><iTunesMetadata><songwriters><songwriter>Ada Pear</songwriter>"
+              "<songwriter>Bo Quince</songwriter></songwriters></iTunesMetadata></metadata></head>"
+              "<body><div><p begin=\"1.5\" end=\"3.2\" ttm:agent=\"v1\">"
+              "<span begin=\"1.5\" end=\"1.9\">Pa</span><span begin=\"1.9\" end=\"2.2\">per</span> "
+              "<span begin=\"2.2\" end=\"3.2\">lan&amp;terns</span>"
+              "<span ttm:role=\"x-bg\"><span begin=\"2.4\" end=\"2.8\">(drift</span> "
+              "<span begin=\"2.8\" end=\"3.1\">on)</span></span></p>"
+              "<p begin=\"0:04.000\" end=\"0:05.000\" ttm:agent=\"v2\"><span begin=\"4\" end=\"5\">Glow</span></p>"
+              "</div></body></tt>");
+    put(lrc, "[00:01.00]<00:01.00>Soft <00:01.40>blue <00:02.00>hum<00:02.60>\n[00:03.00]Plain line\n");
+    assert(lyrics_load(&a, ttml));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 2 && lyrics_time(&a, 0) == 1.5 && lyrics_end(&a, 0) == 3.2);
+    assert(!strcmp(lyrics_text(&a, 0), "Paper lan&terns") && !strcmp(lyrics_background(&a, 0), "(drift on)"));
+    const struct lyric_word *w;
+    assert(lyrics_words(&a, 0, false, &w) == 3);
+    assert(w[0].ms == 1500 && w[0].at == 0 && w[0].len == 2 && !w[0].space);
+    assert(w[1].at == 2 && w[1].len == 3 && w[1].space && w[2].at == 6 && w[2].len == 9 && w[2].end == 3200);
+    assert(lyrics_words(&a, 0, true, &w) == 2 && w[0].space && w[1].at == 7 && w[1].len == 3);
+    assert(!lyrics_opposite(&a, 0) && lyrics_opposite(&a, 1));
+    assert(strstr(lyrics_credit(&a), "Written by Ada Pear, Bo Quince"));
+    assert(lyrics_load(&a, lrc));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 2 && !strcmp(lyrics_text(&a, 0), "Soft blue hum"));
+    assert(lyrics_words(&a, 0, false, &w) == 3 && w[2].at == 10 && w[2].end == 2600 && w[0].space);
+    assert(lyrics_words(&a, 1, false, &w) == 0 && lyrics_end(&a, 1) < 0);
+    assert(!unlink(ttml) && !unlink(lrc));
+}
 int main(void)
 {
     char dir[] = "/tmp/pear-native-lyrics-XXXXXX";
@@ -141,6 +181,7 @@ int main(void)
     assert(lyrics_count(&a) == 3 && lyrics_time(&a, 0) == 2.25);
     assert(!lyrics_lookup(&a, fake_get));
     online();
+    word_timing(dir);
     a.have_song = false;
     lyrics_track(&a);
     assert(!lyrics_count(&a) && !lyrics_add(&a, "No track"));

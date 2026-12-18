@@ -18,6 +18,10 @@ bool fetch(struct app *a, const char *url, int request, unsigned version) {
     return false;
 }
 bool auto_lyrics(const struct app *a) { return (void)a, false; }
+bool firefox_lyrics(struct firefox *f, const char *id, bool words, void (*done)(void *, json_t *), void *opaque) {
+    (void)f, (void)id, (void)words, (void)done, (void)opaque;
+    return false;
+}
 static struct app app;
 static const struct plugin_pack *load(const char *path) {
     assert(cider_load(&app, path) && !cider_pack(&app));

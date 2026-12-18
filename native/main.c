@@ -1659,12 +1659,25 @@ static bool offscreen(struct view *v, bool picture) {
         a->have_song = a->playing = true;
         a->duration = 200;
         a->guest = false; // lyrics keep no storage for guests
+        a->controls->view.no_auto_lyrics = true; // no online lookup for the sample
         for (size_t i = 0; i < LEN(sample); i++) {
             a->position = times[i];
             if (*sample[i] && !lyrics_add(a, sample[i])) {
                 fprintf(stderr, "Sample lyrics: %s\n", a->status);
                 return false;
             }
+        }
+        // PEAR_SNAPSHOT_LYRIC_FILE=/path.ttml|.lrc shows that file instead.
+        const char *file = getenv("PEAR_SNAPSHOT_LYRIC_FILE");
+        if (file && lyrics_load(a, file)) {
+            uint64_t tag;
+            int result;
+            bool more;
+            while (ring_next(a->ring, &tag, &result, &more, true) == 1) {
+                lyrics_event(a, tag, result);
+                if (tag == LRC_READ) break;
+            }
+            fprintf(stderr, "Lyric file: %d lines\n", lyrics_count(a));
         }
         a->guest = true;
         a->position = atof(at);

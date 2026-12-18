@@ -17,6 +17,19 @@ bool lyrics_edit(struct app *, int index, const char *line);
 // Explicit lookup only. Use fetch (public HTTPS, no Apple auth or redirects).
 bool lyrics_lookup(struct app *, bool (*get)(struct app *, const char *, int, unsigned));
 void lyrics_received(struct app *, unsigned version, const unsigned char *data, size_t len);
+// A sung piece of a line: bytes [at, at + len) of its text, sung from ms to
+// end. space: a word ends after it.
+struct lyric_word {
+    int ms, end;
+    unsigned short at, len;
+    bool space;
+};
+// Word timing for a line, or for its background vocals; 0 when unknown.
+int lyrics_words(const struct app *, int index, bool background, const struct lyric_word **);
+const char *lyrics_background(const struct app *, int index); // "" without background vocals
+double lyrics_end(const struct app *, int index);              // seconds, -1 if unknown
+bool lyrics_opposite(const struct app *, int index);           // sung by the second voice of a duet
+const char *lyrics_credit(const struct app *);                 // source and songwriters, or ""
 int lyrics_count(const struct app *);
 int lyrics_current(const struct app *); // -1 before the first cue
 const char *lyrics_text(const struct app *, int index);

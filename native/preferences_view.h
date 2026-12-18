@@ -102,7 +102,7 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     pref_switch(a, x, y + 120, w, "Icons in menus", !p->plain_menus, PR_MENU_ICONS);
     pref_switch(a, x, y + 160, w, "Accent color from artwork", p->adaptive, PR_ADAPTIVE);
 }
-enum { LYRICS_CARD = 384, ACCESS_CARD = 222 };
+enum { LYRICS_CARD = 424, ACCESS_CARD = 222 };
 static void pref_lyrics(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const sizes[] = {"Small", "Default", "Large", "Largest"};
@@ -112,11 +112,13 @@ static void pref_lyrics(struct app *a, int x, int y, int w) {
     pref_offset(a, x, y + 84, w);
     text(a, x, y + 116, w, 13, GRAY, "Use this when lines change before or after they are sung.", false);
     pref_choice(a, x, y + 150, w, "Text size", sizes, 4, p->lyric_size, PR_LYRIC_SIZE);
-    pref_switch(a, x, y + 190, w, "Find lyrics on LRCLIB automatically", !p->no_auto_lyrics, PR_AUTO_LYRICS);
-    pref_switch(a, x, y + 230, w, "Keep sung lines", !p->drop_sung, PR_SUNG);
-    pref_switch(a, x, y + 270, w, "Show line times on hover", !p->no_times, PR_TIMES);
-    pref_switch(a, x, y + 310, w, "Hide lyrics when a song has none", p->hide_empty, PR_HIDE_EMPTY);
-    pref_slider(a, x, y + 350, w, "Lyrics backdrop", p->backdrop, PR_BACKDROP);
+    pref_switch(a, x, y + 190, w, "Find lyrics online: Apple Music, then LRCLIB", !p->no_auto_lyrics,
+                PR_AUTO_LYRICS);
+    pref_switch(a, x, y + 230, w, "Soften lines away from the singer", !p->sharp_lyrics, PR_SOFT_LYRICS);
+    pref_switch(a, x, y + 270, w, "Keep sung lines", !p->drop_sung, PR_SUNG);
+    pref_switch(a, x, y + 310, w, "Show line times on hover", !p->no_times, PR_TIMES);
+    pref_switch(a, x, y + 350, w, "Hide lyrics when a song has none", p->hide_empty, PR_HIDE_EMPTY);
+    pref_slider(a, x, y + 390, w, "Lyrics backdrop", p->backdrop, PR_BACKDROP);
 }
 static void pref_access(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
@@ -302,7 +304,7 @@ static void pref_general(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
     static const char *const steps[] = {"2%", "5%", "10%"};
     const struct preferences *p = &c->view;
-    pref_card(a, x, y, w, 375, "Playback");
+    pref_card(a, x, y, w, 417, "Playback");
     pref_link(a, x + 24, y + 84, 135, ICON_SHUFFLE, "Auto Mix", COMMAND, CMD_MIX);
     pref_link(a, x + w - 159, y + 84, 134, ICON_SOUND, "Audio output", COMMAND, CMD_OUTPUTS);
     pref_switch(a, x + 21, y + 127, w - 42, "Prepare Apple Music on launch", c->early_player, PR_EARLY);
@@ -314,7 +316,9 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_switch(a, x + 21, y + 295, w - 42, "Natural volume curve", p->natural_volume, PR_VOLUME_CURVE);
     pref_choice(a, x + 21, y + 337, w - 42, "Volume keys step", steps, 3,
                 p->volume_step <= 2 ? 0 : p->volume_step >= 10 ? 2 : 1, PR_VOLUME_STEP);
-    y += 391;
+    pref_switch(a, x + 21, y + 379, w - 42, "Headphone buttons control Pear (pauses other players)",
+                !p->share_media_keys, PR_MEDIA_KEYS);
+    y += 433;
     pref_card(a, x, y, w, 128, "Lossless and offline");
     pref_link(a, x + 24, y + 88, 168, ICON_LINK, "Manage sources", OPEN_PANEL, SOURCE_SETTINGS);
     pref_link(a, x + w - 152, y + 88, 126, ICON_DOWNLOAD, "Downloads", TAB, FILES);
@@ -340,7 +344,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         count += shortcut_match(a->controls, i);
     int appearance = appearance_height(a);
     int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
-    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 896, second = 306 + 16 + extra + 170 + 42 * count;
+    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 938, second = 306 + 16 + extra + 170 + 42 * count;
     int length = 87 + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);

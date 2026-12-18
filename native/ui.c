@@ -1608,18 +1608,30 @@ static void sweep_text(struct app *a, int left, int baseline, const char *s, con
         pen += gl->advance;
     }
 }
-enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6 };
+enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6, LAID = 8192 };
 struct verse {
-    int row, rows, height, top; // first row, row count, layout height, offset in the column
-    short lyric;                // index into the lyrics, -1 for the opening dots
-    bool dots;
+    int row, rows, height, top;  // first row, row count, layout height, offset in the column
+    int bg_row, bg_rows, bg_top; // background vocal rows and their offset in the verse
+    int word, words;             // its laid-out words
+    int start, end;              // ms it is sung, or its rest lasts
+    short lyric;                 // index into the lyrics, -1 for the opening dots
+    bool dots, after, opposite, credit;
+};
+// A word or syllable in its row: x and width in device pixels from the
+// row's start, sung from ms to end. from and to span its whole word.
+struct laid {
+    const char *s, *e;
+    int row, x, width;
+    int ms, end, from, to;
+    bool bg, space, letters;
 };
 static struct {
     uint64_t key;
-    int count, verses;
-    struct verse verse[VERSES + 1];
+    int count, verses, laid;
+    struct verse verse[VERSES + 2];
     const char *row[VERSE_ROWS], *row_end[VERSE_ROWS];
     int row_width[VERSE_ROWS];
+    struct laid word[LAID];
 } lay;
 static bool blank(const char *s) {
     while (*s == ' ' || *s == '\t') s++;
@@ -1629,63 +1641,195 @@ static double verse_end(const struct app *a, int i) {
     double next = lyrics_time(a, i + 1);
     return next > 0 ? next : a->duration > 0 ? a->duration : lyrics_time(a, i) + 4;
 }
+// Wraps text into rows no wider than width and returns how many it took.
+static int wrap_rows(struct app *a, const char *s, int width, int size, int *rows) {
+    int count = 0;
+    while (*s == ' ') s++;
+    while (*s && count < ROW_LIMIT && *rows < VERSE_ROWS) {
+        const char *fit = NULL, *q = s;
+        for (;;) {
+            const char *end = q;
+            while (*end && *end != ' ') end++;
+            if (fit && advance(a, s, end, size) > width) break;
+            fit = end;
+            while (*end == ' ') end++;
+            if (!*end) break;
+            q = end;
+        }
+        lay.row[*rows] = s;
+        lay.row_end[*rows] = fit;
+        lay.row_width[*rows] = advance(a, s, fit, size);
+        (*rows)++;
+        count++;
+        s = fit;
+        while (*s == ' ') s++;
+    }
+    return count;
+}
+// Places [p, q) in the row that holds p.
+static bool place(int first, int count, const char *p, const char *q, struct laid *d) {
+    for (int r = first; r < first + count; r++)
+        if (p >= lay.row[r] && p < lay.row_end[r]) {
+            if (q > lay.row_end[r]) q = lay.row_end[r];
+            *d = (struct laid){.s = p, .e = q, .row = r};
+            return true;
+        }
+    return false;
+}
+static int glyphs(const char *s, const char *e) {
+    int n = 0;
+    for (; s < e; s++) n += (*s & 0xc0) != 0x80;
+    return n;
+}
+// Lays out the words of a line or of its background vocals. Lines timed
+// only as a whole share their length between words by size, so the words
+// still light one after another.
+static void lay_words(struct app *a, int index, bool bg, const char *text, int first, int rows, int size, int start,
+                      int end) {
+    int begin = lay.laid;
+    const struct lyric_word *w;
+    int n = lyrics_words(a, index, bg, &w);
+    size_t len = strlen(text);
+    for (int k = 0; k < n && lay.laid < LAID; k++) {
+        struct laid *d = &lay.word[lay.laid];
+        if ((size_t)w[k].at + w[k].len > len ||
+            !place(first, rows, text + w[k].at, text + w[k].at + w[k].len, d))
+            continue;
+        d->ms = w[k].ms;
+        d->end = w[k].end > w[k].ms ? w[k].end : w[k].ms + 1;
+        d->space = w[k].space;
+        lay.laid++;
+    }
+    if (lay.laid == begin) {
+        int weight = 0;
+        for (int r = first; r < first + rows; r++)
+            for (const char *p = lay.row[r]; p < lay.row_end[r]; p++) weight += *p == ' ' ? 2 : (*p & 0xc0) != 0x80;
+        int at = 0;
+        for (int r = first; r < first + rows && lay.laid < LAID; r++)
+            for (const char *p = lay.row[r]; p < lay.row_end[r] && lay.laid < LAID;) {
+                const char *q = p;
+                while (q < lay.row_end[r] && *q != ' ') q++;
+                struct laid *d = &lay.word[lay.laid++];
+                *d = (struct laid){.s = p, .e = q, .row = r, .space = true};
+                int share = glyphs(p, q) + 2;
+                d->ms = start + (int)((int64_t)(end - start) * at / (weight ? weight : 1));
+                at += share;
+                d->end = start + (int)((int64_t)(end - start) * at / (weight ? weight : 1));
+                p = q;
+                while (p < lay.row_end[r] && *p == ' ') p++;
+            }
+    }
+    // Text between timed pieces, such as punctuation, joins the piece
+    // before it; anything before the first joins the first.
+    for (int k = begin; k < lay.laid; k++) {
+        struct laid *d = &lay.word[k];
+        bool next = k + 1 < lay.laid && lay.word[k + 1].row == d->row;
+        const char *stop = next ? lay.word[k + 1].s : lay.row_end[d->row];
+        const char *e = stop;
+        while (e > d->e && e[-1] == ' ') e--;
+        if (e > d->e) d->e = e;
+        if (k == begin || lay.word[k - 1].row != d->row) d->s = lay.row[d->row];
+        d->x = advance(a, lay.row[d->row], d->s, size);
+        d->width = advance(a, d->s, d->e, size);
+        d->bg = bg;
+    }
+    // Pieces up to one followed by a space make a word, which rises as one.
+    // A long held word on its own lights letter by letter.
+    for (int k = begin; k < lay.laid;) {
+        int j = k;
+        while (j + 1 < lay.laid && !lay.word[j].space && lay.word[j + 1].row == lay.word[j].row) j++;
+        int from = lay.word[k].ms, to = lay.word[j].end;
+        for (int i = k; i <= j; i++) {
+            lay.word[i].from = from;
+            lay.word[i].to = to;
+            lay.word[i].letters = k == j && to - from >= 1000 && glyphs(lay.word[i].s, lay.word[i].e) <= 12;
+        }
+        k = j + 1;
+    }
+}
 // Wrap every line once per change of lyrics, width or size; drawing then
 // only walks the rows in view.
 static void lay_out(struct app *a, int width, int size, int line, int gap) {
     int n = lyrics_count(a);
+    const char *credit = lyrics_credit(a);
     uint64_t key = 1469598103934665603ull ^ (uint64_t)n;
     key = (key ^ (uint64_t)width) * 1099511628211ull;
     key = (key ^ (uint64_t)size) * 1099511628211ull;
     key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     for (int i = 0; i < n; i++) {
+        const struct lyric_word *w;
+        int words = lyrics_words(a, i, false, &w);
         key = (key ^ (uint64_t)(int64_t)(lyrics_time(a, i) * 1000)) * 1099511628211ull;
+        key = (key ^ (uint64_t)(uintptr_t)w ^ (uint64_t)words) * 1099511628211ull;
         for (const char *p = lyrics_text(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
+        for (const char *p = lyrics_background(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
     }
+    for (const char *p = credit; *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
     if (key == lay.key && lay.count == n) return;
     lay.key = key;
     lay.count = n;
-    lay.verses = 0;
+    lay.verses = lay.laid = 0;
     int rows = 0, top = 0;
+    int small = size * 62 / 100, small_line = line * 62 / 100, small_gap = gap / 4;
     bool timed = n && lyrics_time(a, 0) >= 0;
     // A long instrumental opening gets the waiting dots, as a gap does.
     if (timed && lyrics_time(a, 0) >= 3) {
-        lay.verse[lay.verses++] = (struct verse){0, 0, line, 0, -1, true};
+        lay.verse[lay.verses++] =
+            (struct verse){.height = line, .lyric = -1, .dots = true, .end = (int)(lyrics_time(a, 0) * 1000)};
         top += line + gap;
     }
     for (int i = 0; i < n && lay.verses < VERSES; i++) {
         const char *s = lyrics_text(a, i);
         struct verse *v = &lay.verse[lay.verses];
-        *v = (struct verse){rows, 0, 0, top, (short)i, false};
+        *v = (struct verse){.row = rows, .top = top, .lyric = (short)i, .word = lay.laid};
+        v->start = (int)lround(lyrics_time(a, i) * 1000);
         if (blank(s)) {
             // Short breaks collapse. Longer ones wait with dots.
             if (!timed || verse_end(a, i) - lyrics_time(a, i) < 2.5) continue;
             v->dots = true;
             v->height = line;
+            v->end = (int)lround(verse_end(a, i) * 1000);
         } else {
-            while (*s == ' ') s++;
-            while (*s && v->rows < ROW_LIMIT && rows < VERSE_ROWS) {
-                const char *fit = NULL, *q = s;
-                for (;;) {
-                    const char *end = q;
-                    while (*end && *end != ' ') end++;
-                    if (fit && advance(a, s, end, size) > width) break;
-                    fit = end;
-                    while (*end == ' ') end++;
-                    if (!*end) break;
-                    q = end;
-                }
-                lay.row[rows] = s;
-                lay.row_end[rows] = fit;
-                lay.row_width[rows] = advance(a, s, fit, size);
-                rows++;
-                v->rows++;
-                s = fit;
-                while (*s == ' ') s++;
-            }
+            v->rows = wrap_rows(a, s, width, size, &rows);
             v->height = v->rows * line;
+            v->opposite = lyrics_opposite(a, i);
+            double end = lyrics_end(a, i);
+            if (end < 0) {
+                // Sung lines take their own length, not the silence after them.
+                int chars = 0;
+                for (int r = 0; r < v->rows; r++) chars += glyphs(lay.row[v->row + r], lay.row_end[v->row + r]);
+                end = fmin(verse_end(a, i), lyrics_time(a, i) + .6 + .085 * chars);
+            }
+            v->end = (int)lround(end * 1000);
+            const char *bg = lyrics_background(a, i);
+            if (*bg) {
+                v->bg_row = rows;
+                v->bg_rows = wrap_rows(a, bg, width, small, &rows);
+                v->bg_top = v->height + small_gap;
+                v->height += small_gap + v->bg_rows * small_line;
+            }
+            if (timed) {
+                lay_words(a, i, false, s, v->row, v->rows, size, v->start, v->end);
+                if (*bg) lay_words(a, i, true, bg, v->bg_row, v->bg_rows, small, v->start, v->end);
+            }
+            v->words = lay.laid - v->word;
         }
         top += v->height + gap;
         lay.verses++;
+        // A long rest after a line waits with dots, as a blank line does.
+        double next = lyrics_time(a, i + 1);
+        if (timed && !v->dots && lyrics_end(a, i) > 0 && next - lyrics_end(a, i) >= 3.5 && lay.verses < VERSES) {
+            lay.verse[lay.verses++] = (struct verse){.top = top, .height = line, .lyric = (short)i, .dots = true,
+                                                     .after = true, .start = v->end, .end = (int)lround(next * 1000)};
+            top += line + gap;
+        }
+    }
+    if (*credit && lay.verses <= VERSES) {
+        struct verse *v = &lay.verse[lay.verses];
+        *v = (struct verse){.row = rows, .top = top + gap, .lyric = -1, .credit = true};
+        v->rows = wrap_rows(a, credit, width, size * 42 / 100, &rows);
+        v->height = v->rows * line * 45 / 100;
+        if (v->rows) lay.verses++;
     }
 }
 // Players report their position a few times a second at best, so lyrics
@@ -1730,9 +1874,10 @@ static int verse_now(const struct app *a, double t) {
     int cue = cue_at_time(a, t), found = -1;
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
+        if (v->credit) continue;
         if (v->lyric < 0) {
             if (cue < 0 && t < lyrics_time(a, 0)) found = j;
-        } else if (v->lyric <= cue)
+        } else if (v->after ? v->lyric < cue || (v->lyric == cue && t * 1000 >= v->start) : v->lyric <= cue)
             found = j;
     }
     return found;
@@ -1748,18 +1893,85 @@ static void dots(struct app *a, int x, int y, int line, float on, float progress
         box(a, cx - size / 2, cy - size / 2, size, size, size / 2, PAINT(TEXT_INK, shine));
     }
 }
-// Draws the lyrics into a column and returns whether the fill is moving,
+static float ease(float x) { return x * x * (3 - 2 * x); }
+// Text drawn softly: four offset copies, for lines away from the singer.
+static void soft_text(struct app *a, int left, int baseline, const char *s, const char *e, int size, struct sweep k,
+                      int radius) {
+    if (radius <= 0) {
+        sweep_text(a, left, baseline, s, e, size, &k);
+        return;
+    }
+    // A ring of faint copies around a fainter centre reads as a blur.
+    static const int dx[] = {-2, 2, 0, 0, -1, 1, -1, 1, 0}, dy[] = {0, 0, -2, 2, -1, -1, 1, 1, 0};
+    int bright = k.bright, dim = k.dim;
+    for (int i = 0; i < 9; i++) {
+        int share = i == 8 ? 22 : 16;
+        k.bright = bright * share / 100;
+        k.dim = dim * share / 100;
+        sweep_text(a, left + dx[i] * radius / 2, baseline + dy[i] * radius / 2, s, e, size, &k);
+    }
+}
+// A halo around a word being sung: the text again, faint, all around it.
+static void glow_text(struct app *a, int left, int baseline, const char *s, const char *e, int size, int alpha,
+                      const int fade[4]) {
+    if (alpha < 4) return;
+    int r = size / 14 > 1 ? size / 14 : 1;
+    struct sweep k = {1 << 24, 1, alpha, alpha, {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
+    static const int dx[] = {-2, 2, 0, 0, -1, 1, -1, 1}, dy[] = {0, 0, -2, 2, -1, -1, 1, 1};
+    for (int i = 0; i < 8; i++) sweep_text(a, left + dx[i] * r / 2, baseline + dy[i] * r / 2, s, e, size, &k);
+}
+// One word or syllable: it fills as it is sung, rises with its word and
+// glows while the word lasts. A long held word lights letter by letter.
+static void sung_word(struct app *a, const struct laid *d, int left, int baseline, int size, double ms, float settle,
+                      int bright, int dim, const int fade[4], int radius) {
+    float fill = port_clamp((float)((ms - d->ms) / (d->end - d->ms)), 0, 1);
+    float word = port_clamp((float)((ms - d->from) / (d->to > d->from ? d->to - d->from : 1)), 0, 1);
+    int rise = size * 6 / 100;
+    if (d->bg) rise = rise * 6 / 10;
+    float up = ease(word) * (1 - settle);
+    float held = port_clamp((d->to - d->from) / 900.f, .3f, 1);
+    float shine = ms < d->from ? 0 : ms <= d->to ? .35f + .65f * word : expf((float)(d->to - ms) / 320.f);
+    shine *= held * (1 - settle);
+    int edge = size * 6 / 10 < d->width ? size * 6 / 10 : d->width > 0 ? d->width : 1;
+    int lit = (int)lroundf(-edge + fill * (float)(d->width + edge));
+    struct sweep k = {lit, edge, bright, dim, {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
+    if (!d->letters || settle >= 1 || ms < d->from) {
+        int y = baseline - (int)lroundf(rise * up);
+        if (shine > .02f && !radius) glow_text(a, left, y, d->s, d->e, size, (int)(shine * bright * .16f), fade);
+        soft_text(a, left, y, d->s, d->e, size, k, radius);
+        return;
+    }
+    // Each letter pops as the fill passes it, then stays up with the word.
+    const char *p = d->s;
+    int x = 0;
+    while (p < d->e) {
+        const char *q = p + 1;
+        while (q < d->e && (*q & 0xc0) == 0x80) q++;
+        int wide = advance(a, p, q, size);
+        float here = port_clamp((float)(lit + edge / 2 - x) / (float)(wide ? wide : 1), 0, 1);
+        float pop = sinf(here * 3.14159f) * (1 - settle);
+        int y = baseline - (int)lroundf(rise * (up + .9f * pop));
+        float glow = shine * (.4f + .6f * pop);
+        if (glow > .02f) glow_text(a, left + x, y, p, q, size, (int)(glow * bright * .2f), fade);
+        struct sweep one = k;
+        one.lit = lit - x;
+        sweep_text(a, left + x, y, p, q, size, &one);
+        x += wide;
+        p = q;
+    }
+}
+// Draws the lyrics into a column and returns whether anything is moving,
 // so the caller asks for the next frame.
 static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, float anchor) {
     struct graphics *g = a->ui;
     int line = (int)lroundf(size * 1.18f), gap = (int)lroundf(size * .5f);
     int wrap = w - w / 20;
-    int device = pixels(a, size);
+    int device = pixels(a, size), small = device * 62 / 100;
     lay_out(a, pixels(a, wrap), device, line, gap);
     if (!lay.verses) return false;
     const struct preferences *p = &a->controls->view;
     // A positive offset brings the lyrics in earlier.
-    double t = lyric_clock(a) + p->lyric_offset / 1000.0;
+    double t = lyric_clock(a) + p->lyric_offset / 1000.0, ms = t * 1000;
     bool timed = lyrics_time(a, 0) >= 0;
     int now = timed ? verse_now(a, t) : -1;
     // Draw every frame from just before the next line is due, so it turns
@@ -1774,10 +1986,19 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
     g->clip_bottom = y + h;
     int fade[4] = {pixels(a, y + 16), pixels(a, y + 64), pixels(a, y + h - 64), pixels(a, y + h - 16)};
     struct motion *m = a->motion;
+    // Lines away from the singer go soft, more the further they are.
+    bool soften = timed && now >= 0 && !p->sharp_lyrics && !a->legacy;
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
         int top = rest + v->top - scroll;
         if (top + v->height < y || top > y + h) continue;
+        if (v->credit) {
+            struct sweep k = {1 << 24, 1, 120, 120, {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
+            for (int r = 0; r < v->rows; r++)
+                sweep_text(a, pixels(a, x), pixels(a, top + (r + 1) * line * 45 / 100), lay.row[v->row + r],
+                           lay.row_end[v->row + r], device * 42 / 100, &k);
+            continue;
+        }
         // How far the scroll has arrived at this verse: 1 at rest on it.
         float on = 0;
         if (j == now) {
@@ -1787,17 +2008,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             int span = lay.verse[now].top - v->top;
             if (j == now - 1) on = port_clamp(1 - (float)(scroll - v->top) / (float)(span ? span : 1), 0, 1);
         }
-        double start = v->lyric < 0 ? 0 : lyrics_time(a, v->lyric);
-        double end = v->lyric < 0 ? lyrics_time(a, 0) : verse_end(a, v->lyric);
-        // Sung lines take their own length, not the silence after them.
-        if (!v->dots && v->lyric >= 0) {
-            int chars = 0;
-            for (int r = 0; r < v->rows; r++) chars += (int)(lay.row_end[v->row + r] - lay.row[v->row + r]);
-            end = fmin(end, start + .6 + .085 * chars);
-        }
-        float progress = j < now ? 1 : j > now || end <= start ? 0 : port_clamp((float)((t - start) / (end - start)), 0, 1);
-        if (j == now && a->playing && progress > 0 && progress < 1) moving = true;
-        bool hot = m && v->lyric >= 0 && motion_same(m->hot, LYRICS_LINE, v->lyric, x + 8, top + v->height / 2);
+        bool hot = m && v->lyric >= 0 && !v->after &&
+                   motion_same(m->hot, LYRICS_LINE, v->lyric, x + 8, top + v->height / 2);
         int base = !timed ? 205 : j < now ? (CONTRAST ? 170 : 105) : CONTRAST ? 180 : 125;
         if (hot) base = 215;
         // Sung lines can leave: the last one fades as the next arrives.
@@ -1806,25 +2018,46 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             base = 0;
         }
         if (v->dots) {
+            float progress = j < now ? 1 : j > now || v->end <= v->start ? 0
+                           : port_clamp((float)((ms - v->start) / (v->end - v->start)), 0, 1);
             if (j == now && a->playing) moving = true;
             // Shapes take the column's edge fade at their centre.
             int mid = top + line / 2, near = mid - y < y + h - mid ? mid - y : y + h - mid;
             int shown = clamp((near - 16) * 255 / 48, 0, 255);
             if (shown) dots(a, x, top, line, on, progress, shown);
-        } else {
-            int total = 0;
-            for (int r = 0; r < v->rows; r++) total += lay.row_width[v->row + r];
-            int edge = device * 9 / 10;
-            int lit = (int)lroundf(-edge + progress * (total + edge));
-            struct sweep k = {0, edge, base + (int)lroundf((255 - base) * on), base,
+            continue;
+        }
+        int radius = 0;
+        if (soften && j != now && !hot) {
+            int away = abs(j - now) < 3 ? abs(j - now) : 3;
+            radius = away * device / 40;
+        }
+        int bright = base + (int)lroundf((255 - base) * on);
+        // Words settle back once the line is over.
+        float settle = j > now ? 1 : port_clamp((float)((ms - v->end - 150) / 450), 0, 1);
+        if (j == now && a->playing && ms < v->end + 900) moving = true;
+        if (j == now - 1 && a->playing && settle < 1) moving = true;
+        int left = pixels(a, x), span = pixels(a, wrap);
+        if (!v->words) {
+            // Static lyrics, or a line not reached: whole rows.
+            struct sweep k = {timed ? -device : 1 << 24, device * 9 / 10, bright, base,
                               {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
-            int done = 0;
+            if (j < now) k.lit = 1 << 24;
             for (int r = 0; r < v->rows; r++) {
-                int i = v->row + r;
-                k.lit = lit - done;
-                int baseline = pixels(a, top + r * line + size);
-                sweep_text(a, pixels(a, x), baseline, lay.row[i], lay.row_end[i], device, &k);
-                done += lay.row_width[i];
+                int i = v->row + r, at = v->opposite ? left + span - lay.row_width[i] : left;
+                soft_text(a, at, pixels(a, top + r * line + size), lay.row[i], lay.row_end[i], device, k, radius);
+            }
+        } else {
+            for (int k = v->word; k < v->word + v->words; k++) {
+                const struct laid *d = &lay.word[k];
+                bool bg = d->bg;
+                int r = d->row - (bg ? v->bg_row : v->row);
+                int at = (v->opposite ? left + span - lay.row_width[d->row] : left) + d->x;
+                int baseline = bg ? pixels(a, top + v->bg_top + r * line * 62 / 100 + size * 62 / 100)
+                                  : pixels(a, top + r * line + size);
+                double clock = j < now ? fmax(ms, d->end) : j > now ? fmin(ms, d->ms - 1) : ms;
+                sung_word(a, d, at, baseline, bg ? small : device, clock, settle, bg ? bright * 8 / 10 : bright,
+                          bg ? base * 8 / 10 : base, fade, radius);
             }
         }
         if (hot && timed && !p->no_times) {

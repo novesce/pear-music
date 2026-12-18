@@ -15,9 +15,9 @@ struct preferences {
     // Interface options. Most are stored the other way round so that an
     // empty settings file means the defaults.
     bool docked_player, small_titles, header_right, plain_menus, adaptive;
-    bool drop_sung, no_times, hide_empty, bold, contrast;
+    bool drop_sung, no_times, hide_empty, bold, contrast, sharp_lyrics;
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
-    bool autoplay, natural_volume, legacy, no_auto_lyrics;
+    bool autoplay, natural_volume, legacy, no_auto_lyrics, share_media_keys;
     int volume_step; // 2, 5 or 10 percent
     char filter[96];
     json_t *profiles, *desktop_profiles;
@@ -76,6 +76,8 @@ enum preference_id {
     PR_VOLUME_STEP, // three steps follow
     PR_LEGACY = PR_VOLUME_STEP + 3,
     PR_AUTO_LYRICS,
+    PR_MEDIA_KEYS,
+    PR_SOFT_LYRICS,
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,
