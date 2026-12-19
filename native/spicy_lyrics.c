@@ -812,6 +812,15 @@ double sl_spring_blur_px(int line_distance) {
     return b > SL_BLUR_MAX_PX ? SL_BLUR_MAX_PX : b;
 }
 
+double sl_spring_line_scale(enum sl_line_state state, double ms, double start_ms, double end_ms) {
+    // Mixed.css:680-706 — 0.2s cubic-bezier(0.37, 0, 0.63, 1) between 1.0 and 1.05.
+    if (state == SL_NOT_SUNG) return 1.0;
+    double on = 1.0 + 0.05 * sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (ms - start_ms) / 200.0);
+    if (state == SL_ACTIVE) return on;
+    double was = 1.0 + 0.05 * sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (end_ms - start_ms) / 200.0);
+    return was + (1.0 - was) * sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (ms - end_ms) / 200.0);
+}
+
 // ---- Bloom renderer exact math ----
 double sl_bloom_lift(double elapsed_ms) {
     if (elapsed_ms <= 0.0) return 0.0;
@@ -843,14 +852,16 @@ double sl_bloom_sung_alpha(enum sl_line_state state, double ms, double start_ms,
 }
 
 double sl_bloom_line_scale(enum sl_line_state state, double ms, double start_ms, double end_ms, bool bloom_focus) {
-    // Bloom lines scale 0.98 -> 1.0 (0.5s enter, 0.35s exit, cubic-bezier(0.22, 1, 0.36, 1)).
+    // Mixed.css:1737-1748 — scale 0.98 -> 1.0, cubic-bezier(0.4, 0.1, 0, 1),
+    // 0.5s enter with 0.15s delay, 0.35s exit with 0.05s delay.
     if (state == SL_ACTIVE || bloom_focus) {
-        double e = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, (ms - start_ms) / SL_BLOOM_LINE_ENTER_MS);
-        return 0.98 + 0.02 * e;
+        double u = (ms - start_ms - 150.0) / SL_BLOOM_LINE_ENTER_MS;
+        return 0.98 + 0.02 * sl_cubic_bezier(0.4, 0.1, 0.0, 1.0, u);
     }
     if (state == SL_SUNG) {
-        double e = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, (ms - end_ms) / SL_BLOOM_LINE_EXIT_MS);
-        return 1.0 - 0.02 * e;
+        double was = 0.98 + 0.02 * sl_cubic_bezier(0.4, 0.1, 0.0, 1.0, (end_ms - start_ms - 150.0) / SL_BLOOM_LINE_ENTER_MS);
+        double u = (ms - end_ms - 50.0) / SL_BLOOM_LINE_EXIT_MS;
+        return was + (0.98 - was) * sl_cubic_bezier(0.4, 0.1, 0.0, 1.0, u);
     }
     return 0.98;
 }
@@ -1163,7 +1174,9 @@ void sl_scroll_user_wheel(struct sl_scroll_controller *sc, double delta_px, doub
     sc->user_scrolling = true;
     sc->last_user_scroll_ms = now_ms;
     sc->user_offset_px += delta_px;
+    sc->force_glide = false;
     sc->cascade_active = false;
+    memset(sc->cascade_row_active, 0, sizeof sc->cascade_row_active);
 }
 
 void sl_scroll_resume(struct sl_scroll_controller *sc, double now_ms) {
@@ -1174,34 +1187,60 @@ void sl_scroll_resume(struct sl_scroll_controller *sc, double now_ms) {
     sc->scroll_to_active_dir = 0;
 }
 
-void sl_scroll_cascade_trigger(struct sl_scroll_controller *sc, int anchor_row, int row_count, double delta_y,
-                               double viewport_h, double now_ms) {
+void sl_scroll_cascade_trigger(struct sl_scroll_controller *sc, int anchor_row, int row_count,
+                               double from_y, double to_y, double viewport_h, double now_ms,
+                               bool timed_mode, double bloom_duration_ms,
+                               const double *row_bottom_y) {
     if (row_count <= 0 || viewport_h <= 0.0) return;
-    if (fabs(delta_y) > viewport_h * SL_CASCADE_MAX_JUMP || fabs(delta_y) < 0.5) {
+    double delta_y = to_y - from_y;
+    if (fabs(delta_y) < 0.5) return;
+    if (fabs(delta_y) > viewport_h * SL_CASCADE_MAX_JUMP) {
         sc->cascade_active = false;
+        memset(sc->cascade_row_active, 0, sizeof sc->cascade_row_active);
         return;
     }
     if (row_count > SL_CASCADE_MAX_ROWS) row_count = SL_CASCADE_MAX_ROWS;
+    static const double bloom_delays[4] = {25.0, 44.0, 56.0, 63.0};
+    double delay = 0.0;
+    double step = SL_CASCADE_STEP_MS;
+    double dur = bloom_duration_ms > 1.0 ? bloom_duration_ms : SL_BLOOM_SCROLL_MAX_MS;
+
     sc->cascade_active = true;
+    sc->cascade_timed = timed_mode;
     sc->cascade_anchor = anchor_row;
-    sc->cascade_trigger_ms = now_ms;
+    sc->cascade_scroll = to_y;
     sc->cascade_last_ms = now_ms;
 
     for (int i = 0; i < row_count; i++) {
-        // Carry existing offset cleanly when retargeted mid-ripple.
-        sc->cascade_offset[i] += delta_y;
-        int dist = i - anchor_row;
-        if (dist <= 0) {
-            sc->cascade_delay[i] = 0.0;
+        double cur_p = sc->cascade_row_active[i] ? sc->cascade_p[i] : from_y;
+        sc->cascade_row_active[i] = true;
+        sc->cascade_p[i] = cur_p;
+
+        if (timed_mode) {
+            int below = i - anchor_row;
+            double d = below > 0 ? bloom_delays[(below > 4 ? 4 : below) - 1] : 0.0;
+            sc->cascade_v[i] = 0.0;
+            sc->cascade_goal[i] = to_y;
+            sc->cascade_next[i] = to_y;
+            sc->cascade_tween_from[i] = cur_p;
+            sc->cascade_at[i] = now_ms + d;
+            sc->cascade_tween_dur[i] = dur;
         } else {
-            double delay = 0.0;
-            double step = SL_CASCADE_STEP_MS;
-            for (int k = 0; k < dist; k++) {
+            sc->cascade_tween_dur[i] = 0.0;
+            if (row_bottom_y && (row_bottom_y[i] - from_y <= 0.0)) {
+                sc->cascade_goal[i] = to_y;
+                sc->cascade_next[i] = to_y;
+                sc->cascade_at[i] = 0.0;
+            } else {
+                sc->cascade_next[i] = to_y;
+                sc->cascade_at[i] = now_ms + delay;
                 delay += step;
-                step *= SL_CASCADE_STEP_FALLOFF;
+                if (i >= anchor_row) step *= SL_CASCADE_STEP_FALLOFF;
             }
-            sc->cascade_delay[i] = delay;
         }
+    }
+    for (int i = row_count; i < SL_CASCADE_MAX_ROWS; i++) {
+        sc->cascade_row_active[i] = false;
     }
 }
 
@@ -1214,29 +1253,45 @@ bool sl_scroll_cascade_step(struct sl_scroll_controller *sc, int row_count, doub
     sc->cascade_last_ms = now_ms;
 
     bool any_moving = false;
-    double age_ms = now_ms - sc->cascade_trigger_ms;
     for (int i = 0; i < row_count; i++) {
-        if (age_ms < sc->cascade_delay[i]) {
-            any_moving = true;
+        if (!sc->cascade_row_active[i]) continue;
+        if (sc->cascade_tween_dur[i] > 0.0) {
+            double u = sl_clamp((now_ms - sc->cascade_at[i]) / sc->cascade_tween_dur[i], 0.0, 1.0);
+            double e = sl_cubic_bezier(0.4, 0.1, 0.0, 1.0, u);
+            sc->cascade_p[i] = sc->cascade_tween_from[i] + (sc->cascade_goal[i] - sc->cascade_tween_from[i]) * e;
+            if (u >= 1.0 && sc->cascade_goal[i] == sc->cascade_scroll) {
+                sc->cascade_p[i] = sc->cascade_goal[i];
+                sc->cascade_row_active[i] = false;
+            } else {
+                any_moving = true;
+            }
             continue;
+        }
+        if (sc->cascade_at[i] > 0.0 && now_ms >= sc->cascade_at[i]) {
+            sc->cascade_goal[i] = sc->cascade_next[i];
+            sc->cascade_at[i] = 0.0;
         }
         double rem = elapsed;
         while (rem > 0.0) {
             double dt = rem > SL_CASCADE_MAX_STEP ? SL_CASCADE_MAX_STEP : rem;
             struct sl_spring sp;
-            sl_spring_init(&sp, sc->cascade_offset[i], SL_CASCADE_FREQUENCY, 1.0, 0.0);
-            sp.v = sc->cascade_vel[i];
+            sl_spring_init(&sp, sc->cascade_p[i], SL_CASCADE_FREQUENCY, 1.0, sc->cascade_goal[i]);
+            sp.v = sc->cascade_v[i];
             sl_spring_step(&sp, dt);
-            sc->cascade_offset[i] = sp.p;
-            sc->cascade_vel[i] = sp.v;
+            sc->cascade_p[i] = sp.p;
+            sc->cascade_v[i] = sp.v;
             rem -= dt;
         }
-        if (fabs(sc->cascade_offset[i]) > SL_CASCADE_SETTLE_PX ||
-            fabs(sc->cascade_vel[i]) > SL_CASCADE_SETTLE_SPEED) {
-            any_moving = true;
+        bool home = sc->cascade_at[i] == 0.0 &&
+                    sc->cascade_goal[i] == sc->cascade_scroll &&
+                    fabs(sc->cascade_p[i] - sc->cascade_goal[i]) < SL_CASCADE_SETTLE_PX &&
+                    fabs(sc->cascade_v[i]) < SL_CASCADE_SETTLE_SPEED;
+        if (home) {
+            sc->cascade_p[i] = sc->cascade_goal[i];
+            sc->cascade_v[i] = 0.0;
+            sc->cascade_row_active[i] = false;
         } else {
-            sc->cascade_offset[i] = 0.0;
-            sc->cascade_vel[i] = 0.0;
+            any_moving = true;
         }
     }
     if (!any_moving) sc->cascade_active = false;
@@ -1244,6 +1299,6 @@ bool sl_scroll_cascade_step(struct sl_scroll_controller *sc, int row_count, doub
 }
 
 double sl_scroll_cascade_row_offset(const struct sl_scroll_controller *sc, int row) {
-    if (!sc->cascade_active || row < 0 || row >= SL_CASCADE_MAX_ROWS) return 0.0;
-    return sc->cascade_offset[row];
+    if (!sc->cascade_active || row < 0 || row >= SL_CASCADE_MAX_ROWS || !sc->cascade_row_active[row]) return 0.0;
+    return sc->cascade_scroll - sc->cascade_p[row];
 }

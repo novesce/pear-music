@@ -102,8 +102,8 @@
 
 // Renderer style & romanization display modes
 enum sl_style {
-    SL_STYLE_BLOOM = 0,
-    SL_STYLE_SPRING = 1
+    SL_STYLE_SPRING = 0,
+    SL_STYLE_BLOOM = 1
 };
 
 enum sl_roman_mode {
@@ -289,6 +289,7 @@ double sl_spring_line_opacity(enum sl_line_state state, double ms, double start_
 double sl_spring_dot_open(double ms, double start_ms, double end_ms);
 double sl_spring_dot_room(double ms, double start_ms, double end_ms);
 double sl_spring_blur_px(int line_distance);
+double sl_spring_line_scale(enum sl_line_state state, double ms, double start_ms, double end_ms);
 
 // ---- Bloom renderer exact math ----
 double sl_bloom_lift(double elapsed_ms);
@@ -354,7 +355,7 @@ struct sl_scroll_line {
 int sl_pick_scroll_line(const struct sl_scroll_line *lines, int count, double position_ms);
 
 // Persistent smooth-scroll & Bloom cascade ripple state.
-enum { SL_CASCADE_MAX_ROWS = 256 };
+enum { SL_CASCADE_MAX_ROWS = 1026 };
 struct sl_scroll_controller {
     // Persistent 1 Hz critically-damped spring (velocity preserved on retarget)
     struct sl_spring smooth_spring;
@@ -379,24 +380,33 @@ struct sl_scroll_controller {
     double last_user_scroll_ms;
     double user_offset_px; // manual scroll offset added to auto target
     int scroll_to_active_dir; // -1 = above, 0 = hidden, +1 = below
+    bool force_glide; // smooth 1Hz spring return from "Scroll to Active"
+    bool snap_next;   // immediate snap after explicit seek/line click
 
-    // Bloom cascade ripple (per-row offset & velocity)
+    // Bloom cascade ripple (matches LyricsVirtualizer.ts _cascadeRows)
     bool cascade_active;
+    bool cascade_timed;
     int cascade_anchor;
+    double cascade_scroll; // base scroll position the list snapped to
     double cascade_last_ms;
-    double cascade_trigger_ms;
-    double cascade_offset[SL_CASCADE_MAX_ROWS];
-    double cascade_vel[SL_CASCADE_MAX_ROWS];
-    double cascade_delay[SL_CASCADE_MAX_ROWS];
-    double cascade_last_base_y;
+    double cascade_p[SL_CASCADE_MAX_ROWS];
+    double cascade_v[SL_CASCADE_MAX_ROWS];
+    double cascade_goal[SL_CASCADE_MAX_ROWS];
+    double cascade_next[SL_CASCADE_MAX_ROWS];
+    double cascade_at[SL_CASCADE_MAX_ROWS];
+    double cascade_tween_from[SL_CASCADE_MAX_ROWS];
+    double cascade_tween_dur[SL_CASCADE_MAX_ROWS];
+    bool cascade_row_active[SL_CASCADE_MAX_ROWS];
 };
 
 void sl_scroll_reset(struct sl_scroll_controller *sc);
 void sl_scroll_user_wheel(struct sl_scroll_controller *sc, double delta_px, double now_ms);
 void sl_scroll_resume(struct sl_scroll_controller *sc, double now_ms);
-// Trigger a Bloom cascade ripple for a line move of delta_y px.
-void sl_scroll_cascade_trigger(struct sl_scroll_controller *sc, int anchor_row, int row_count, double delta_y,
-                               double viewport_h, double now_ms);
+// Trigger a Bloom cascade ripple when base scroll jumps from from_y to to_y.
+void sl_scroll_cascade_trigger(struct sl_scroll_controller *sc, int anchor_row, int row_count,
+                               double from_y, double to_y, double viewport_h, double now_ms,
+                               bool timed_mode, double bloom_duration_ms,
+                               const double *row_bottom_y);
 bool sl_scroll_cascade_step(struct sl_scroll_controller *sc, int row_count, double now_ms);
 double sl_scroll_cascade_row_offset(const struct sl_scroll_controller *sc, int row);
 
@@ -404,6 +414,8 @@ double sl_scroll_cascade_row_offset(const struct sl_scroll_controller *sc, int r
 struct app;
 void lyrics_ui_wheel(double delta_px);
 void lyrics_ui_scroll_active(void);
+void lyrics_ui_seek(struct app *a, double target_s);
 bool lyrics_ui_visible(const struct app *);
+bool lyrics_ui_contains(const struct app *, int ux, int uy);
 
 #endif // PEAR_SPICY_LYRICS_H

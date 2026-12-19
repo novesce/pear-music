@@ -238,15 +238,82 @@ static void test_bloom_and_scroll(void) {
     assert(sl_pick_scroll_line(lines, 4, 3600.0) == 2);
     assert(sl_pick_scroll_line(lines, 5, 9000.0) == -1);
 
-    // Bloom cascade ripple triggers & settles cleanly.
+    // Renderer style enum matches Spicy Lyrics default (Spring = 0, Bloom = 1).
+    assert(SL_STYLE_SPRING == 0 && SL_STYLE_BLOOM == 1);
+
+    // Bloom line-scale delays: 150ms enter delay, 50ms exit delay (Mixed.css:1737-1748).
+    assert(approx(sl_bloom_line_scale(SL_NOT_SUNG, 0, 1000, 3000, false), 0.98, 1e-6));
+    assert(approx(sl_bloom_line_scale(SL_ACTIVE, 1100, 1000, 3000, false), 0.98, 1e-6));
+    assert(sl_bloom_line_scale(SL_ACTIVE, 1300, 1000, 3000, false) > 0.985);
+    assert(approx(sl_bloom_line_scale(SL_ACTIVE, 1700, 1000, 3000, false), 1.0, 1e-6));
+    assert(approx(sl_bloom_line_scale(SL_SUNG, 3040, 1000, 3000, false), 1.0, 1e-6));
+    assert(sl_bloom_line_scale(SL_SUNG, 3150, 1000, 3000, false) < 0.999);
+    assert(approx(sl_bloom_line_scale(SL_SUNG, 3450, 1000, 3000, false), 0.98, 1e-6));
+
+    // Spring line-scale smooth ease: 1.0 <-> 1.05 over 200ms (Mixed.css:680-706).
+    assert(approx(sl_spring_line_scale(SL_NOT_SUNG, 0, 1000, 3000), 1.0, 1e-6));
+    assert(approx(sl_spring_line_scale(SL_ACTIVE, 1000, 1000, 3000), 1.0, 1e-6));
+    double mid_s = sl_spring_line_scale(SL_ACTIVE, 1100, 1000, 3000);
+    assert(mid_s > 1.01 && mid_s < 1.04);
+    assert(approx(sl_spring_line_scale(SL_ACTIVE, 1250, 1000, 3000), 1.05, 1e-6));
+    double mid_exit = sl_spring_line_scale(SL_SUNG, 3100, 1000, 3000);
+    assert(mid_exit > 1.01 && mid_exit < 1.04);
+    assert(approx(sl_spring_line_scale(SL_SUNG, 3250, 1000, 3000), 1.0, 1e-6));
+
+    // Bloom LineSweep pixel edge math: before word starts, (edge - half) - x <= -fade_px (0% lit).
+    {
+        struct sl_sweep_span sw[2] = {
+            {.x = 10, .w = 80, .reach = 0.25, .row_start = true, .row_end = false, .start_ms = 100, .end_ms = 600},
+            {.x = 110, .w = 90, .reach = 1.0, .row_start = false, .row_end = true, .start_ms = 600, .end_ms = 1100},
+        };
+        double fade_px = 40.0, half = fade_px * 0.5, e2[2];
+        sl_bloom_sweep_update(2, sw, fade_px, 0.0, e2);
+        assert(!isfinite(e2[0]) && !isfinite(e2[1]));
+        sl_bloom_sweep_update(2, sw, fade_px, 101.0, e2);
+        double lit_start = (e2[0] - half) - sw[0].x;
+        assert(lit_start <= -fade_px + 1.0); // essentially 0% lit at word start
+        sl_bloom_sweep_update(2, sw, fade_px, 350.0, e2);
+        double lit_mid = (e2[0] - half) - sw[0].x;
+        assert(lit_mid > -fade_px && lit_mid < sw[0].w);
+        sl_bloom_sweep_update(2, sw, fade_px, 1100.0 + SL_BLOOM_SWEEP_RUSH_MS, e2);
+        double lit_end = (e2[1] - half) - sw[1].x;
+        assert(lit_end >= sw[1].w - 1e-6); // 100% lit after end + rush
+    }
+
+    // Bloom timed cascade: frame-0 zero-jump invariant + [25, 44, 56, 63]ms row stagger below anchor.
     struct sl_scroll_controller sc;
     sl_scroll_reset(&sc);
-    sl_scroll_cascade_trigger(&sc, 1, 5, 80.0, 600.0, 1000.0);
-    assert(sc.cascade_active);
-    assert(sc.cascade_delay[1] == 0.0 && sc.cascade_delay[2] == 42.0);
-    assert(approx(sc.cascade_delay[3], 42.0 + 42.0 * 0.9, 1e-6));
-    assert(sl_scroll_cascade_step(&sc, 5, 1050.0));
-    for (int i = 1; i <= 40; i++) sl_scroll_cascade_step(&sc, 5, 1050.0 + i * 50.0);
+    double row_bot[6] = {-20, 80, 160, 240, 320, 400};
+    sl_scroll_cascade_trigger(&sc, 1, 6, 100.0, 180.0, 600.0, 1000.0, true, 600.0, row_bot);
+    assert(sc.cascade_active && sc.cascade_timed);
+    for (int i = 0; i < 6; i++) {
+        // At t=trigger, base scroll snapped to 180 and offset is +(180-100)=+80 -> ZERO jump!
+        assert(approx(sl_scroll_cascade_row_offset(&sc, i), 80.0, 1e-9));
+    }
+    assert(approx(sc.cascade_at[0], 1000.0, 1e-9));
+    assert(approx(sc.cascade_at[1], 1000.0, 1e-9));
+    assert(approx(sc.cascade_at[2], 1025.0, 1e-9));
+    assert(approx(sc.cascade_at[3], 1044.0, 1e-9));
+    assert(approx(sc.cascade_at[4], 1056.0, 1e-9));
+    assert(approx(sc.cascade_at[5], 1063.0, 1e-9));
+    // Mid-flight: anchor row has moved while delayed rows still hold or trail.
+    assert(sl_scroll_cascade_step(&sc, 6, 1100.0));
+    assert(sl_scroll_cascade_row_offset(&sc, 1) < sl_scroll_cascade_row_offset(&sc, 5));
+    for (int i = 1; i <= 20; i++) sl_scroll_cascade_step(&sc, 6, 1100.0 + i * 50.0);
+    assert(!sc.cascade_active);
+    for (int i = 0; i < 6; i++) assert(approx(sl_scroll_cascade_row_offset(&sc, i), 0.0, 1e-9));
+
+    // Bloom Fade-Away spring ripple: frame-0 zero-jump invariant + row above viewport snaps immediately.
+    sl_scroll_reset(&sc);
+    sl_scroll_cascade_trigger(&sc, 2, 6, 100.0, 180.0, 600.0, 1000.0, false, 0.0, row_bot);
+    assert(sc.cascade_active && !sc.cascade_timed);
+    for (int i = 0; i < 6; i++) assert(approx(sl_scroll_cascade_row_offset(&sc, i), 80.0, 1e-9));
+    assert(sc.cascade_at[0] == 0.0 && sc.cascade_at[1] == 0.0); // row_bot <= from_y (100)
+    assert(approx(sc.cascade_at[2], 1000.0, 1e-9));
+    assert(approx(sc.cascade_at[3], 1042.0, 1e-9));
+    assert(approx(sc.cascade_at[4], 1042.0 + 42.0 * 0.9, 1e-6));
+    assert(sl_scroll_cascade_step(&sc, 6, 1050.0));
+    for (int i = 1; i <= 40; i++) sl_scroll_cascade_step(&sc, 6, 1050.0 + i * 50.0);
     assert(!sc.cascade_active);
 
     // Bloom RefreshedDots.

@@ -2,7 +2,6 @@
 #include "app.h"
 #include "controls.h"
 #include "motion.h"
-#include "lyric_motion.h"
 #include "spicy_lyrics.h"
 #include "scroll.h"
 #include "library.h"
@@ -1925,13 +1924,14 @@ static void sweep_text(struct app *a, int left, int baseline, const char *s, con
 enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6, LAID = 8192 };
 struct verse {
     int row, rows, height, top;  // first row, row count, layout height, offset in the column
-    int bg_row, bg_rows, bg_top; // background vocal rows and their offset in the verse
     int roman_row, roman_rows, roman_top; // romanization / transliteration rows (0.6em)
     int trans_row, trans_rows, trans_top; // translation rows (0.55em)
     int word, words;             // its laid-out words
-    int start, end;              // ms it is sung, or its rest lasts
+    int start, end, lead_end;    // ms it is sung (end may extend to next line in Bloom/drop_sung)
     int lead_word_start;         // ms first lead word starts (for ScrollTarget.ts)
     short lyric;                 // index into the lyrics, -1 for the opening dots
+    short parent_verse;          // -1 unless is_bg; index of parent lead verse
+    bool is_bg;
     bool dots, after, opposite, credit, rtl;
 };
 // A word or syllable in its row: x and width in device pixels from the
@@ -1952,7 +1952,7 @@ struct laid {
     int part_ms[8];
 };
 static struct {
-    uint64_t key;
+    uint64_t key, content_key;
     int count, verses, laid;
     struct verse verse[VERSES + 2];
     const char *row[VERSE_ROWS], *row_end[VERSE_ROWS];
@@ -1965,16 +1965,169 @@ static uint64_t sl_last_track_key;
 static double sl_last_report_wall_ms;
 static double sl_last_report_pos;
 static bool sl_last_report_playing;
+static bool frame_clock_ready;
+static double frame_clock_s;
+static bool lyrics_col_drawn;
+static int lyrics_col_x, lyrics_col_y, lyrics_col_w, lyrics_col_h;
+static int sl_bloom_focus_verse = -1;
+static double sl_bloom_focus_at_ms;
+
+// Persistent Fraktality Spring animation pools (zero per-frame heap allocation).
+enum { SL_LETTER_POOL = 16, SL_DOT_POOL = 8, SL_LINE_GLOW_POOL = 8 };
+static struct {
+    uint32_t gen;
+    bool valid;
+    double last_wall_ms;
+    double last_pos_ms;
+    double dt_s;
+    uint64_t use_clock;
+    struct {
+        uint32_t gen;
+        struct sl_spring scale, y, glow;
+    } word[LAID];
+    struct {
+        uint32_t gen;
+        int laid_idx;
+        uint64_t used;
+        struct sl_spring scale[SL_FLAME_MAX], y[SL_FLAME_MAX], glow[SL_FLAME_MAX];
+    } letter_pool[SL_LETTER_POOL];
+    struct {
+        uint32_t gen;
+        int verse_idx;
+        uint64_t used;
+        struct sl_spring scale[3], y[3], glow[3], opacity[3];
+    } dot_pool[SL_DOT_POOL];
+    struct {
+        uint32_t gen;
+        int verse_idx;
+        uint64_t used;
+        struct sl_spring glow;
+    } line_glow_pool[SL_LINE_GLOW_POOL];
+    struct {
+        uint32_t gen;
+        float open;
+        bool want_open;
+        bool anim_active;
+        double anim_start_ms;
+        float anim_from;
+    } bg_pop[VERSES + 2];
+} sl_anim = {.gen = 1};
+
+static void sl_anim_reset(void) {
+    sl_anim.gen++;
+    if (!sl_anim.gen) {
+        memset(&sl_anim, 0, sizeof sl_anim);
+        sl_anim.gen = 1;
+    }
+    sl_anim.valid = false;
+    sl_anim.dt_s = 0.0;
+    sl_bloom_focus_verse = -1;
+    sl_bloom_focus_at_ms = 0.0;
+}
+
+static int sl_letter_slot(int laid_idx) {
+    int free_i = -1, lru_i = 0;
+    uint64_t lru_t = UINT64_MAX;
+    for (int i = 0; i < SL_LETTER_POOL; i++) {
+        if (sl_anim.letter_pool[i].gen == sl_anim.gen && sl_anim.letter_pool[i].laid_idx == laid_idx) {
+            sl_anim.letter_pool[i].used = ++sl_anim.use_clock;
+            return i;
+        }
+        if (sl_anim.letter_pool[i].gen != sl_anim.gen && free_i < 0) free_i = i;
+        if (sl_anim.letter_pool[i].used < lru_t) lru_t = sl_anim.letter_pool[i].used, lru_i = i;
+    }
+    int slot = free_i >= 0 ? free_i : lru_i;
+    sl_anim.letter_pool[slot].gen = 0;
+    sl_anim.letter_pool[slot].laid_idx = laid_idx;
+    sl_anim.letter_pool[slot].used = ++sl_anim.use_clock;
+    return slot;
+}
+
+static int sl_dot_slot(int verse_idx) {
+    int free_i = -1, lru_i = 0;
+    uint64_t lru_t = UINT64_MAX;
+    for (int i = 0; i < SL_DOT_POOL; i++) {
+        if (sl_anim.dot_pool[i].gen == sl_anim.gen && sl_anim.dot_pool[i].verse_idx == verse_idx) {
+            sl_anim.dot_pool[i].used = ++sl_anim.use_clock;
+            return i;
+        }
+        if (sl_anim.dot_pool[i].gen != sl_anim.gen && free_i < 0) free_i = i;
+        if (sl_anim.dot_pool[i].used < lru_t) lru_t = sl_anim.dot_pool[i].used, lru_i = i;
+    }
+    int slot = free_i >= 0 ? free_i : lru_i;
+    sl_anim.dot_pool[slot].gen = 0;
+    sl_anim.dot_pool[slot].verse_idx = verse_idx;
+    sl_anim.dot_pool[slot].used = ++sl_anim.use_clock;
+    return slot;
+}
+
+static int sl_line_glow_slot(int verse_idx) {
+    int free_i = -1, lru_i = 0;
+    uint64_t lru_t = UINT64_MAX;
+    for (int i = 0; i < SL_LINE_GLOW_POOL; i++) {
+        if (sl_anim.line_glow_pool[i].gen == sl_anim.gen && sl_anim.line_glow_pool[i].verse_idx == verse_idx) {
+            sl_anim.line_glow_pool[i].used = ++sl_anim.use_clock;
+            return i;
+        }
+        if (sl_anim.line_glow_pool[i].gen != sl_anim.gen && free_i < 0) free_i = i;
+        if (sl_anim.line_glow_pool[i].used < lru_t) lru_t = sl_anim.line_glow_pool[i].used, lru_i = i;
+    }
+    int slot = free_i >= 0 ? free_i : lru_i;
+    sl_anim.line_glow_pool[slot].gen = 0;
+    sl_anim.line_glow_pool[slot].verse_idx = verse_idx;
+    sl_anim.line_glow_pool[slot].used = ++sl_anim.use_clock;
+    return slot;
+}
 
 void lyrics_ui_wheel(double delta_px) {
     sl_scroll_user_wheel(&sl_scroll, delta_px, sl_now_ms());
 }
 void lyrics_ui_scroll_active(void) {
     sl_scroll_resume(&sl_scroll, sl_now_ms());
+    sl_scroll.force_glide = true;
+}
+static uint64_t song_track_key(const struct app *a);
+void lyrics_ui_seek(struct app *a, double target_s) {
+    if (!a) return;
+    if (a->duration > 0) target_s = sl_clamp(target_s, 0.0, a->duration);
+    if (target_s < 0.0) target_s = 0.0;
+    double now_wall = sl_now_ms();
+    uint64_t tkey = song_track_key(a);
+    a->position = target_s;
+    a->position_wall_ms = now_wall;
+    a->seekbar.target = target_s;
+    a->seekbar.dragging = false;
+    a->seekbar.until = a->duration > 0 ? seekbar_now() + SEEKBAR_HOLD_MS : 0;
+
+    sl_clock_reset(&sl_sync);
+    sl_clock_sample(&sl_sync, tkey, target_s * 1000.0, now_wall, NAN, a->playing);
+    sl_sync.has_pred = true;
+    sl_sync.pred_track = tkey;
+    sl_sync.pred_pos_ms = target_s * 1000.0 + (a->playing ? SL_PROGRESS_POSITION_OFFSET_MS : 0.0);
+    sl_sync.pred_at_ms = now_wall;
+    sl_last_track_key = tkey;
+    sl_last_report_pos = target_s;
+    sl_last_report_wall_ms = now_wall;
+    sl_last_report_playing = a->playing;
+
+    sl_scroll_resume(&sl_scroll, now_wall);
+    sl_scroll.cascade_active = false;
+    memset(sl_scroll.cascade_row_active, 0, sizeof sl_scroll.cascade_row_active);
+    sl_scroll.force_glide = false;
+    sl_scroll.snap_next = true;
+    sl_scroll.last_position_ms = target_s * 1000.0;
+    sl_anim_reset();
+    frame_clock_ready = false;
+    a->dirty = true;
 }
 bool lyrics_ui_visible(const struct app *a) {
     if (!a || !a->controls || !a->have_song || !lyrics_count(a)) return false;
-    return a->controls->sheet == IMMERSIVE || a->controls->view.lyrics;
+    return a->controls->sheet == IMMERSIVE || a->controls->sheet == WORDS || a->controls->view.lyrics;
+}
+bool lyrics_ui_contains(const struct app *a, int ux, int uy) {
+    if (!lyrics_ui_visible(a) || !lyrics_col_drawn) return false;
+    return ux >= lyrics_col_x - 16 && ux <= lyrics_col_x + lyrics_col_w + 16 &&
+           uy >= lyrics_col_y - 16 && uy <= lyrics_col_y + lyrics_col_h + 16;
 }
 static bool blank(const char *s) {
     while (*s == ' ' || *s == '\t') s++;
@@ -2181,48 +2334,68 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
 static void lay_out(struct app *a, int width, int size, int line, int gap) {
     int n = lyrics_count(a);
     const char *credit = lyrics_credit(a);
-    uint64_t key = 1469598103934665603ull ^ (uint64_t)n;
-    key = (key ^ (uint64_t)width) * 1099511628211ull;
-    key = (key ^ (uint64_t)size) * 1099511628211ull;
-    key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     const struct preferences *pv = &a->controls->view;
-    key = (key ^ (uint64_t)(pv->drop_sung | pv->join_words << 1 | pv->syllable_pace << 4 |
-                            pv->lyric_style << 5 | pv->roman_display << 7)) * 1099511628211ull;
+    bool bloom = (pv->lyric_style == SL_STYLE_BLOOM);
+    uint64_t ckey = 1469598103934665603ull ^ (uint64_t)n;
     for (int i = 0; i < n; i++) {
         const struct lyric_word *w;
         int words = lyrics_words(a, i, false, &w);
-        key = (key ^ (uint64_t)(int64_t)(lyrics_time(a, i) * 1000)) * 1099511628211ull;
-        key = (key ^ (uint64_t)(uintptr_t)w ^ (uint64_t)words) * 1099511628211ull;
-        for (const char *p = lyrics_text(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
-        for (const char *p = lyrics_background(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
-        for (const char *p = lyrics_romanized(a, i, false); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
-        for (const char *p = lyrics_translation(a, i); *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
+        ckey = (ckey ^ (uint64_t)(int64_t)(lyrics_time(a, i) * 1000)) * 1099511628211ull;
+        ckey = (ckey ^ (uint64_t)(int64_t)(lyrics_end(a, i) * 1000)) * 1099511628211ull;
+        ckey = (ckey ^ (uint64_t)(uintptr_t)w ^ (uint64_t)words) * 1099511628211ull;
+        for (const char *p = lyrics_text(a, i); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
+        for (const char *p = lyrics_background(a, i); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
+        for (const char *p = lyrics_romanized(a, i, false); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
+        for (const char *p = lyrics_romanized(a, i, true); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
+        for (const char *p = lyrics_translation(a, i); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
     }
-    for (const char *p = credit; *p; p++) key = (key ^ (unsigned char)*p) * 1099511628211ull;
+    for (const char *p = credit; *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
+
+    uint64_t key = ckey;
+    key = (key ^ (uint64_t)width) * 1099511628211ull;
+    key = (key ^ (uint64_t)size) * 1099511628211ull;
+    if (n > 0 && lyrics_end(a, n - 1) < 0)
+        key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
+    key = (key ^ (uint64_t)(pv->drop_sung | pv->join_words << 1 | pv->syllable_pace << 4 |
+                            pv->lyric_style << 5 | pv->roman_display << 7 | pv->no_bg_pop << 9)) * 1099511628211ull;
     if (key == lay.key && lay.count == n) return;
+    bool content_changed = (ckey != lay.content_key || n != lay.count);
     lay.key = key;
+    lay.content_key = ckey;
     lay.count = n;
     lay.verses = lay.laid = 0;
-    sl_scroll_reset(&sl_scroll);
+    if (content_changed) {
+        sl_scroll_reset(&sl_scroll);
+        sl_anim_reset();
+    } else {
+        sl_scroll.cascade_active = false;
+        memset(sl_scroll.cascade_row_active, 0, sizeof sl_scroll.cascade_row_active);
+        sl_scroll.spring_ready = false;
+        sl_anim_reset();
+    }
     int rows = 0, top = 0;
     int small = size * 75 / 100, small_line = line * 75 / 100, small_gap = gap / 4;
     int roman_sz = size * 60 / 100, roman_line = line * 62 / 100;
+    int bg_roman_sz = small * 60 / 100, bg_roman_line = small_line * 62 / 100;
     int trans_sz = size * 55 / 100, trans_line = line * 58 / 100;
     bool timed = n && lyrics_time(a, 0) >= 0;
     // Rests of 3 s or more get the waiting dots, 5 s when sung lines fade away.
-    double rest = a->controls->view.drop_sung ? 5 : 3;
+    double rest = pv->drop_sung ? 5 : 3;
     // A long instrumental opening gets the waiting dots, as a gap does.
     if (timed && lyrics_time(a, 0) >= 3) {
         lay.verse[lay.verses++] =
-            (struct verse){.height = line, .lyric = -1, .dots = true, .end = (int)(lyrics_time(a, 0) * 1000)};
+            (struct verse){.height = line, .lyric = -1, .parent_verse = -1, .dots = true,
+                           .end = (int)lround(lyrics_time(a, 0) * 1000),
+                           .lead_end = (int)lround(lyrics_time(a, 0) * 1000)};
         top += line + gap;
     }
     for (int i = 0; i < n && lay.verses < VERSES; i++) {
         const char *raw_s = lyrics_text(a, i);
         const char *roman_s = lyrics_romanized(a, i, false);
         const char *s = (pv->roman_display == SL_ROMAN_REPLACE && *roman_s) ? roman_s : raw_s;
-        struct verse *v = &lay.verse[lay.verses];
-        *v = (struct verse){.row = rows, .top = top, .lyric = (short)i, .word = lay.laid};
+        int lead_idx = lay.verses;
+        struct verse *v = &lay.verse[lead_idx];
+        *v = (struct verse){.row = rows, .top = top, .lyric = (short)i, .parent_verse = -1, .word = lay.laid};
         v->start = (int)lround(lyrics_time(a, i) * 1000);
         v->lead_word_start = v->start;
         if (blank(s)) {
@@ -2230,63 +2403,106 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             if (!timed || verse_end(a, i) - lyrics_time(a, i) < rest) continue;
             v->dots = true;
             v->height = line;
-            v->end = (int)lround(verse_end(a, i) * 1000);
-        } else {
-            v->rtl = sl_is_rtl(s, strlen(s));
-            v->rows = wrap_rows(a, s, width, size, &rows);
-            v->height = v->rows * line;
-            v->opposite = lyrics_opposite(a, i);
-            double end = lyrics_end(a, i);
-            if (end < 0) {
-                // Sung lines take their own length, not the silence after them.
-                int chars = 0;
-                for (int r = 0; r < v->rows; r++) chars += glyphs(lay.row[v->row + r], lay.row_end[v->row + r]);
-                end = fmin(verse_end(a, i), lyrics_time(a, i) + .6 + .085 * chars);
-            }
-            v->end = (int)lround(end * 1000);
-            if (pv->roman_display == SL_ROMAN_UNDER && *roman_s) {
-                v->roman_row = rows;
-                v->roman_rows = wrap_rows(a, roman_s, width, roman_sz, &rows);
-                v->roman_top = v->height + small_gap;
-                v->height += small_gap + v->roman_rows * roman_line;
-            }
-            const char *trans_s = lyrics_translation(a, i);
-            if (*trans_s && pv->roman_display != SL_ROMAN_OFF) {
-                v->trans_row = rows;
-                v->trans_rows = wrap_rows(a, trans_s, width, trans_sz, &rows);
-                v->trans_top = v->height + small_gap / 2;
-                v->height += small_gap / 2 + v->trans_rows * trans_line;
-            }
-            const char *raw_bg = lyrics_background(a, i);
-            const char *roman_bg = lyrics_romanized(a, i, true);
-            const char *bg = (pv->roman_display == SL_ROMAN_REPLACE && *roman_bg) ? roman_bg : raw_bg;
-            if (*bg) {
-                v->bg_row = rows;
-                v->bg_rows = wrap_rows(a, bg, width, small, &rows);
-                v->bg_top = v->height + small_gap;
-                v->height += small_gap + v->bg_rows * small_line;
-            }
-            if (timed) {
-                lay_words(a, i, false, s, v->row, v->rows, size, v->start, v->end);
-                if (lay.laid > v->word && lay.word[v->word].ms > v->lead_word_start)
-                    v->lead_word_start = lay.word[v->word].ms;
-                if (*bg) lay_words(a, i, true, bg, v->bg_row, v->bg_rows, small, v->start, v->end);
-            }
-            v->words = lay.laid - v->word;
+            v->end = v->lead_end = (int)lround(verse_end(a, i) * 1000);
+            top += v->height + gap;
+            lay.verses++;
+            continue;
         }
-        top += v->height + gap;
+        v->rtl = sl_is_rtl(s, strlen(s));
+        v->rows = wrap_rows(a, s, width, size, &rows);
+        v->height = v->rows * line;
+        v->opposite = lyrics_opposite(a, i);
+        double lead_end_s = lyrics_end(a, i);
+        if (lead_end_s < 0) {
+            // Sung lines take their own length, not the silence after them.
+            int chars = 0;
+            for (int r = 0; r < v->rows; r++) chars += glyphs(lay.row[v->row + r], lay.row_end[v->row + r]);
+            lead_end_s = fmin(verse_end(a, i), lyrics_time(a, i) + .6 + .085 * chars);
+        }
+        v->lead_end = (int)lround(lead_end_s * 1000);
+        // Syllable.ts:334-342 — Bloom and Fade Away extend line.EndTime to nextLine.StartTime
+        // when the gap is shorter than the interlude threshold, while preserving LeadEndTime.
+        double ext_end_s = lead_end_s;
+        if ((bloom || pv->drop_sung) && i + 1 < n) {
+            double next_s = lyrics_time(a, i + 1);
+            if (next_s > lead_end_s && next_s - lead_end_s < rest) ext_end_s = next_s;
+        }
+        v->end = (int)lround(ext_end_s * 1000);
+        if (pv->roman_display == SL_ROMAN_UNDER && *roman_s) {
+            v->roman_row = rows;
+            v->roman_rows = wrap_rows(a, roman_s, width, roman_sz, &rows);
+            v->roman_top = v->height + small_gap;
+            v->height += small_gap + v->roman_rows * roman_line;
+        }
+        const char *trans_s = lyrics_translation(a, i);
+        if (*trans_s && pv->roman_display != SL_ROMAN_OFF) {
+            v->trans_row = rows;
+            v->trans_rows = wrap_rows(a, trans_s, width, trans_sz, &rows);
+            v->trans_top = v->height + small_gap / 2;
+            v->height += small_gap / 2 + v->trans_rows * trans_line;
+        }
+        if (timed) {
+            lay_words(a, i, false, s, v->row, v->rows, size, v->start, v->lead_end);
+            if (lay.laid > v->word && lay.word[v->word].ms > v->lead_word_start)
+                v->lead_word_start = lay.word[v->word].ms;
+        }
+        v->words = lay.laid - v->word;
+        const char *raw_bg = lyrics_background(a, i);
+        const char *roman_bg = lyrics_romanized(a, i, true);
+        const char *bg = (pv->roman_display == SL_ROMAN_REPLACE && *roman_bg) ? roman_bg : raw_bg;
+        bool has_bg = (*bg != 0) && lay.verses + 1 < VERSES;
+        top += v->height + (has_bg ? small_gap : gap);
         lay.verses++;
+
+        // Separate BGLine verse (Syllable.ts:457-570) so BG vocals get independent
+        // sweeps, styling, and Background Vocal Pop-Out collapse/expand.
+        if (has_bg) {
+            struct verse *bgv = &lay.verse[lay.verses];
+            *bgv = (struct verse){.row = rows, .top = top, .lyric = (short)i, .parent_verse = (short)lead_idx,
+                                  .is_bg = true, .word = lay.laid, .opposite = v->opposite,
+                                  .rtl = sl_is_rtl(bg, strlen(bg))};
+            bgv->rows = wrap_rows(a, bg, width, small, &rows);
+            bgv->height = bgv->rows * small_line;
+            if (pv->roman_display == SL_ROMAN_UNDER && *roman_bg) {
+                bgv->roman_row = rows;
+                bgv->roman_rows = wrap_rows(a, roman_bg, width, bg_roman_sz, &rows);
+                bgv->roman_top = bgv->height + small_gap / 2;
+                bgv->height += small_gap / 2 + bgv->roman_rows * bg_roman_line;
+            }
+            bgv->start = v->start;
+            bgv->end = bgv->lead_end = v->lead_end;
+            if (timed) {
+                const struct lyric_word *bw = NULL;
+                int bwn = lyrics_words(a, i, true, &bw);
+                if (bwn > 0 && bw) {
+                    bgv->start = bw[0].ms;
+                    int bend = bw[bwn - 1].end > bw[bwn - 1].ms ? bw[bwn - 1].end : bw[bwn - 1].ms + 1;
+                    bgv->end = bgv->lead_end = bend;
+                }
+                lay_words(a, i, true, bg, bgv->row, bgv->rows, small, bgv->start, bgv->lead_end);
+                if (lay.laid > bgv->word && lay.word[bgv->word].ms > bgv->start)
+                    bgv->lead_word_start = lay.word[bgv->word].ms;
+                else
+                    bgv->lead_word_start = bgv->start;
+            }
+            bgv->words = lay.laid - bgv->word;
+            top += bgv->height + gap;
+            lay.verses++;
+        }
+
         // A long rest after a line waits with dots, as a blank line does.
         double next = lyrics_time(a, i + 1);
-        if (timed && !v->dots && lyrics_end(a, i) > 0 && next - lyrics_end(a, i) >= rest && lay.verses < VERSES) {
-            lay.verse[lay.verses++] = (struct verse){.top = top, .height = line, .lyric = (short)i, .dots = true,
-                                                     .after = true, .start = v->end, .end = (int)lround(next * 1000)};
+        if (timed && lyrics_end(a, i) > 0 && next - lyrics_end(a, i) >= rest && lay.verses < VERSES) {
+            int dend = (int)lround(next * 1000);
+            lay.verse[lay.verses++] = (struct verse){.top = top, .height = line, .lyric = (short)i,
+                                                     .parent_verse = -1, .dots = true, .after = true,
+                                                     .start = v->lead_end, .end = dend, .lead_end = dend};
             top += line + gap;
         }
     }
     if (*credit && lay.verses <= VERSES) {
         struct verse *v = &lay.verse[lay.verses];
-        *v = (struct verse){.row = rows, .top = top + gap, .lyric = -1, .credit = true};
+        *v = (struct verse){.row = rows, .top = top + gap, .lyric = -1, .parent_verse = -1, .credit = true};
         v->rows = wrap_rows(a, credit, width, size * 42 / 100, &rows);
         v->height = v->rows * line * 45 / 100;
         if (v->rows) lay.verses++;
@@ -2306,36 +2522,66 @@ static uint64_t song_track_key(const struct app *a) {
     return h;
 }
 static double lyric_clock(struct app *a) {
-    double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
-    double rate = a->speed > 0 ? a->speed : 1.0;
-    bool playing = a->playing && !a->seekbar.dragging;
     bool deterministic = a->native_test || !a->motion;
-    if (deterministic) return shown < 0 ? 0 : shown;
+    if (deterministic) {
+        double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+        return shown < 0 ? 0 : shown;
+    }
+    if (frame_clock_ready) return frame_clock_s;
 
-    uint64_t tkey = song_track_key(a);
+    double rate = a->speed > 0 ? a->speed : 1.0;
     double now_wall = sl_now_ms();
+    uint64_t tkey = song_track_key(a);
     if (tkey != sl_last_track_key) {
         sl_clock_reset(&sl_sync);
         sl_scroll_reset(&sl_scroll);
+        sl_anim_reset();
         sl_last_track_key = tkey;
         sl_last_report_wall_ms = 0;
         sl_last_report_pos = -1;
-        sl_last_report_playing = playing;
+        sl_last_report_playing = a->playing;
     }
 
-    double report_wall = a->position_wall_ms > 0 ? a->position_wall_ms : now_wall;
-    if (shown != sl_last_report_pos || report_wall != sl_last_report_wall_ms || playing != sl_last_report_playing) {
-        sl_clock_sample(&sl_sync, tkey, shown * 1000.0, report_wall, NAN, playing);
-        sl_last_report_pos = shown;
-        sl_last_report_wall_ms = report_wall;
-        sl_last_report_playing = playing;
+    if (a->seekbar.dragging && a->duration > 0) {
+        double preview = sl_clamp(a->seekbar.scrub * a->duration, 0.0, a->duration);
+        sl_clock_sample(&sl_sync, tkey, preview * 1000.0, now_wall, NAN, false);
+        sl_last_report_pos = preview;
+        sl_last_report_wall_ms = now_wall;
+        sl_last_report_playing = false;
+        frame_clock_s = preview;
+        frame_clock_ready = true;
+        return frame_clock_s;
+    }
+
+    bool holding_seek = false;
+    if (a->seekbar.until) {
+        if (seekbar_now() < a->seekbar.until && fabs(a->position - a->seekbar.target) > 1.5) {
+            holding_seek = true;
+        } else {
+            a->seekbar.until = 0;
+        }
+    }
+
+    bool playing = a->playing;
+    double raw_pos = holding_seek ? a->seekbar.target : a->position;
+    if (!holding_seek) {
+        double report_wall = a->position_wall_ms > 0 ? a->position_wall_ms : now_wall;
+        if (raw_pos != sl_last_report_pos || report_wall != sl_last_report_wall_ms ||
+            playing != sl_last_report_playing) {
+            sl_clock_sample(&sl_sync, tkey, raw_pos * 1000.0, report_wall, NAN, playing);
+            sl_last_report_pos = raw_pos;
+            sl_last_report_wall_ms = report_wall;
+            sl_last_report_playing = playing;
+        }
     }
 
     // Note sign convention: Pear UI positive lyric_offset = earlier,
     // Spicy's GetProgress subtracts playbackOffset (negative = earlier).
-    double pos_ms = sl_clock_progress(&sl_sync, tkey, shown * 1000.0, now_wall,
+    double pos_ms = sl_clock_progress(&sl_sync, tkey, raw_pos * 1000.0, now_wall,
                                       a->duration > 0 ? a->duration * 1000.0 : 0.0, 0.0, rate, playing, false);
-    return pos_ms * 0.001;
+    frame_clock_s = pos_ms * 0.001;
+    frame_clock_ready = true;
+    return frame_clock_s;
 }
 // The last cue at or before t, or -1.
 static int cue_at_time(const struct app *a, double t) {
@@ -2349,12 +2595,12 @@ static int cue_at_time(const struct app *a, double t) {
     }
     return found;
 }
-// The verse in play, or -1 before the first.
+// The lead verse in play, or -1 before the first.
 static int verse_now(const struct app *a, double t) {
     int cue = cue_at_time(a, t), found = -1;
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
-        if (v->credit) continue;
+        if (v->credit || v->is_bg) continue;
         if (v->lyric < 0) {
             if (cue < 0 && t < lyrics_time(a, 0)) found = j;
         } else if (v->after ? v->lyric < cue || (v->lyric == cue && t * 1000 >= v->start) : v->lyric <= cue)
@@ -2727,31 +2973,20 @@ static void ink_lay(struct app *a, const struct ink *k, int x, float y, uint32_t
 // at full strength and a sung one at 49.7%, easing between in 0.2 s.
 enum { NOT_SUNG, ACTIVE, SUNG };
 static const float SUNG_ALPHA = .85f, WAIT_ALPHA = .5f, BG_SUNG_ALPHA = .6f, BG_WAIT_ALPHA = .3f;
-// The interlude's three dots share the rest less the 0.55 s before the next
-// line; they open with the rest and collapse, swelling first, in its last
-// half second.
-static const double collapse[][2] = {{0, 0},         {.094, -.006}, {.18, -.029}, {.433, -.157}, {.514, -.185},
-                                     {.559, -.189},  {.6, -.182},   {.639, -.163}, {.676, -.133}, {.723, -.074},
-                                     {.767, .006},   {.85, .238},   {.927, .566},  {1, 1}};
 static float dots_open(double ms, int start, int end) {
-    if (ms < start || ms >= end) return 0;
-    float open = (float)bezier_ease(.25, .1, .25, 1, (ms - start) / 300);
-    double shut = ms - (end - 500);
-    if (shut > 0) open *= 1 - (float)stops_at(collapse, (int)LEN(collapse), shut / 400);
-    return open;
+    return (float)sl_spring_dot_open(ms, (double)start, (double)end);
 }
 // How far the interlude's row has opened, 0 to 1: it takes no room until
 // its rest begins.
 static float dots_room(double ms, const struct verse *v) {
-    if (ms < v->start || ms >= v->end + 300) return 0;
-    if (ms < v->end) return (float)bezier_ease(.25, .1, .25, 1, (ms - v->start) / 300);
-    return 1 - (float)bezier_ease(.25, .1, .25, 1, (ms - v->end) / 300);
+    return (float)sl_spring_dot_room(ms, (double)v->start, (double)v->end);
 }
-static void draw_dots(struct ink *k, float cx, float cy, int device, double ms, const struct verse *v,
-                      float dpr, struct ink *glow, float *glow_max, bool bloom) {
+static bool draw_dots(struct ink *k, float cx, float cy, int device, double ms, const struct verse *v,
+                      int verse_idx, float dpr, struct ink *glow, float *glow_max, bool bloom,
+                      bool deterministic, double anim_dt) {
     if (bloom) {
         // Bloom RefreshedDots: enter stagger, breathing 4s cycles, exit swell/shrink/fade.
-        if (ms < v->start || ms >= v->end) return;
+        if (ms < v->start || ms >= v->end) return false;
         float r = device * .4f / 2, step = device * .4f * 1.6f;
         for (int i = 0; i < 3; i++) {
             struct sl_bloom_dot_state ds;
@@ -2762,20 +2997,52 @@ static void draw_dots(struct ink *k, float cx, float cy, int device, double ms, 
             float x = cx + (i - 1) * step * scale;
             ink_disc(k, x, cy, r * scale, (int)(255 * port_clamp(alpha, 0, 1)));
         }
-        return;
+        return true;
     }
-    const struct lyric_springs *sp = lyric_springs();
+    const struct sl_spring_curves *sp = sl_get_spring_curves();
     float open = dots_open(ms, v->start, v->end);
-    if (open <= 0) return;
+    if (open <= 0) return false;
     double each = (v->end - v->start - 550) / 3.0;
     if (each < 50) each = 50;
     float r = device * .4f / 2, step = device * .4f * 1.6f;
+    bool moving = false;
+    int slot = -1;
+    if (!deterministic) {
+        slot = sl_dot_slot(verse_idx);
+        if (sl_anim.dot_pool[slot].gen != sl_anim.gen) {
+            sl_anim.dot_pool[slot].gen = sl_anim.gen;
+            for (int i = 0; i < 3; i++) {
+                sl_spring_init(&sl_anim.dot_pool[slot].scale[i], sl_spline_at(&sp->dot_scale, 0.0), 0.88, 0.60, sl_spline_at(&sp->dot_scale, 0.0));
+                sl_spring_init(&sl_anim.dot_pool[slot].y[i], sl_spline_at(&sp->dot_y, 0.0), 1.45, 0.52, sl_spline_at(&sp->dot_y, 0.0));
+                sl_spring_init(&sl_anim.dot_pool[slot].glow[i], sl_spline_at(&sp->dot_glow, 0.0), 1.18, 0.56, sl_spline_at(&sp->dot_glow, 0.0));
+                sl_spring_init(&sl_anim.dot_pool[slot].opacity[i], sl_spline_at(&sp->dot_opacity, 0.0), 1.0, 0.80, sl_spline_at(&sp->dot_opacity, 0.0));
+            }
+        }
+    }
     for (int i = 0; i < 3; i++) {
         double from = v->start + i * each, to = from + each;
-        float scale = (float)follow_at(&sp->dot_scale, from, to, ms) * open;
-        float lift = (float)follow_at(&sp->dot_lift, from, to, ms) * device;
-        float shine = (float)follow_at(&sp->dot_glow, from, to, ms);
-        float shade = (float)follow_at(&sp->dot_shade, from, to, ms);
+        float scale, lift, shine, shade;
+        if (deterministic) {
+            scale = (float)sl_spring_eval_follow(&sp->dot_scale, 0.88, 0.60, 1e9, from, to, ms) * open;
+            lift = (float)sl_spring_eval_follow(&sp->dot_y, 1.45, 0.52, 1e9, from, to, ms) * device;
+            shine = (float)sl_spring_eval_follow(&sp->dot_glow, 1.18, 0.56, 1e9, from, to, ms);
+            shade = (float)sl_spring_eval_follow(&sp->dot_opacity, 1.0, 0.80, 1e9, from, to, ms);
+        } else {
+            double pct = ms < from ? 0.0 : ms >= to ? 1.0 : (ms - from) / (to - from);
+            sl_spring_set_goal(&sl_anim.dot_pool[slot].scale[i], sl_spline_at(&sp->dot_scale, pct), false);
+            sl_spring_set_goal(&sl_anim.dot_pool[slot].y[i], sl_spline_at(&sp->dot_y, pct), false);
+            sl_spring_set_goal(&sl_anim.dot_pool[slot].glow[i], sl_spline_at(&sp->dot_glow, pct), false);
+            sl_spring_set_goal(&sl_anim.dot_pool[slot].opacity[i], sl_spline_at(&sp->dot_opacity, pct), false);
+            scale = (float)sl_spring_step(&sl_anim.dot_pool[slot].scale[i], anim_dt) * open;
+            lift = (float)sl_spring_step(&sl_anim.dot_pool[slot].y[i], anim_dt) * device;
+            shine = (float)sl_spring_step(&sl_anim.dot_pool[slot].glow[i], anim_dt);
+            shade = (float)sl_spring_step(&sl_anim.dot_pool[slot].opacity[i], anim_dt);
+            if (!sl_spring_can_sleep(&sl_anim.dot_pool[slot].scale[i]) ||
+                !sl_spring_can_sleep(&sl_anim.dot_pool[slot].y[i]) ||
+                !sl_spring_can_sleep(&sl_anim.dot_pool[slot].glow[i]) ||
+                !sl_spring_can_sleep(&sl_anim.dot_pool[slot].opacity[i]))
+                moving = true;
+        }
         float x = cx + (i - 1) * step * open, y = cy + lift;
         ink_disc(k, x, y, r * scale, (int)(255 * SUNG_ALPHA * port_clamp(shade, 0, 1)));
         if (glow && shine > .01f) {
@@ -2784,39 +3051,48 @@ static void draw_dots(struct ink *k, float cx, float cy, int device, double ms, 
             if (radius > *glow_max) *glow_max = radius;
         }
     }
+    return moving || (ms >= v->start && ms < v->end);
 }
 static uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull; }
-// Draws a line's words into a mask for either Bloom (default) or Spring style.
+// Draws a line's words into a mask for either Spring (default) or Bloom style.
 // Uses grapheme/virama/ZWJ-aware sl_split_letters() so Thai combining marks,
 // Indic conjuncts, and Arabic cursive shaping stay intact.
 static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct ink *letters_glow, float *glow_max,
                        float *letter_max, const struct verse *v, int pad, int span, int inset, int device, int small,
-                       int line, int size, double ms, int state, float line_scale, bool bloom) {
+                       int line, int size, double ms, int state, float line_scale, bool bloom,
+                       bool deterministic, double anim_dt) {
     const struct sl_spring_curves *sp = sl_get_spring_curves();
     const struct preferences *pv = &a->controls->view;
     float lift_share = pv->lyric_lift / 50.f, glow_share = pv->lyric_glow / 50.f;
     bool moving = false;
     float dpr = a->scale * zoom(a) / 100.f;
+    int px = v->is_bg ? small : device;
+    int row_line = v->is_bg ? (line * 75 / 100) : line;
+    int text_size = v->is_bg ? (size * 75 / 100) : size;
     // Lines scale about their bottom-leading corner in Bloom, left-middle in Spring.
     float lx = v->rtl ? (float)(pad + span + inset) : (float)pad;
     float ly = bloom ? (float)(pad + pixels(a, v->height)) : (pad + pixels(a, v->height) / 2.f);
 
-    // Precompute continuous line sweep edges for Bloom style.
+    // Precompute continuous line sweep edges for Bloom style using real row pixel offsets.
     double sweep_edges[64];
     struct sl_sweep_span sweep_spans[64];
-    double fade_px = device * SL_BLOOM_SWEEP_FADE_EM;
+    double fade_px = px * SL_BLOOM_SWEEP_FADE_EM;
     int nw = v->words > 64 ? 64 : v->words;
     if (bloom && nw > 0) {
-        double strip_x = 0.0;
+        double row_base = 0.0;
         int prev_row = -1;
+        double prev_row_w = 0.0;
         for (int idx = 0; idx < nw; idx++) {
             const struct laid *d = &lay.word[v->word + idx];
             bool row_start = (idx == 0) || (d->row != prev_row);
-            if (row_start && idx > 0) sweep_spans[idx - 1].row_end = true;
+            if (row_start && idx > 0) {
+                sweep_spans[idx - 1].row_end = true;
+                row_base += prev_row_w;
+            }
             struct sl_letter tmp[64];
             int nl = sl_split_letters(d->s, (size_t)(d->e - d->s), tmp, 64);
             sweep_spans[idx] = (struct sl_sweep_span){
-                .x = strip_x,
+                .x = row_base + (double)d->x,
                 .w = d->width > 1 ? (double)d->width : 1.0,
                 .reach = sl_bloom_sweep_reach(d->letters, false, nl),
                 .row_start = row_start,
@@ -2824,8 +3100,8 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 .start_ms = (double)d->ms,
                 .end_ms = (double)(d->end > d->ms ? d->end : d->ms + 1),
                 .is_dot = false};
-            strip_x += sweep_spans[idx].w;
             prev_row = d->row;
+            prev_row_w = lay.row_width[d->row] > 0 ? (double)lay.row_width[d->row] : (double)(d->x + d->width);
         }
         sweep_spans[nw - 1].row_end = true;
         // Update final RowEnd reach values.
@@ -2840,40 +3116,50 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
         sl_bloom_sweep_update(nw, sweep_spans, fade_px, ms, sweep_edges);
     }
 
+    // Bloom monotonic floatCap (LyricsAnimator.ts:1524, 1583).
+    double float_cap = 1.0;
+
     for (int idx = 0; idx < v->words; idx++) {
         int n = v->word + idx;
         const struct laid *d = &lay.word[n];
-        bool bg = d->bg;
-        int r = d->row - (bg ? v->bg_row : v->row), px = bg ? small : device;
+        bool bg = v->is_bg || d->bg;
+        int r = d->row - v->row;
         int row_left = v->opposite ? span + inset - lay.row_width[d->row] : 0;
         int left = pad + row_left + d->x;
-        int baseline = pad + (bg ? pixels(a, v->bg_top + r * line * 75 / 100 + size * 75 / 100)
-                                 : pixels(a, r * line + size));
+        int baseline = pad + pixels(a, r * row_line + text_size);
         double from = d->ms, to = d->end > d->ms ? d->end : d->ms + 1;
         double clock = state == NOT_SUNG ? fmin(ms, from) : ms;
         int width = d->width > 1 ? d->width : 1;
 
         if (bloom) {
-            double sung_a = sl_bloom_sung_alpha((enum sl_line_state)state, ms, v->start, v->end, bg);
+            double sung_a = sl_bloom_sung_alpha((enum sl_line_state)state, ms, v->start, v->lead_end, bg);
             float lit_a = (float)sung_a;
             float dim_a = (float)(state == SUNG ? sung_a : SL_BLOOM_UNLIT_ALPHA);
             if (clock < to + 1400 && clock > from) moving = true;
 
+            double edge_px = fade_px > 1.0 ? fade_px : 1.0;
+            double half_fade = edge_px * 0.5;
+            double edge = (idx < nw) ? sweep_edges[idx]
+                                     : (clock >= to ? (nw > 0 ? sweep_spans[nw - 1].x + sweep_spans[nw - 1].w + half_fade : 0.0)
+                                                    : -INFINITY);
+
             if (!d->letters) {
                 double lift_u = sl_bloom_lift(clock - from);
-                float lift = (float)(-SL_BLOOM_LIFT_EM * lift_u * px * lift_share);
+                if (state != NOT_SUNG && lift_u < float_cap) float_cap = lift_u;
+                float lift = (float)(-SL_BLOOM_LIFT_EM * (state == NOT_SUNG ? 0.0 : float_cap) * px * lift_share);
                 if (state == SUNG) {
                     // Gently settle lift back when line finishes.
-                    double settle = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, (ms - v->end) / SL_BLOOM_LINE_EXIT_MS);
+                    double settle = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, (ms - v->lead_end) / SL_BLOOM_LINE_EXIT_MS);
                     lift *= (float)(1.0 - settle);
                 }
-                double gp = idx < nw ? sl_bloom_sweep_gradient_pos(sweep_edges[idx], sweep_spans[idx].x,
-                                                                   sweep_spans[idx].w, fade_px)
-                                     : (clock >= to ? 100.0 : -50.0);
-                double edge_px = fade_px > 1.0 ? fade_px : 1.0;
-                int lit_px = (int)lround(((gp + 50.0) / 150.0) * (width + edge_px) - edge_px * 0.5);
-                if (state == NOT_SUNG) lit_px = -(int)edge_px;
-                if (state == SUNG && ms >= to + SL_BLOOM_SWEEP_RUSH_MS) lit_px = 1 << 24;
+                double sx = idx < nw ? sweep_spans[idx].x : 0.0;
+                int lit_px;
+                if (state == NOT_SUNG || !isfinite(edge) || edge < -1e20)
+                    lit_px = -(int)ceil(edge_px) - 2;
+                else if (state == SUNG && ms >= to + SL_BLOOM_SWEEP_RUSH_MS)
+                    lit_px = 1 << 24;
+                else
+                    lit_px = (int)lround((edge - half_fade) - sx);
                 struct pen p = {line_scale, lx * (1 - line_scale), ly * (1 - line_scale) + lift * line_scale,
                                 lit_px, (int)lround(edge_px), (int)lroundf(255 * lit_a), (int)lroundf(255 * dim_a),
                                 width, v->rtl};
@@ -2881,7 +3167,7 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 continue;
             }
 
-            // Bloom RefreshedFlame (with exact center-outward push & multi-syllable FlameGroup!).
+            // Bloom RefreshedFlame (with exact center-outward push & measured FlameGroup widths).
             double emp_s, emp_e;
             sl_emphasize_window(SL_STYLE_BLOOM, from, to, &emp_s, &emp_e);
             struct sl_letter clusters[SL_FLAME_MAX];
@@ -2898,13 +3184,22 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             }
             struct sl_flame_state flame;
             if (d->flame_group >= 0 && d->flame_total > 0 && d->flame_total <= SL_FLAME_MAX) {
-                // Multi-syllable FlameGroup: compute wave across all syllables of the word together.
+                // Multi-syllable FlameGroup: measure all sibling syllables' letter widths.
                 double g_emp_s, g_emp_e;
                 sl_emphasize_window(SL_STYLE_BLOOM, d->flame_start_ms, d->flame_end_ms, &g_emp_s, &g_emp_e);
                 double g_widths[SL_FLAME_MAX];
                 for (int gi = 0; gi < d->flame_total; gi++) g_widths[gi] = 0.45;
+                for (int sj = 0; sj < v->words; sj++) {
+                    const struct laid *sd = &lay.word[v->word + sj];
+                    if (sd->flame_group != d->flame_group) continue;
+                    struct sl_letter sc[SL_FLAME_MAX];
+                    int sn = sl_split_letters(sd->s, (size_t)(sd->e - sd->s), sc, SL_FLAME_MAX);
+                    for (int si = 0; si < sn && sd->flame_offset + si < d->flame_total; si++) {
+                        int sw = advance(a, sd->s + sc[si].at, sd->s + sc[si].at + sc[si].len, px);
+                        g_widths[sd->flame_offset + si] = px > 0 ? (double)sw / (double)px : 0.0;
+                    }
+                }
                 int gpos = d->flame_offset;
-                for (int i = 0; i < count && gpos + i < d->flame_total; i++) g_widths[gpos + i] = widths_em[i];
                 struct sl_flame_state gflame;
                 sl_bloom_flame(d->flame_total, g_widths, g_emp_s, g_emp_e, clock, &gflame);
                 flame.rest = gflame.rest;
@@ -2921,14 +3216,13 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             }
             if (flame.rest == -1) moving = true;
 
-            double edge_px = fade_px > 1.0 ? fade_px : 1.0;
             for (int i = 0; i < count; i++) {
                 if (clusters[i].is_space) continue;
                 float lsc = (float)flame.scale[i];
                 float push_x = (float)(flame.x_em[i] * px);
                 float lift_y = (float)(flame.y_em[i] * px * lift_share);
                 if (state == SUNG) {
-                    double settle = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, (ms - v->end) / SL_BLOOM_LINE_EXIT_MS);
+                    double settle = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, (ms - v->lead_end) / SL_BLOOM_LINE_EXIT_MS);
                     lift_y *= (float)(1.0 - settle);
                 }
                 float lcx = left + lx_px[i] + lw_px[i] * 0.5f;
@@ -2937,13 +3231,17 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 float ox = (lcx * (1 - lsc) + push_x) * line_scale + lx * (1 - line_scale);
                 float oy = (lby * (1 - lsc) + lift_y) * line_scale + ly * (1 - line_scale);
 
-                double gp = idx < nw ? sl_bloom_sweep_gradient_pos(sweep_edges[idx],
-                                                                   sweep_spans[idx].x + lx_px[i],
-                                                                   lw_px[i] > 1 ? lw_px[i] : 1, fade_px)
+                double sx = (idx < nw ? sweep_spans[idx].x : 0.0) + (double)lx_px[i];
+                double gp = idx < nw ? sl_bloom_sweep_gradient_pos(edge, sx, lw_px[i] > 1 ? lw_px[i] : 1, fade_px)
                                      : (clock >= to ? 100.0 : -50.0);
                 double tone = sl_bloom_letter_tone(gp);
-                int lit_px = (int)lround(((gp + 50.0) / 150.0) * (lw_px[i] + edge_px) - edge_px * 0.5);
-                if (state == NOT_SUNG) lit_px = -(int)edge_px;
+                int lit_px;
+                if (state == NOT_SUNG || !isfinite(edge) || edge < -1e20)
+                    lit_px = -(int)ceil(edge_px) - 2;
+                else if (state == SUNG && ms >= to + SL_BLOOM_SWEEP_RUSH_MS)
+                    lit_px = 1 << 24;
+                else
+                    lit_px = (int)lround((edge - half_fade) - sx);
                 struct pen pn = {s, ox, oy, lit_px, (int)lround(edge_px), (int)lroundf(255 * lit_a),
                                  (int)lroundf(255 * dim_a), lw_px[i], v->rtl};
                 ink_text(a, k, left + lx_px[i], baseline, d->s + clusters[i].at,
@@ -2962,13 +3260,35 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             continue;
         }
 
-        // ---- Spring Renderer (exact Fraktality Spring curves) ----
+        // ---- Spring Renderer (stateful Fraktality Springs when live, eval_follow when deterministic) ----
         float lit_a = bg ? BG_SUNG_ALPHA : SUNG_ALPHA, dim_a = bg ? BG_WAIT_ALPHA : WAIT_ALPHA;
-        if (clock < to + LYRIC_SETTLE_MS && clock > from) moving = true;
+        if (n < LAID && !deterministic && sl_anim.word[n].gen != sl_anim.gen) {
+            sl_anim.word[n].gen = sl_anim.gen;
+            sl_spring_init(&sl_anim.word[n].scale, sl_spline_at(&sp->word_scale, 0.0), 0.88, 0.64, sl_spline_at(&sp->word_scale, 0.0));
+            sl_spring_init(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, 0.0), 1.45, 0.52, sl_spline_at(&sp->word_y, 0.0));
+            sl_spring_init(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, 0.0), 1.18, 0.56, sl_spline_at(&sp->word_glow, 0.0));
+        }
         if (!d->letters) {
-            float scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, to, clock);
-            float lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, to, clock) * device * lift_share;
-            float shine = (float)sl_spring_eval_follow(&sp->word_glow, 1.18, 0.56, 1e9, from, to, clock) * glow_share;
+            float scale, lift, shine;
+            if (deterministic || n >= LAID) {
+                scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, to, clock);
+                lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, to, clock) * device * lift_share;
+                shine = (float)sl_spring_eval_follow(&sp->word_glow, 1.18, 0.56, 1e9, from, to, clock) * glow_share;
+                if (clock < to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
+            } else {
+                double pct = clock < from ? 0.0 : clock >= to ? 1.0 : (clock - from) / (to - from);
+                sl_spring_set_goal(&sl_anim.word[n].scale, sl_spline_at(&sp->word_scale, pct), false);
+                sl_spring_set_goal(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, pct), false);
+                sl_spring_set_goal(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, pct), false);
+                scale = (float)sl_spring_step(&sl_anim.word[n].scale, anim_dt);
+                lift = (float)sl_spring_step(&sl_anim.word[n].y, anim_dt) * device * lift_share;
+                shine = (float)sl_spring_step(&sl_anim.word[n].glow, anim_dt) * glow_share;
+                if (!sl_spring_can_sleep(&sl_anim.word[n].scale) ||
+                    !sl_spring_can_sleep(&sl_anim.word[n].y) ||
+                    !sl_spring_can_sleep(&sl_anim.word[n].glow) ||
+                    (clock >= from && clock < to))
+                    moving = true;
+            }
             float progress = (float)port_clamp((clock - from) / (to - from), 0, 1);
             // PartOfWord transform-origin rules (flipped for RTL).
             float origin_x = d->part_of_word
@@ -2997,13 +3317,38 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
         }
         // Spring held word: emphasize window [from, to - 250ms], grapheme-aware letters.
         double end = to - 250 > from + 1 ? to - 250 : from + 1;
-        float scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, end, clock);
-        float lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, end, clock) * device * lift_share;
+        float scale, lift;
+        if (deterministic || n >= LAID) {
+            scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, end, clock);
+            lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, end, clock) * device * lift_share;
+        } else {
+            double wpct = clock < from ? 0.0 : clock >= end ? 1.0 : (clock - from) / (end - from);
+            sl_spring_set_goal(&sl_anim.word[n].scale, sl_spline_at(&sp->word_scale, wpct), false);
+            sl_spring_set_goal(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, wpct), false);
+            scale = (float)sl_spring_step(&sl_anim.word[n].scale, anim_dt);
+            lift = (float)sl_spring_step(&sl_anim.word[n].y, anim_dt) * device * lift_share;
+            if (!sl_spring_can_sleep(&sl_anim.word[n].scale) || !sl_spring_can_sleep(&sl_anim.word[n].y) ||
+                (clock >= from && clock < end))
+                moving = true;
+        }
         struct sl_letter clusters[SL_FLAME_MAX];
         int count = sl_split_letters(d->s, (size_t)(d->e - d->s), clusters, SL_FLAME_MAX);
         if (count <= 0) continue;
+        int lslot = -1;
+        if (!deterministic) {
+            lslot = sl_letter_slot(n);
+            if (sl_anim.letter_pool[lslot].gen != sl_anim.gen) {
+                sl_anim.letter_pool[lslot].gen = sl_anim.gen;
+                for (int i = 0; i < count; i++) {
+                    sl_spring_init(&sl_anim.letter_pool[lslot].scale[i], sl_spline_at(&sp->letter_scale, 0.0), 0.88, 0.80, sl_spline_at(&sp->letter_scale, 0.0));
+                    sl_spring_init(&sl_anim.letter_pool[lslot].y[i], sl_spline_at(&sp->letter_y, 0.0), 1.45, 0.75, sl_spline_at(&sp->letter_y, 0.0));
+                    sl_spring_init(&sl_anim.letter_pool[lslot].glow[i], sl_spline_at(&sp->letter_glow, 0.0), 1.18, 0.56, sl_spline_at(&sp->letter_glow, 0.0));
+                }
+            }
+        }
         float wcx = left + width / 2.f, wcy = baseline - .35f * px;
         int x = 0;
+        bool word_active = (clock >= from && clock < end);
         for (int i = 0; i < count; i++) {
             const char *p = d->s + clusters[i].at, *q = p + clusters[i].len;
             int wide = advance(a, p, q, px);
@@ -3018,9 +3363,28 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 ls = ps + (pe - ps) * (i - before) / pn_cnt;
                 le = ps + (pe - ps) * (i - before + 1) / pn_cnt;
             }
-            float lsc = (float)sl_spring_eval_follow(&sp->letter_scale, 0.88, 0.8, 1e9, ls, le, clock);
-            float llift = 2 * (float)sl_spring_eval_follow(&sp->letter_y, 1.45, 0.75, 1e9, ls, le, clock) * device * lift_share;
-            float shine = (float)sl_spring_eval_follow(&sp->letter_glow, 1.18, 0.56, 1.0, ls, end, clock) * glow_share;
+            float lsc, llift, shine;
+            if (deterministic || lslot < 0) {
+                lsc = (float)sl_spring_eval_follow(&sp->letter_scale, 0.88, 0.80, 1e9, ls, le, clock);
+                llift = 2 * (float)sl_spring_eval_follow(&sp->letter_y, 1.45, 0.75, 1e9, ls, le, clock) * device * lift_share;
+                shine = (float)sl_spring_eval_follow(&sp->letter_glow, 1.18, 0.56, 1.0, ls, end, clock) * glow_share;
+                if (clock < to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
+            } else {
+                double lpct = clock < ls ? 0.0 : clock >= le ? 1.0 : (clock - ls) / (le - ls > 1 ? le - ls : 1);
+                double lglow_goal = (clock < ls) ? sl_spline_at(&sp->letter_glow, 0.0)
+                                    : (clock >= le) ? (word_active ? sl_spline_at(&sp->letter_glow, 0.2) : sl_spline_at(&sp->letter_glow, 1.0))
+                                                    : sl_spline_at(&sp->letter_glow, lpct);
+                sl_spring_set_goal(&sl_anim.letter_pool[lslot].scale[i], sl_spline_at(&sp->letter_scale, lpct), false);
+                sl_spring_set_goal(&sl_anim.letter_pool[lslot].y[i], sl_spline_at(&sp->letter_y, lpct), false);
+                sl_spring_set_goal(&sl_anim.letter_pool[lslot].glow[i], lglow_goal, false);
+                lsc = (float)sl_spring_step(&sl_anim.letter_pool[lslot].scale[i], anim_dt);
+                llift = 2 * (float)sl_spring_step(&sl_anim.letter_pool[lslot].y[i], anim_dt) * device * lift_share;
+                shine = (float)sl_spring_step(&sl_anim.letter_pool[lslot].glow[i], anim_dt) * glow_share;
+                if (!sl_spring_can_sleep(&sl_anim.letter_pool[lslot].scale[i]) ||
+                    !sl_spring_can_sleep(&sl_anim.letter_pool[lslot].y[i]) ||
+                    !sl_spring_can_sleep(&sl_anim.letter_pool[lslot].glow[i]))
+                    moving = true;
+            }
             float own = (float)port_clamp((clock - ls) / (le - ls > 1 ? le - ls : 1), 0, 1);
             int lit = clock < ls ? -wide : clock >= le ? 1 << 24 : (int)lroundf((-.2f + 1.2f * sinf(own * 1.5707963f)) * wide);
             float lcx = left + x + wide / 2.f;
@@ -3034,7 +3398,6 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             if (letters_glow && shine > .01f) {
                 struct pen gq = pn;
                 gq.lit = 1 << 24;
-                // SpringLetterGlowMultiplier_Opacity = 80 (out of 255 -> 0.314; keep bright glow clearly visible at 80% of max).
                 gq.bright = gq.dim = (int)(255 * fminf(shine * (float)(SL_SPRING_LETTER_GLOW_MULT / 100.0), 1));
                 ink_text(a, letters_glow, left + x, baseline, p, q, px, &gq);
                 float radius = (4 + 8 * shine) * dpr;
@@ -3046,25 +3409,44 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
     return moving;
 }
 // Persistent smooth-scroll spring (velocity preserved on retarget!), non-smooth
-// ease-in-out with 240ms interlude exit delay, and Bloom cascade ripple support.
+// ease-in-out with 240ms interlude exit delay, and exact Bloom jump-then-cascade.
 static double verse_since(int j) { return j < 0 ? 0 : lay.verse[j].lyric < 0 ? 0 : lay.verse[j].start; }
 static double verse_mid(int j, const double *top) {
     return j < 0 ? 0 : top[j] + lay.verse[j].height / 2.0;
 }
-static double lyric_scroll(int now, double ms, bool spring, const double *top, double lead,
-                           bool deterministic, bool bloom, double viewport_h) {
-    if (now < 0) return verse_mid(0, top);
-    int at = now;
-    if (lead > 0 && at + 1 < lay.verses && !lay.verse[at + 1].credit && ms + lead >= verse_since(at + 1)) at++;
-    double target = verse_mid(at, top);
+static double lyric_scroll(int at, double ms, bool spring, const double *top,
+                           bool deterministic, bool bloom, bool drop_sung,
+                           double bloom_scroll_ms, const double *row_bottom,
+                           double viewport_h, double min_scroll, double max_scroll) {
+    if (at < 0) return verse_mid(0, top);
+    double target = sl_clamp(verse_mid(at, top), min_scroll, max_scroll);
     if (deterministic) return target;
 
     double wall_ms = sl_now_ms();
+    // Explicit seek / line-click snap.
+    if (sl_scroll.snap_next) {
+        sl_scroll.snap_next = false;
+        sl_scroll.force_glide = false;
+        sl_scroll.cascade_active = false;
+        memset(sl_scroll.cascade_row_active, 0, sizeof sl_scroll.cascade_row_active);
+        sl_spring_init(&sl_scroll.smooth_spring, target, 1.0, 1.0, target);
+        sl_scroll.spring_ready = true;
+        sl_scroll.last_step_ms = wall_ms;
+        sl_scroll.ease_from = sl_scroll.ease_to = target;
+        sl_scroll.last_line = at;
+        sl_scroll.last_position_ms = ms;
+        return target;
+    }
+
     // Drastic position change (> 1s): snap scroll & resume from manual scroll override.
     if (sl_scroll.last_position_ms > 0 && fabs(ms - sl_scroll.last_position_ms) > SL_DRASTIC_POSITION_MS) {
         sl_scroll_resume(&sl_scroll, wall_ms);
+        sl_scroll.force_glide = false;
+        sl_scroll.cascade_active = false;
+        memset(sl_scroll.cascade_row_active, 0, sizeof sl_scroll.cascade_row_active);
         sl_spring_init(&sl_scroll.smooth_spring, target, 1.0, 1.0, target);
         sl_scroll.spring_ready = true;
+        sl_scroll.last_step_ms = wall_ms;
         sl_scroll.ease_from = sl_scroll.ease_to = target;
         sl_scroll.last_line = at;
         sl_scroll.last_position_ms = ms;
@@ -3084,11 +3466,13 @@ static double lyric_scroll(int now, double ms, bool spring, const double *top, d
     // Check if user manual scroll override should resume after 750ms cooldown.
     if (sl_scroll.user_scrolling) {
         double active_y = verse_mid(at, top);
-        double cur_view_center = sl_scroll.smooth_spring.p + sl_scroll.user_offset_px;
+        double cur_view_center = sl_clamp(sl_scroll.smooth_spring.p + sl_scroll.user_offset_px, min_scroll, max_scroll);
+        sl_scroll.user_offset_px = cur_view_center - sl_scroll.smooth_spring.p;
         bool in_view = fabs(active_y - cur_view_center) < viewport_h * 0.45;
         sl_scroll.scroll_to_active_dir = in_view ? 0 : (active_y < cur_view_center ? -1 : 1);
         if (in_view && wall_ms - sl_scroll.last_user_scroll_ms > SL_USER_SCROLL_COOLDOWN_MS) {
             sl_scroll_resume(&sl_scroll, wall_ms);
+            sl_scroll.force_glide = true;
         } else {
             return cur_view_center;
         }
@@ -3096,9 +3480,44 @@ static double lyric_scroll(int now, double ms, bool spring, const double *top, d
         sl_scroll.scroll_to_active_dir = 0;
     }
 
-    // Line changed: handle 240ms interlude exit delay and Bloom cascade ripple.
+    // Smooth return from "Scroll to Active" pill regardless of renderer style.
+    if (sl_scroll.force_glide) {
+        double dt = (wall_ms - sl_scroll.last_step_ms) * 0.001;
+        if (dt > 0.1) dt = 0.1;
+        if (dt < 0.0) dt = 0.0;
+        sl_scroll.last_step_ms = wall_ms;
+        sl_spring_set_goal(&sl_scroll.smooth_spring, target, false);
+        double val = sl_spring_step(&sl_scroll.smooth_spring, dt);
+        sl_scroll.last_line = at;
+        if (fabs(val - target) < 0.25 && fabs(sl_scroll.smooth_spring.v) < 0.05) {
+            sl_scroll.smooth_spring.p = target;
+            sl_scroll.smooth_spring.v = 0.0;
+            sl_scroll.force_glide = false;
+            return target;
+        }
+        return val;
+    }
+
+    // Bloom mode (LyricsVirtualizer.ts:1680-1686): base scroll SNAPS immediately
+    // to target while per-row cascade offsets hold rows at old_y and ripple/tween home.
+    if (bloom) {
+        if (at != sl_scroll.last_line) {
+            double from_y = sl_scroll.smooth_spring.p;
+            sl_scroll.last_line = at;
+            sl_scroll.smooth_spring.p = sl_scroll.smooth_spring.g = target;
+            sl_scroll.smooth_spring.v = 0.0;
+            sl_scroll_cascade_trigger(&sl_scroll, at, lay.verses, from_y, target,
+                                      viewport_h, wall_ms, !drop_sung, bloom_scroll_ms, row_bottom);
+        } else {
+            sl_scroll.smooth_spring.p = sl_scroll.smooth_spring.g = target;
+        }
+        sl_scroll.last_step_ms = wall_ms;
+        return sl_scroll.smooth_spring.p;
+    }
+
+    // Spring mode line change: optional 240ms interlude exit delay when not smooth-scrolling.
     if (at != sl_scroll.last_line) {
-        bool leaving_dots = !spring && !bloom && at > 0 && lay.verse[at - 1].dots;
+        bool leaving_dots = !spring && at > 0 && lay.verse[at - 1].dots;
         if (leaving_dots && (!sl_scroll.pending_active || sl_scroll.pending_line != at)) {
             sl_scroll.pending_active = true;
             sl_scroll.pending_line = at;
@@ -3106,14 +3525,11 @@ static double lyric_scroll(int now, double ms, bool spring, const double *top, d
         }
         if (leaving_dots && wall_ms < sl_scroll.pending_at_ms) {
             at = sl_scroll.last_line;
-            target = verse_mid(at, top);
+            target = sl_clamp(verse_mid(at, top), min_scroll, max_scroll);
         } else {
             double old_y = sl_scroll.smooth_spring.p;
             sl_scroll.pending_active = false;
             sl_scroll.last_line = at;
-            if (bloom && !sl_scroll.user_scrolling) {
-                sl_scroll_cascade_trigger(&sl_scroll, at, lay.verses, target - old_y, viewport_h, wall_ms);
-            }
             if (!spring) {
                 sl_scroll.ease_from = old_y;
                 sl_scroll.ease_to = target;
@@ -3142,20 +3558,32 @@ static double lyric_scroll(int now, double ms, bool spring, const double *top, d
     if (dt < 0.0) dt = 0.0;
     sl_scroll.last_step_ms = wall_ms;
     sl_spring_set_goal(&sl_scroll.smooth_spring, target, false);
-    return sl_spring_step(&sl_scroll.smooth_spring, dt);
+    double rem = dt;
+    while (rem > 0.0) {
+        double step = rem > 0.05 ? 0.05 : rem;
+        sl_spring_step(&sl_scroll.smooth_spring, step);
+        rem -= step;
+    }
+    return sl_scroll.smooth_spring.p;
 }
 // Draws the lyrics into a column and returns whether anything is moving,
 // so the caller asks for the next frame.
-static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, float anchor) {
+static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bool dark_surface, bool compact_view) {
     struct graphics *g = a->ui;
+    lyrics_col_x = x;
+    lyrics_col_y = y;
+    lyrics_col_w = w;
+    lyrics_col_h = h;
+    lyrics_col_drawn = true;
     // Masks from an earlier column this frame are laid down before reuse.
     ops_flush(a);
     ink_reset();
     const struct preferences *p = &a->controls->view;
-    bool bloom = (p->lyric_style != SL_STYLE_SPRING);
+    bool bloom = (p->lyric_style == SL_STYLE_BLOOM);
     enum lyric_mode mode = lyrics_mode(a);
     int line = (int)lroundf(size * 1.18f);
     int gap = (int)lroundf(size * (bloom ? (float)SL_BLOOM_GAP_EM : .5f));
+    int small_gap = gap / 4;
     int wrap = w - w / 20;
     // Duet lines lean away from each other: each voice keeps its own edge
     // and stops 15% of the column short of the other (5% with the option off).
@@ -3168,29 +3596,95 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
     lay_out(a, pixels(a, wrap), device, line, gap);
     if (!lay.verses) return false;
     bool deterministic = a->native_test || !a->motion;
+    double now_wall = sl_now_ms();
     // Pear's offset UI: positive brings lyrics earlier; add per-song offset.
     int total_offset_ms = p->lyric_offset + song_offset_ms(a);
     double t = lyric_clock(a) + total_offset_ms / 1000.0, ms = t * 1000.0;
     double proc_ms = bloom ? ms - SL_BLOOM_POSITION_OFFSET_MS : ms;
     bool timed = lyrics_time(a, 0) >= 0 && mode != LYRIC_STATIC;
 
-    // PickScrollLineIndex (ScrollTarget.ts) for active scroll target.
-    int now = -1;
+    // Update frame dt for stateful Spring pool.
+    if (!deterministic) {
+        if (!sl_anim.valid || fabs(proc_ms - sl_anim.last_pos_ms) > SL_DRASTIC_POSITION_MS) {
+            sl_anim_reset();
+            sl_anim.valid = true;
+            sl_anim.last_wall_ms = now_wall;
+            sl_anim.dt_s = 0.0;
+        } else {
+            sl_anim.dt_s = sl_clamp((now_wall - sl_anim.last_wall_ms) * 0.001, 0.0, 0.05);
+            sl_anim.last_wall_ms = now_wall;
+        }
+        sl_anim.last_pos_ms = proc_ms;
+    }
+
+    // Build ScrollTarget.ts line list mapping scroll index -> lay.verse index.
+    static struct sl_scroll_line slines[VERSES + 2];
+    static int sv_map[VERSES + 2];
+    int scnt = 0;
     if (timed && lay.verses > 0) {
-        struct sl_scroll_line slines[VERSES + 2];
-        int scnt = 0;
         for (int j = 0; j < lay.verses; j++) {
             const struct verse *v = &lay.verse[j];
             if (v->credit) continue;
+            sv_map[scnt] = j;
             slines[scnt++] = (struct sl_scroll_line){
                 .start_ms = v->lyric < 0 && !v->after ? 0.0 : (double)v->start,
                 .end_ms = (double)v->end,
                 .lead_word_start_ms = (double)v->lead_word_start,
-                .is_bg = false,
+                .is_bg = v->is_bg,
                 .is_dot = v->dots};
         }
-        now = sl_pick_scroll_line(slines, scnt, proc_ms);
-        if (now < 0) now = verse_now(a, proc_ms * 0.001);
+    }
+
+    // Active line at real playback position (for blur & line state).
+    int now = -1;
+    if (timed && scnt > 0) {
+        int picked = sl_pick_scroll_line(slines, scnt, proc_ms);
+        now = picked >= 0 ? sv_map[picked] : verse_now(a, proc_ms * 0.001);
+    }
+
+    // Bloom timed scroll (GetBloomScroll from ScrollToActiveLine.ts:381-404).
+    bool bloom_timed = bloom && !p->drop_sung && timed;
+    bool bloom_early = bloom_timed && compact_view;
+    double bloom_scroll_ms = SL_BLOOM_SCROLL_MAX_MS;
+    double scroll_lead_ms = p->early_scroll ? p->early_ms : 0.0;
+    if (bloom_timed && scnt > 0) {
+        int next_lead = -1;
+        for (int j = 0; j < lay.verses; j++) {
+            const struct verse *v = &lay.verse[j];
+            if (!v->credit && !v->is_bg && v->start > proc_ms) {
+                next_lead = j;
+                break;
+            }
+        }
+        double next_start = next_lead >= 0 ? (double)lay.verse[next_lead].start : INFINITY;
+        double prev_end = -INFINITY;
+        if (next_lead >= 0) {
+            for (int j = next_lead - 1; j >= 0; j--) {
+                const struct verse *v = &lay.verse[j];
+                if (v->credit) continue;
+                if (v->lead_end > prev_end) prev_end = (double)v->lead_end;
+                if (!v->is_bg) break;
+            }
+        }
+        double b_ms = SL_BLOOM_SCROLL_MAX_MS, b_lead = 0.0;
+        sl_bloom_scroll_timing(prev_end, next_start, &b_ms, &b_lead);
+        bloom_scroll_ms = b_ms;
+        if (bloom_early) scroll_lead_ms = b_lead;
+    }
+
+    // Scroll target verse (may lead active verse for early scroll / BloomFocus).
+    int target_verse = now;
+    if (timed && scnt > 0 && scroll_lead_ms > 0.0) {
+        int picked = sl_pick_scroll_line(slines, scnt, proc_ms + scroll_lead_ms);
+        if (picked >= 0) target_verse = sv_map[picked];
+        else {
+            int vn = verse_now(a, (proc_ms + scroll_lead_ms) * 0.001);
+            if (vn >= 0) target_verse = vn;
+        }
+    }
+    if (bloom_timed && target_verse != sl_bloom_focus_verse) {
+        sl_bloom_focus_verse = target_verse;
+        sl_bloom_focus_at_ms = proc_ms;
     }
 
     bool moving = false;
@@ -3202,35 +3696,105 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             break;
         }
     }
-    // Interludes take room only while they play.
+
+    // Background Vocal Pop-Out state (LyricsAnimator.ts:914-945).
+    bool bg_pop_enabled = bloom && !p->no_bg_pop && timed;
+    bool list_moving = sl_scroll.cascade_active || sl_scroll.force_glide || sl_scroll.pending_active;
+    static double bg_open[VERSES + 2];
     static double top[VERSES + 2];
+    static double row_bottom[VERSES + 2];
     double shift = 0;
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
+        bg_open[j] = 1.0;
+        if (v->is_bg && bg_pop_enabled && v->parent_verse >= 0) {
+            const struct verse *pv_line = &lay.verse[v->parent_verse];
+            int pstate = proc_ms < pv_line->start ? NOT_SUNG : proc_ms < pv_line->end ? ACTIVE : SUNG;
+            int bstate = proc_ms < v->start ? NOT_SUNG : proc_ms < v->end ? ACTIVE : SUNG;
+            bool want = (pstate == ACTIVE || bstate == ACTIVE);
+            if (!want && pstate == SUNG && bstate == SUNG && sl_anim.bg_pop[j].gen == sl_anim.gen &&
+                sl_anim.bg_pop[j].want_open && !list_moving) {
+                want = true; // hold open until list moves so it folds inside a scroll
+            }
+            if (deterministic) {
+                bg_open[j] = want ? 1.0 : 0.0;
+            } else {
+                if (sl_anim.bg_pop[j].gen != sl_anim.gen) {
+                    sl_anim.bg_pop[j].gen = sl_anim.gen;
+                    sl_anim.bg_pop[j].open = want ? 1.0f : 0.0f;
+                    sl_anim.bg_pop[j].want_open = want;
+                    sl_anim.bg_pop[j].anim_active = false;
+                } else if (sl_anim.bg_pop[j].want_open != want) {
+                    sl_anim.bg_pop[j].want_open = want;
+                    sl_anim.bg_pop[j].anim_active = true;
+                    sl_anim.bg_pop[j].anim_start_ms = now_wall;
+                    sl_anim.bg_pop[j].anim_from = sl_anim.bg_pop[j].open;
+                }
+                if (sl_anim.bg_pop[j].anim_active) {
+                    double dur = want ? 500.0 : 300.0;
+                    double u = (now_wall - sl_anim.bg_pop[j].anim_start_ms) / dur;
+                    if (u >= 1.0) {
+                        sl_anim.bg_pop[j].open = want ? 1.0f : 0.0f;
+                        sl_anim.bg_pop[j].anim_active = false;
+                    } else {
+                        double e = sl_cubic_bezier(0.22, 1.0, 0.36, 1.0, u);
+                        sl_anim.bg_pop[j].open = (float)(sl_anim.bg_pop[j].anim_from + ((want ? 1.0 : 0.0) - sl_anim.bg_pop[j].anim_from) * e);
+                        moving = true;
+                    }
+                }
+                bg_open[j] = sl_anim.bg_pop[j].open;
+            }
+        }
         top[j] = v->top - shift;
+        int row_gap = (j + 1 < lay.verses && lay.verse[j + 1].is_bg) ? small_gap : gap;
         if (v->dots && timed) {
             float room = dots_room(proc_ms, v);
-            shift += (v->height + gap) * (1 - room);
+            shift += (v->height + row_gap) * (1 - room);
             if (room > 0 && room < 1) moving = true;
+        } else if (v->is_bg && bg_pop_enabled) {
+            shift += (v->height + row_gap) * (1.0 - bg_open[j]);
         }
+        row_bottom[j] = top[j] + v->height;
     }
-    double lead_ms = p->early_scroll ? p->early_ms : 0;
-    double scroll = timed ? lyric_scroll(now, proc_ms, p->smooth_scroll, top, lead_ms, deterministic, bloom, (double)h) : 0;
-    if (!deterministic && bloom && sl_scroll_cascade_step(&sl_scroll, lay.verses, sl_now_ms()))
+
+    double min_scroll = lay.verses > 0 ? verse_mid(0, top) : 0.0;
+    double max_scroll = lay.verses > 0 ? verse_mid(lay.verses - 1, top) : 0.0;
+    if (max_scroll < min_scroll) max_scroll = min_scroll;
+    double scroll = timed ? lyric_scroll(target_verse, proc_ms, p->smooth_scroll, top,
+                                         deterministic, bloom, p->drop_sung,
+                                         bloom_scroll_ms, row_bottom, (double)h,
+                                         min_scroll, max_scroll)
+                          : 0;
+    if (!deterministic && bloom && sl_scroll_cascade_step(&sl_scroll, lay.verses, now_wall))
         moving = true;
-    if (timed && now >= 0) {
-        double rest = verse_mid(now, top);
-        if (fabs(scroll - rest) > .01 || sl_scroll.pending_active ||
-            (now + 1 < lay.verses && p->early_scroll && verse_since(now + 1) - proc_ms < lead_ms + 1300))
+    if (timed && target_verse >= 0) {
+        double rest = sl_clamp(verse_mid(target_verse, top), min_scroll, max_scroll);
+        if (fabs(scroll - rest) > .01 || sl_scroll.pending_active || sl_scroll.force_glide ||
+            (target_verse + 1 < lay.verses && p->early_scroll && verse_since(target_verse + 1) - proc_ms < scroll_lead_ms + 1300))
             moving = true;
     }
-    // Bloom uses 85 px centre offset in immersive; Spring uses 60 px.
-    double center_off = bloom ? fmin(85, h * .12) : fmin(60, h * .1);
-    double focus = timed ? y + h / 2.0 - center_off : y + 28;
+
+    // Focus anchor: immersive uses Bloom 85px / Spring 60px offset; compact sidebar anchors higher.
+    double focus;
+    if (!timed)
+        focus = y + 28;
+    else if (compact_view)
+        focus = y + clamp(h * 30 / 100, 76, 140);
+    else
+        focus = y + h / 2.0 - (bloom ? fmin(85, h * .12) : fmin(60, h * .10));
+
     int saved_top = g->clip_top, saved_bottom = g->clip_bottom;
     g->clip_top = y;
     g->clip_bottom = y + h;
-    int fade[4] = {pixels(a, y + 16), pixels(a, y + 64), pixels(a, y + h - 64), pixels(a, y + h - 16)};
+    int top_fade = clamp(h * 11 / 100, 32, 96);
+    int bot_fade = clamp(h * 14 / 100, 40, 128);
+    int fade[4] = {pixels(a, y), pixels(a, y + top_fade), pixels(a, y + h - bot_fade), pixels(a, y + h)};
+
+    uint32_t fg_ink = dark_surface ? RGBA(255, 255, 255, 255) : COLOR(TEXT_INK);
+    uint32_t hover_bg = dark_surface ? RGBA(255, 255, 255, 26) : PAINT(TEXT_INK, 26);
+    uint32_t chip_bg = dark_surface ? RGBA(18, 18, 22, 232) : PAINT(PANEL_FILL, 236);
+    uint32_t chip_fg = dark_surface ? RGBA(255, 255, 255, 255) : WHITE;
+
     struct motion *m = a->motion;
     int left = pixels(a, x), span = pixels(a, wrap);
     int inset = duet ? pixels(a, w - w / 20) - span : 0;
@@ -3241,7 +3805,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
 
     for (int j = 0; j < lay.verses; j++) {
         const struct verse *v = &lay.verse[j];
-        double cascade_y = (!deterministic && bloom && !sl_scroll.user_scrolling)
+        if (v->is_bg && bg_pop_enabled && bg_open[j] <= 0.01) continue;
+        double cascade_y = (!deterministic && bloom && !sl_scroll.user_scrolling && !sl_scroll.force_glide)
                                ? sl_scroll_cascade_row_offset(&sl_scroll, j)
                                : 0.0;
         double vtop = (timed ? focus + top[j] - scroll : focus + v->top) + cascade_y;
@@ -3249,15 +3814,15 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
         float device_top = (float)(vtop * a->scale * zoom(a) / 100.0);
         if (v->credit) {
             int ca = all_sung ? 185 : 120;
-            struct sweep k = {1 << 24, 1, ca, ca, {fade[0], fade[1], fade[2], fade[3]}, COLOR(TEXT_INK)};
+            struct sweep k = {1 << 24, 1, ca, ca, {fade[0], fade[1], fade[2], fade[3]}, fg_ink};
             for (int r = 0; r < v->rows; r++)
                 sweep_text(a, left, (int)lroundf(device_top) + pixels(a, (r + 1) * line * 45 / 100), lay.row[v->row + r],
                            lay.row_end[v->row + r], device * 42 / 100, &k);
             continue;
         }
-        int start = v->lyric < 0 && !v->after ? 0 : v->start, end = v->end;
+        int start = v->lyric < 0 && !v->after ? 0 : v->start, end = v->end, lead_end = v->lead_end;
         int state = !timed ? SUNG : proc_ms < start ? NOT_SUNG : proc_ms < end ? ACTIVE : SUNG;
-        bool hot = m && v->lyric >= 0 && !v->after &&
+        bool hot = m && v->lyric >= 0 && !v->after && !v->is_bg &&
                    motion_same(m->hot, LYRICS_LINE, v->lyric, x + 8, (int)vtop + v->height / 2);
         if (v->dots) {
             if (!timed || state != ACTIVE) continue;
@@ -3266,29 +3831,41 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             struct ink k = ink_new(dw, dh), halo = ink_new(dw, dh);
             float halo_max = 0;
             int at = (v->opposite ? left + span + inset - device * 2 : left) - pad;
-            draw_dots(&k, pad + device * .9f, pad + pixels(a, line) / 2.f, device, proc_ms, v, dpr, &halo, &halo_max, bloom);
+            if (draw_dots(&k, pad + device * .9f, pad + pixels(a, line) / 2.f, device, proc_ms, v, j,
+                          dpr, &halo, &halo_max, bloom, deterministic, sl_anim.dt_s))
+                moving = true;
             if (!bloom) {
                 ink_glow_blur(&halo, halo_max / 2);
                 ink_under(&k, &halo);
             }
-            ink_lay(a, &k, at, device_top - pad, COLOR(TEXT_INK), 255, fade);
+            ink_lay(a, &k, at, device_top - pad, fg_ink, 255, fade);
             continue;
         }
         // Lines away from the one in play blur by 1.25 px a line, at most 6.83125.
         float blur = 0;
-        if (soften && state != ACTIVE && j != now && !hot) blur = (float)sl_spring_blur_px(abs(j - now));
+        int dist_ref = v->is_bg && v->parent_verse >= 0 ? v->parent_verse : j;
+        if (soften && state != ACTIVE && dist_ref != now && !hot) blur = (float)sl_spring_blur_px(abs(dist_ref - now));
         float opacity = 1.0f;
         float line_scale = 1.0f;
         if (!timed) {
             opacity = 1.0f;
         } else if (bloom) {
-            opacity = (mode == LYRIC_LINE)
-                          ? (float)sl_bloom_line_mode_alpha((enum sl_line_state)state, proc_ms, start, end)
-                          : 1.0f;
-            line_scale = (float)sl_bloom_line_scale((enum sl_line_state)state, proc_ms, start, end, j == now);
+            // Mixed.css:1676-1677 — Bloom container opacity stays 1.0 so pixel tones
+            // (0.18..0.94) are never double-multiplied!
+            opacity = 1.0f;
+            if (!v->is_bg) {
+                bool is_focus = bloom_timed && (j == target_verse);
+                double f_start = (is_focus && state == NOT_SUNG) ? sl_bloom_focus_at_ms : (double)start;
+                line_scale = (float)sl_bloom_line_scale((enum sl_line_state)state, proc_ms, f_start, lead_end, is_focus);
+            }
         } else {
             opacity = (float)sl_spring_line_opacity((enum sl_line_state)state, proc_ms, start, end);
-            if (mode == LYRIC_LINE && state == ACTIVE) line_scale = 1.05f;
+            if (mode == LYRIC_LINE && !v->is_bg)
+                line_scale = (float)sl_spring_line_scale((enum sl_line_state)state, proc_ms, start, end);
+        }
+        if (v->is_bg && bg_pop_enabled) {
+            opacity *= (float)bg_open[j];
+            line_scale *= (float)(0.85 + 0.15 * bg_open[j]);
         }
         if (p->drop_sung && timed && !all_sung) {
             // MinimalLyricsMode ("Fade away previous lines") + KeepOverlappingLines.
@@ -3297,13 +3874,13 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             float scale_out = (float)sl_cubic_bezier(.42, 0, .58, 1, (proc_ms - end) / 400.0);
             bool sung_after_active = p->keep_overlap && state == SUNG && j > now;
             if (sung_after_active) {
-                opacity = .45f;
+                opacity = bloom ? 1.0f : .45f;
                 line_scale = 1.0f;
                 blur = 0;
             } else if (state == NOT_SUNG) {
-                opacity = .5f, line_scale = .965f;
+                opacity = bloom ? 1.0f : .5f, line_scale = .965f;
             } else if (state == ACTIVE) {
-                opacity = .5f + .5f * port_clamp((float)(proc_ms - start) / 400.f, 0, 1);
+                opacity = bloom ? 1.0f : (.5f + .5f * port_clamp((float)(proc_ms - start) / 400.f, 0, 1));
                 line_scale = .965f + .035f * into;
             } else {
                 opacity = 1 - out, line_scale = 1 - .05f * scale_out;
@@ -3315,88 +3892,123 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
             line_scale = 1.0f;
         }
         if (hot) opacity = 1, blur = 0;
-        if (hot && timed && !p->no_times) {
+        if (hot && timed && !p->no_hover_box) {
             int bx = x - w / 400 - 6, bw = w - w / 20 + w / 200 + 12, by = (int)vtop - w * 85 / 10000 - 4;
-            if (!p->no_hover_box) box(a, bx, by, bw, v->height + w * 17 / 1000 + 8, 16, PAINT(TEXT_INK, 26));
+            box(a, bx, by, bw, v->height + w * 17 / 1000 + 8, 16, hover_bg);
         }
         // Settled lines keep their mask.
-        int last = end;
+        int last = lead_end;
         for (int n = v->word; n < v->word + v->words; n++) last = lay.word[n].end > last ? lay.word[n].end : last;
-        bool still = !timed || state == NOT_SUNG || (state == SUNG && proc_ms >= last + LYRIC_SETTLE_MS);
+        bool still = !timed || state == NOT_SUNG || (state == SUNG && proc_ms >= last + SL_SPRING_SETTLE_MS);
         bool active_glow = timed && !still;
         int blur_px = (int)lroundf(blur * dpr * 4);
+        int text_px = v->is_bg ? small : device;
+        int row_line = v->is_bg ? (line * 75 / 100) : line;
+        int text_size = v->is_bg ? (size * 75 / 100) : size;
         uint64_t key = mix(mix(mix(mix(lay.key, (uint64_t)j), (uint64_t)state), (uint64_t)blur_px),
-                           mix((uint64_t)device, (uint64_t)(line_scale * 1000) ^ (uint64_t)inset << 20));
+                           mix((uint64_t)text_px, (uint64_t)(line_scale * 1000) ^ (uint64_t)inset << 20));
         key = mix(key, (uint64_t)p->lyric_lift << 8 ^ (uint64_t)p->lyric_glow ^ (uint64_t)bloom << 24);
-        const struct ink *ready = still ? kept_find(key) : NULL;
+        bool line_mode_active = (!v->words || mode == LYRIC_LINE || mode == LYRIC_STATIC);
+        if (bloom && mode == LYRIC_LINE && state != NOT_SUNG) {
+            double lm_a = sl_bloom_line_mode_alpha((enum sl_line_state)state, proc_ms, start, lead_end);
+            key = mix(key, (uint64_t)lround(lm_a * 255));
+        }
+        const struct ink *ready = (still && (deterministic || bloom || line_mode_active)) ? kept_find(key) : NULL;
         int kw = span + inset + 2 * pad, kh = pixels(a, v->height) + 2 * pad;
         if (!ready) {
             struct ink k = ink_new(kw, kh);
             struct ink halo = active_glow ? ink_new(kw, kh) : (struct ink){0};
             struct ink lhalo = active_glow ? ink_new(kw, kh) : (struct ink){0};
             float halo_max = 0, letter_max = 0;
-            if (!v->words || mode == LYRIC_LINE || mode == LYRIC_STATIC) {
+            bool words_moving = false;
+            if (line_mode_active) {
                 // Static or Line-synced lyrics: whole rows (+ LineGlow spring in Spring Line mode).
-                double a_val = bloom ? sl_bloom_line_mode_alpha((enum sl_line_state)state, proc_ms, start, end)
-                                     : (state == NOT_SUNG ? WAIT_ALPHA : SUNG_ALPHA);
-                if (mode == LYRIC_STATIC) a_val = 1.0;
+                double a_val;
+                if (mode == LYRIC_STATIC || !timed) {
+                    a_val = 1.0;
+                } else if (bloom) {
+                    a_val = sl_bloom_line_mode_alpha((enum sl_line_state)state, proc_ms, start, lead_end);
+                    if (v->is_bg && a_val > SL_BLOOM_BG_LIT_ALPHA) a_val = SL_BLOOM_BG_LIT_ALPHA;
+                } else {
+                    double ease_on = sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (proc_ms - start) / 200.0);
+                    double hi_a = v->is_bg ? BG_SUNG_ALPHA : SUNG_ALPHA;
+                    double lo_a = v->is_bg ? BG_WAIT_ALPHA : 0.35;
+                    a_val = state == NOT_SUNG ? lo_a : state == ACTIVE ? (lo_a + (hi_a - lo_a) * ease_on) : hi_a;
+                }
                 struct pen pn = {line_scale, pad * (1 - line_scale),
                                  (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                  1 << 24, 1, (int)lround(255 * a_val), (int)lround(255 * a_val), span, v->rtl};
                 for (int r = 0; r < v->rows; r++) {
                     int i = v->row + r, at = v->opposite ? span + inset - lay.row_width[i] : 0;
-                    ink_text(a, &k, pad + at, pad + pixels(a, r * line + size), lay.row[i], lay.row_end[i], device, &pn);
+                    ink_text(a, &k, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &pn);
                 }
                 if (!bloom && mode == LYRIC_LINE && state == ACTIVE && halo.px) {
-                    float lg = (float)sl_spring_eval_follow(&sp_curves->line_glow, 1.0, 0.5, 1e9, start, end, proc_ms);
+                    float lg;
+                    if (deterministic) {
+                        lg = (float)sl_spring_eval_follow(&sp_curves->line_glow, 1.0, 0.5, 1e9, start, end, proc_ms);
+                    } else {
+                        int gslot = sl_line_glow_slot(j);
+                        if (sl_anim.line_glow_pool[gslot].gen != sl_anim.gen) {
+                            sl_anim.line_glow_pool[gslot].gen = sl_anim.gen;
+                            sl_spring_init(&sl_anim.line_glow_pool[gslot].glow, 0.0, 1.0, 0.5, 0.0);
+                        }
+                        double pct = (proc_ms - start) / (end > start ? end - start : 1);
+                        sl_spring_set_goal(&sl_anim.line_glow_pool[gslot].glow, sl_spline_at(&sp_curves->line_glow, pct), false);
+                        lg = (float)sl_spring_step(&sl_anim.line_glow_pool[gslot].glow, sl_anim.dt_s);
+                        if (!sl_spring_can_sleep(&sl_anim.line_glow_pool[gslot].glow)) moving = true;
+                    }
                     lg *= p->lyric_glow / 50.f;
                     if (lg > 0.01f) {
                         struct pen gq = pn;
                         gq.bright = gq.dim = (int)(255 * fminf(lg * 0.45f, 1.0f));
                         for (int r = 0; r < v->rows; r++) {
                             int i = v->row + r, at = v->opposite ? span + inset - lay.row_width[i] : 0;
-                            ink_text(a, &halo, pad + at, pad + pixels(a, r * line + size), lay.row[i], lay.row_end[i], device, &gq);
+                            ink_text(a, &halo, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &gq);
                         }
                         halo_max = (4 + 8 * lg) * dpr;
                     }
                 }
-            } else if (draw_words(a, &k, halo.px ? &halo : NULL, lhalo.px ? &lhalo : NULL, &halo_max, &letter_max, v,
-                                  pad, span, inset, device, small, line, size, proc_ms, state, line_scale, bloom))
-                moving = true;
+            } else {
+                words_moving = draw_words(a, &k, halo.px ? &halo : NULL, lhalo.px ? &lhalo : NULL, &halo_max, &letter_max, v,
+                                          pad, span, inset, device, small, line, size, proc_ms, state, line_scale, bloom,
+                                          deterministic, sl_anim.dt_s);
+                if (words_moving) moving = true;
+            }
 
             // Romanized row (0.6em, 0.65 opacity) with timed syllable sweep (-20%..100%).
             if (v->roman_rows > 0) {
                 const struct lyric_word *rw = NULL;
-                int rn = lyrics_romanized_words(a, v->lyric, false, &rw);
-                const char *rtext = lyrics_romanized(a, v->lyric, false);
+                int rn = lyrics_romanized_words(a, v->lyric, v->is_bg, &rw);
+                const char *rtext = lyrics_romanized(a, v->lyric, v->is_bg);
                 int rbase_base = pad + pixels(a, v->roman_top);
+                int r_px = v->is_bg ? (small * 60 / 100) : roman_px;
+                int r_line = v->is_bg ? (line * 75 / 100 * 62 / 100) : (line * 62 / 100);
+                int r_size = v->is_bg ? (size * 75 / 100 * 60 / 100) : (size * 60 / 100);
                 for (int r = 0; r < v->roman_rows; r++) {
                     int ri = v->roman_row + r, at = v->opposite ? span + inset - lay.row_width[ri] : 0;
-                    int rbaseline = rbase_base + pixels(a, r * line * 62 / 100 + size * 60 / 100);
+                    int rbaseline = rbase_base + pixels(a, r * r_line + r_size);
                     if (rn > 0 && state == ACTIVE) {
-                        // Draw romanized pieces lit over their syllable timing (-20%..100%).
                         const char *rs = lay.row[ri], *re = lay.row_end[ri];
-                        int rx = 0;
                         for (int wi = 0; wi < rn; wi++) {
                             const char *ws = rtext + rw[wi].at, *we = ws + rw[wi].len;
                             if (ws < rs || ws >= re) continue;
                             if (we > re) we = re;
-                            int wpx = advance(a, ws, we, roman_px);
+                            int wpx = advance(a, ws, we, r_px);
                             double prog = port_clamp((proc_ms - rw[wi].ms) / (rw[wi].end > rw[wi].ms ? rw[wi].end - rw[wi].ms : 1), 0, 1);
                             struct pen rp = {line_scale, pad * (1 - line_scale),
                                              (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                              (int)lroundf((-.2f + 1.2f * (float)prog) * wpx),
                                              wpx / 5 > 0 ? wpx / 5 : 1,
                                              (int)(255 * .75f), (int)(255 * .38f), wpx, v->rtl};
-                            rx = advance(a, rs, ws, roman_px);
-                            ink_text(a, &k, pad + at + rx, rbaseline, ws, we, roman_px, &rp);
+                            int rx = advance(a, rs, ws, r_px);
+                            ink_text(a, &k, pad + at + rx, rbaseline, ws, we, r_px, &rp);
                         }
                     } else {
                         int ra = (int)(255 * (state == NOT_SUNG ? .35f : .65f));
                         struct pen rp = {line_scale, pad * (1 - line_scale),
                                          (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                          1 << 24, 1, ra, ra, span, v->rtl};
-                        ink_text(a, &k, pad + at, rbaseline, lay.row[ri], lay.row_end[ri], roman_px, &rp);
+                        ink_text(a, &k, pad + at, rbaseline, lay.row[ri], lay.row_end[ri], r_px, &rp);
                     }
                 }
             }
@@ -3422,23 +4034,27 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
                 ink_under(&k, &lhalo);
             }
             ink_blur(&k, blur * dpr / 2);
-            ready = still && k.px ? kept_put(key, &k) : NULL;
+            bool cache_ok = still && !words_moving && k.px;
+            ready = cache_ok ? kept_put(key, &k) : NULL;
             if (!ready) {
                 struct ink *copy = (struct ink *)(void *)ink_bytes(sizeof k);
                 if (copy) *copy = k, ready = copy;
             }
         }
         if (timed && !still && a->playing) moving = true;
-        if (timed && state != NOT_SUNG && proc_ms < end + 250 && a->playing) moving = true;
-        if (ready) ink_lay(a, ready, left - pad, device_top - pad, COLOR(TEXT_INK), (int)lroundf(255 * opacity), fade);
+        if (timed && state != NOT_SUNG && proc_ms < lead_end + 650 && a->playing) moving = true;
+        if (ready) ink_lay(a, ready, left - pad, device_top - pad, fg_ink, (int)lroundf(255 * opacity), fade);
         if (hot && timed && !p->no_times) {
             char when[16];
             stamp(when, lyrics_time(a, v->lyric));
             int cw = 14 + 8 * (int)strlen(when), cy = (int)vtop + line / 2;
-            box(a, x + w - cw, cy - 13, cw, 26, 13, PAINT(PANEL_FILL, 236));
-            text(a, x + w - cw + 8, cy + 5, cw - 10, 13, WHITE, when, true);
+            box(a, x + w - cw, cy - 13, cw, 26, 13, chip_bg);
+            text(a, x + w - cw + 8, cy + 5, cw - 10, 13, chip_fg, when, true);
         }
-        if (v->lyric >= 0 && timed) reg(a, x - 8, (int)vtop - gap / 2, w + 8, v->height + gap, LYRICS_LINE, v->lyric);
+        if (v->lyric >= 0 && timed && !v->is_bg) {
+            int row_gap = (j + 1 < lay.verses && lay.verse[j + 1].is_bg) ? small_gap : gap;
+            reg(a, x - 8, (int)vtop - row_gap / 2, w + 8, v->height + row_gap, LYRICS_LINE, v->lyric);
+        }
     }
 
     // Floating "Scroll to Active" pill when user manually scrolled away from active line.
@@ -3446,15 +4062,14 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, fl
         const char *label = sl_scroll.scroll_to_active_dir < 0 ? "↑  Scroll to Active" : "↓  Scroll to Active";
         int pw = 166, ph = 34;
         int px = x + (w - pw) / 2, py = y + h - ph - 18;
-        box(a, px, py, pw, ph, ph / 2, PAINT(PANEL_FILL, 235));
-        box(a, px + 1, py + 1, pw - 2, ph - 2, ph / 2 - 1, PAINT(TEXT_INK, 24));
-        text(a, px + 18, py + 22, pw - 36, 13, WHITE, label, true);
+        box(a, px, py, pw, ph, ph / 2, chip_bg);
+        box(a, px + 1, py + 1, pw - 2, ph - 2, ph / 2 - 1, hover_bg);
+        text(a, px + 18, py + 22, pw - 36, 13, chip_fg, label, true);
         reg(a, px, py, pw, ph, LYRICS_LINE, -1);
     }
 
     // Keep animating smoothly while playing with visible timed lyrics (respecting fps_cap).
     if (a->playing && timed && !deterministic) moving = true;
-    (void)anchor;
     g->clip_top = saved_top;
     g->clip_bottom = saved_bottom;
     return moving;
@@ -3479,17 +4094,20 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
         return;
     }
     tool(a, x + width - 34, y + 30, ICON_MORE, GRAY, OPEN_PANEL, LYRIC_MENU);
-    if (lyric_column(a, x + pad, y + 8, width - 2 * pad, height - 16, size, .26f) && a->motion)
+    if (lyric_column(a, x + pad, y + 8, width - 2 * pad, height - 16, size, false, true) && a->motion)
         a->motion->next = true;
 }
 // Full-window lyrics over the song's own colour, with the artwork, the
 // time and the transport beside them.
 static void immersive(struct app *a, int w, int h, float shade, float reveal) {
+    const uint32_t imm_white = RGBA(255, 255, 255, 255);
+    const uint32_t imm_muted = RGBA(255, 255, 255, 175);
+    const uint32_t imm_track = RGBA(255, 255, 255, 56);
     int veil = (int)lroundf(255 * shade * (1 - reveal) + 64 * reveal);
     box(a, 0, 0, w, h, 0, RGBA(6, 6, 8, veil));
     reg(a, 0, 0, w, h, PANEL_BLOCK, 0);
     reg(a, 0, 0, w, 64, TITLEBAR, 0);
-    tool(a, w - 45, 43, ICON_CLOSE, WHITE, DISMISS, 0);
+    tool(a, w - 45, 43, ICON_CLOSE, imm_white, DISMISS, 0);
     if (!a->have_song) return;
     // With no lyrics to show, and Preferences saying to hide them, the
     // song takes the middle of the window.
@@ -3500,52 +4118,45 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         int column = alone ? w - 48 : w * 42 / 100;
         int s = clamp(h * 46 / 100 < column - 96 ? h * 46 / 100 : column - 96, 180, 520);
         int left = column / 2 + 24 - s / 2, top = (h - s) / 2 - 70;
-        // Subtle animated ambient cover drift when motion is enabled.
-        if (a->motion && !a->native_test && !a->controls->view.reduce_motion && a->playing) {
-            double wt = sl_now_ms() * 0.0005;
-            left += (int)lround(sin(wt) * 3.0);
-            top += (int)lround(cos(wt * 0.7) * 2.5);
-            a->motion->next = true;
-        }
         art(a, &a->current, left, top, s, -1);
         int ty = top + s + 40;
-        text(a, left, ty, s, 24, WHITE, a->current.name, true);
-        text(a, left, ty + 28, s, 17, PAINT(TEXT_INK, 170), a->current.artist, false);
+        text(a, left, ty, s, 24, imm_white, a->current.name, true);
+        text(a, left, ty + 28, s, 17, imm_muted, a->current.artist, false);
         int by = ty + 52;
         double shown = lyric_clock(a);
-        box(a, left, by, s, 4, 2, PAINT(TEXT_INK, 56));
+        box(a, left, by, s, 4, 2, imm_track);
         if (a->duration > 0) {
-            box(a, left, by, (int)lround(fmin(1, fmax(0, shown / a->duration)) * s), 4, 2, WHITE);
+            box(a, left, by, (int)lround(fmin(1, fmax(0, shown / a->duration)) * s), 4, 2, imm_white);
             reg(a, left, by - 8, s, 20, SEEK, 0);
         }
         char l[16], r[16];
         stamp(l, shown);
         stamp(r, a->duration);
-        text(a, left, by + 22, 60, 12, GRAY, l, false);
-        text(a, left + s - 7 * (int)strlen(r), by + 22, 60, 12, GRAY, r, false);
+        text(a, left, by + 22, 60, 12, imm_muted, l, false);
+        text(a, left + s - 7 * (int)strlen(r), by + 22, 60, 12, imm_muted, r, false);
         int cx = left + s / 2, cy = by + 60;
-        tool(a, cx - 66, cy, ICON_PREVIOUS, WHITE, PREV, 0);
-        knob(a, cx, cy, 52, WHITE);
+        tool(a, cx - 66, cy, ICON_PREVIOUS, imm_white, PREV, 0);
+        knob(a, cx, cy, 52, imm_white);
         icon(a, cx, cy, 24, a->playing ? ICON_PAUSE : ICON_PLAY, RGBA(10, 10, 12, 255));
         reg(a, cx - 26, cy - 26, 52, 52, PLAY, 0);
-        tool(a, cx + 66, cy, ICON_NEXT, WHITE, NEXT, 0);
+        tool(a, cx + 66, cy, ICON_NEXT, imm_white, NEXT, 0);
         lx = column + 40;
         lw = w - lx - 72;
         ly = 40;
         lh = h - 80;
         if (alone) return;
     } else {
-        text(a, 64, 52, w - 160, 20, WHITE, a->current.name, true);
-        text(a, 64, 74, w - 160, 15, GRAY, a->current.artist, false);
+        text(a, 64, 52, w - 160, 20, imm_white, a->current.name, true);
+        text(a, 64, 74, w - 160, 15, imm_muted, a->current.artist, false);
         ly = 100;
         lh = h - 140;
     }
     if (!lyrics_count(a)) {
-        text(a, lx, ly + lh / 3, lw, 26, WHITE, "No lyrics for this song", true);
+        text(a, lx, ly + lh / 3, lw, 26, imm_white, "No lyrics for this song", true);
         return;
     }
     int size = lyric_scale(a, clamp(lw * 7 / 100, 30, 52));
-    if (lyric_column(a, lx, ly, lw, lh, size, .3f) && a->motion) a->motion->next = true;
+    if (lyric_column(a, lx, ly, lw, lh, size, true, false) && a->motion) a->motion->next = true;
 }
 // What a control does, for its tooltip, and its keyboard shortcut. Only
 // controls drawn as a bare icon have one: a labelled button says it already.
@@ -4152,6 +4763,8 @@ static void pick_accent(struct app *a) {
     if (g->art_accent) g->accent = g->art_accent;
 }
 void compose(struct app *a) {
+    frame_clock_ready = false;
+    lyrics_col_drawn = false;
     pick_accent(a);
     clear_overlay(a);
     a->count = 0;

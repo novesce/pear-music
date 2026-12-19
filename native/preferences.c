@@ -55,6 +55,7 @@ void preferences_defaults(struct app *a) {
     p->player_round = 74;
     p->lyric_glow = p->lyric_lift = 50;
     p->lyric_size = 1;
+    p->lyric_style = SL_STYLE_SPRING;
     p->backdrop = 50;
     p->volume_step = 5;
     p->early_ms = 250;
@@ -142,7 +143,8 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
             !strcmp(json_string_value(json_object_get(j, "syllableMerge")), (const char *[]){"off", "full", "steady", "held"}[i]))
             p->join_words = i;
     json_t *rs = json_object_get(j, "rendererStyle");
-    p->lyric_style = (json_is_string(rs) && !strcmp(json_string_value(rs), "spring")) ? SL_STYLE_SPRING : SL_STYLE_BLOOM;
+    if (!rs) rs = json_object_get(j, "rendererVisualStyle");
+    p->lyric_style = (json_is_string(rs) && !strcmp(json_string_value(rs), "bloom")) ? SL_STYLE_BLOOM : SL_STYLE_SPRING;
     json_t *rm = json_object_get(j, "romanizationDisplay");
     p->roman_display = SL_ROMAN_OFF;
     if (json_is_string(rm)) {
@@ -224,7 +226,7 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("animationFpsCapEnabled", p->fps_cap > 0);
     NUM("animationFpsCap", p->fps_cap > 0 ? p->fps_cap : 60);
     json_object_set_new(j, "syllableMerge", json_string((const char *[]){"off", "full", "steady", "held"}[clamp(p->join_words, 0, JOIN_COUNT - 1)]));
-    json_object_set_new(j, "rendererStyle", json_string(p->lyric_style == SL_STYLE_SPRING ? "spring" : "bloom"));
+    json_object_set_new(j, "rendererStyle", json_string(p->lyric_style == SL_STYLE_BLOOM ? "bloom" : "spring"));
     json_object_set_new(j, "romanizationDisplay", json_string((const char *[]){"off", "underLine", "replace"}[clamp(p->roman_display, 0, 2)]));
     FLAG("bgVocalPop", !p->no_bg_pop);
     FLAG("keepOverlappingLines", p->keep_overlap);

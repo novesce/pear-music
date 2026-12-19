@@ -149,7 +149,7 @@ static void pref_song_offset(struct app *a, int x, int y, int width) {
 static void pref_lyrics(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const sizes[] = {"Small", "Default", "Large", "Largest"};
-    static const char *const styles[] = {"Bloom", "Spring"};
+    static const char *const styles[] = {"Spring", "Bloom"};
     static const char *const romans[] = {"Off", "Under line", "Replace"};
     pref_card(a, x, y, w, LYRICS_CARD, "04 · Lyrics");
     x += 21;

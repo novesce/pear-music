@@ -291,9 +291,11 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         }
         // Seek Fade-in Compensation: 0.3 s early, so the fade-in after a
         // seek does not swallow the line's first syllable.
-        if (a->duration > 0)
-            player_action(a, SEEK, fmax(0, lyrics_time(a, h.data) - (a->controls->view.no_seek_fade ? 0 : .3)) /
-                                       a->duration);
+        if (a->duration > 0) {
+            double target_s = fmax(0, lyrics_time(a, h.data) - (a->controls->view.no_seek_fade ? 0 : .3));
+            lyrics_ui_seek(a, target_s);
+            player_action(a, SEEK, target_s / a->duration);
+        }
         break;
     case GLASS:
         a->controls->changed = true;
@@ -423,6 +425,7 @@ static void release_fader(struct view *v, bool commit) {
     if (v->fader.action == SEEK && a->seekbar.dragging) {
         if (commit && a->duration > 0 && a->seekbar.scrub >= 0) {
             seekbar_release(&a->seekbar, a->duration, seekbar_now());
+            lyrics_ui_seek(a, a->seekbar.scrub * a->duration);
             player_action(a, SEEK, a->seekbar.scrub);
         }
         a->seekbar.dragging = false;
@@ -559,9 +562,7 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         if (steps) {
             if (v->stats && !v->input_ns) v->input_ns = monotonic_ns();
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
-            struct hit under = hit_at(v);
-            if ((under.action == LYRICS_LINE && lyrics_ui_visible(a)) ||
-                (c->sheet == IMMERSIVE && ui_coord(a, v->x) >= ui_coord(a, a->width / a->scale) * 42 / 100)) {
+            if (lyrics_ui_contains(a, ui_coord(a, v->x), ui_coord(a, v->y))) {
                 lyrics_ui_wheel((double)by);
                 a->dirty = true;
             } else if (menu)
