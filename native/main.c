@@ -1909,7 +1909,7 @@ static bool offscreen(struct view *v, bool picture) {
     return true;
 }
 static void usage(void) {
-    fprintf(stderr, "Usage: pear-native [--market us] [--search TERM] [--folder PATH] [--offline] "
+    fprintf(stderr, "Usage: pear-native [--market us] [--search TERM] [--play TERM] [--folder PATH] [--offline] "
                     "[--gpu NAME] [--dmabuf] [--sqpoll] [--] [TRACK...]\n"
                     "Runtime: --install-gecko, --scheduled-gecko.\n"
                     "Views: --preferences, --glass, --top, --tools, --mix, --studio, --plugins, --cast. "
@@ -1957,7 +1957,8 @@ int main(int argc, char **argv) {
             a->offline = true;
         else if (!strcmp(arg, "--folder") && i + 1 < argc && argv[i + 1][0] == '/')
             folder = argv[++i];
-        else if (!strcmp(arg, "--search") && i + 1 < argc) {
+        else if ((!strcmp(arg, "--search") || !strcmp(arg, "--play")) && i + 1 < argc) {
+            a->play_first = !strcmp(arg, "--play");
             COPY(a->query, argv[++i]);
             a->page = SEARCH;
         } else if (!strcmp(arg, "--market") && i + 1 < argc && strlen(argv[i + 1]) == 2 &&

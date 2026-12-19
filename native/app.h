@@ -214,6 +214,7 @@ struct app {
     bool dirty, progress_dirty, finished, playing, pending, typing, offline, have_song, native_test,
         guest;
     bool remote, load_chart, load_search, auto_advance;
+    bool play_first; // --play: start the first song the search finds
     unsigned generation;
     struct hit hits[256];
     int nhits;

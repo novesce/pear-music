@@ -2174,12 +2174,27 @@ static double lyric_clock(struct app *a) {
         }
         c.at = now;
     }
+    // PEAR_LYRIC_LOG=path writes the clock each frame and each report, for
+    // checking timing against a real song (a few minutes at most).
+    static FILE *log;
+    static int logged;
+    if (!logged && getenv("PEAR_LYRIC_LOG")) {
+        log = fopen(getenv("PEAR_LYRIC_LOG"), "we");
+        logged = 1;
+        if (log) fprintf(log, "# frame <ns> <clock s> | report <ns> <position s> <stamp ns> <err ms> <taken: snap|ease>\n");
+    }
+    if (log && logged > 60000) fclose(log), log = NULL;
+    if (log && playing) fprintf(log, "frame %llu %.4f\n", (unsigned long long)now, c.pos), logged++;
     if (shown != c.reported || a->position_ns != c.report_ns || playing != c.playing || !c.ready) {
         uint64_t when = a->position_ns && a->position_ns <= now ? a->position_ns : real < now ? real : now;
         double value = shown + (playing && shown == a->position ? (double)(now - when) * 1e-9 * rate : 0);
         double err = value - c.pos;
         // Frames that do not advance (pictures, benchmarks) take reports as they are.
-        if (!advanced || !playing || playing != c.playing || fabs(err) > .33) {
+        bool snap = !advanced || !playing || playing != c.playing || fabs(err) > .33;
+        if (log)
+            fprintf(log, "report %llu %.4f %llu %.1f %s\n", (unsigned long long)now, shown,
+                    (unsigned long long)a->position_ns, err * 1000, snap ? "snap" : "ease"), logged++;
+        if (snap) {
             c.pos = value;
             c.debt = 0;
         } else {

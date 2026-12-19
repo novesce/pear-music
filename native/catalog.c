@@ -898,6 +898,11 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
     }
     if (version) COPY(a->status, l->n ? "" : "No matching tracks");
     json_decref(root);
+    // --play starts the best match once the search is in.
+    if (search && version && a->play_first && a->page == SEARCH && l->n) {
+        a->play_first = false;
+        player_select(a, 0);
+    }
 }
 void add_local(struct app *a, const char *path) {
     struct list *l = a->tabs + FILES;
