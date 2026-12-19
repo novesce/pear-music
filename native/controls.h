@@ -110,7 +110,11 @@ enum sheet {
     SETTINGS_IMPORT,
     WELCOME,
     START_PICK,
-    SIDEBAR_ITEMS
+    SIDEBAR_ITEMS,
+    DIAGNOSTICS,
+    RPC_TOKEN_EDIT,
+    PROXY_URL_EDIT,
+    DISCORD_CID_EDIT
 };
 struct choice {
     char title[132], detail[128];

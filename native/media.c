@@ -4,6 +4,7 @@
 #include "app.h"
 #include "controls.h"
 #include "media.h"
+#include "deeplink.h"
 #include "firefox.h"
 #include "queue.h"
 #include "tools/desktop.h"
@@ -46,12 +47,13 @@ static const char xml[] =
     "<method name='GetAll'><arg type='s'/><arg type='a{sv}' direction='out'/></method>"
     "<signal name='PropertiesChanged'><arg type='s'/><arg type='a{sv}'/><arg type='as'/></signal>"
     "</interface>"
-    "<interface name='" ROOT "'><method name='Quit'/>" ROOT_PROPERTIES(DECLARE) "</interface>"
+    "<interface name='" ROOT "'><method name='Quit'/><method name='Raise'/>" ROOT_PROPERTIES(DECLARE) "</interface>"
     "<interface name='" PLAYER "'>"
     "<method name='Play'/><method name='Pause'/><method name='PlayPause'/>"
     "<method name='Stop'/><method name='Next'/><method name='Previous'/>"
     "<method name='Seek'><arg type='x'/></method>"
     "<method name='SetPosition'><arg type='o'/><arg type='x'/></method>"
+    "<method name='OpenUri'><arg type='s'/></method>"
     "<signal name='Seeked'><arg type='x'/></signal>" PLAYER_PROPERTIES(DECLARE) "</interface></node>";
 // clang-format on
 #define ENUM(key, sig, mode) PROP_##key,
@@ -181,10 +183,10 @@ static bool value(struct media *m, DBusMessageIter *it, enum property key) {
     case PROP_DesktopEntry:
         return string(it, "pear-music");
     case PROP_CanQuit:
+    case PROP_CanRaise:
     case PROP_CanControl:
         v = true;
         break;
-    case PROP_CanRaise:
     case PROP_HasTrackList:
         v = false;
         break;
@@ -215,7 +217,13 @@ static bool value(struct media *m, DBusMessageIter *it, enum property key) {
     case PROP_Position:
         position = usec(m->a->position);
         return append(it, DBUS_TYPE_INT64, &position);
-    case PROP_SupportedUriSchemes:
+    case PROP_SupportedUriSchemes: {
+        static const char *const schemes[] = {"pear", "cider", "music", "itms", "itmss", "itunes", "https"};
+        if (!begin(it, DBUS_TYPE_ARRAY, "s", &list)) return false;
+        for (size_t i = 0; i < LEN(schemes); i++)
+            if (!string(&list, schemes[i])) return false;
+        return end(it, &list);
+    }
     case PROP_SupportedMimeTypes:
         return begin(it, DBUS_TYPE_ARRAY, "s", &list) && end(it, &list);
     case PROP_Metadata:
@@ -413,11 +421,20 @@ static const char *method(struct media *m, DBusMessage *msg, DBusMessageIter *re
     if (dbus_message_has_interface(msg, PROPS)) return properties_call(m, msg, reply);
     if (dbus_message_is_method_call(msg, PLAYER, "Seek")) return seek(m, msg, true);
     if (dbus_message_is_method_call(msg, PLAYER, "SetPosition")) return seek(m, msg, false);
+    if (dbus_message_is_method_call(msg, PLAYER, "OpenUri")) {
+        const char *uri = NULL;
+        if (!dbus_message_has_signature(msg, "s") ||
+            !dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &uri, DBUS_TYPE_INVALID))
+            return DBUS_ERROR_INVALID_ARGS;
+        return deeplink_open(a, uri) ? NULL : DBUS_ERROR_NOT_SUPPORTED;
+    }
     if (!dbus_message_has_signature(msg, "")) return DBUS_ERROR_INVALID_ARGS;
     if (dbus_message_is_method_call(msg, INTRO, "Introspect"))
         return string(reply, xml) ? NULL : DBUS_ERROR_NO_MEMORY;
     if (dbus_message_is_method_call(msg, ROOT, "Quit"))
         a->finished = true;
+    else if (dbus_message_is_method_call(msg, ROOT, "Raise"))
+        pear_window_raise(a);
     else if (dbus_message_is_method_call(msg, PLAYER, "Stop"))
         player_action(a, STOP, 0);
     else if (dbus_message_is_method_call(msg, PLAYER, "Next"))

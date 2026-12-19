@@ -26,7 +26,7 @@ struct cast {
     int count, fd;
     pid_t pid;
     bool scanning, routed, live;
-    char message[180], sink[48], address[32];
+    char message[180], sink[48], address[32], last_meta_id[25], last_meta_name[128];
 };
 
 bool cast_endpoint(const char *s, struct sockaddr_in *address) {
@@ -150,6 +150,19 @@ static void finish(struct app *a, const char *message) {
     if (c->routed) output_override(a, NULL, a->ff ? firefox_pid(a->ff) : 0);
     c->live = c->scanning = c->routed = false;
     status(a, message);
+}
+void cast_update_metadata(struct app *a) {
+    struct cast *c = a->cast;
+    if (!c || c->pid <= 0 || !c->live || !a->have_song || !a->current.name[0]) return;
+    if (!strcmp(c->last_meta_id, a->current.id) && !strcmp(c->last_meta_name, a->current.name)) return;
+    COPY(c->last_meta_id, a->current.id);
+    COPY(c->last_meta_name, a->current.name);
+    struct cast_notice msg = {.code = CAST_META};
+    COPY(msg.meta.title, a->current.name);
+    COPY(msg.meta.artist, a->current.artist);
+    COPY(msg.meta.album, a->current.album);
+    if (!strncmp(a->current.art, "https://", 8)) COPY(msg.meta.artwork, a->current.art);
+    (void)send(c->fd, &msg, sizeof msg, MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 void cast_stop(struct app *a) {
     finish(a, "Google Cast stopped.");

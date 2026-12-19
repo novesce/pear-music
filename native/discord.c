@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // DiscordPresence.cs desktop RPC. No TCP transport, tokens or remote commands.
 #include "app.h"
+#include "controls.h"
 #include "discord.h"
 #include <errno.h>
 #include <jansson.h>
@@ -185,15 +186,30 @@ static bool publish(struct app *a, const struct activity *t) {
     struct discord *d = a->discord;
     json_t *data = json_null();
     if (t) {
-        data = json_pack("{s:i,s:s,s:s,s:{s:I}}", "type", 2, "details", t->title, "state", t->artist,
-                         "timestamps", "start", (json_int_t)t->start);
+        int mode = a->controls ? a->controls->view.discord_mode : 0;
+        bool show_ts = !a->controls || !a->controls->view.discord_no_timestamps;
+        bool show_btn = a->controls && a->controls->view.discord_buttons;
+        const char *details = mode == 1 ? t->artist : t->title;
+        const char *state = mode == 1 ? t->title : (mode == 2 && a->current.album[0] ? a->current.album : t->artist);
+        data = json_pack("{s:i,s:s,s:s}", "type", 2, "details", details, "state", state);
         if (!data) return false;
-        if (t->end > t->start)
-            json_object_set_new(json_object_get(data, "timestamps"), "end", json_integer(t->end));
+        if (show_ts) {
+            json_t *ts = json_pack("{s:I}", "start", (json_int_t)t->start);
+            if (t->end > t->start) json_object_set_new(ts, "end", json_integer(t->end));
+            json_object_set_new(data, "timestamps", ts);
+        }
         if (*t->image)
             json_object_set_new(data, "assets",
                                 json_pack("{s:s,s:s}", "large_image", t->image, "large_text", t->title));
         if (*t->url) json_object_set_new(data, "details_url", json_string(t->url));
+        if (show_btn) {
+            json_t *buttons = json_array();
+            if (*t->url)
+                json_array_append_new(buttons, json_pack("{s:s,s:s}", "label", "Open in Apple Music", "url", t->url));
+            json_array_append_new(buttons, json_pack("{s:s,s:s}", "label", "Pear Music",
+                                                     "url", "https://github.com/novesce/pear-music"));
+            json_object_set_new(data, "buttons", buttons);
+        }
     }
     snprintf(d->nonce, sizeof d->nonce, "%ld-%u", (long)getpid(), ++d->serial);
     json_t *msg = json_pack("{s:s,s:s,s:{s:i,s:o}}", "cmd", "SET_ACTIVITY", "nonce", d->nonce, "args",
@@ -225,10 +241,17 @@ void discord_update(struct app *a) {
     }
     if (d->stage == IDLE) {
         d->fd = connect_local();
-        static const char hello[] = "{\"v\":1,\"client_id\":\"1582405750058254399\"}";
+        char hello[96];
+        const char *cid = (a->controls && a->controls->view.discord_client_id[0] &&
+                           strlen(a->controls->view.discord_client_id) >= 15 &&
+                           strspn(a->controls->view.discord_client_id, "0123456789") ==
+                               strlen(a->controls->view.discord_client_id))
+                              ? a->controls->view.discord_client_id
+                              : "1582405750058254399";
+        int hlen = snprintf(hello, sizeof hello, "{\"v\":1,\"client_id\":\"%s\"}", cid);
         stage(a, HELLO);
-        if (d->fd < 0 || !ring_recv(a->ring, d->fd, RECEIVE) || !packet(a, 0, hello, sizeof hello - 1) ||
-            !timeout(a, 5000))
+        if (d->fd < 0 || hlen <= 0 || !ring_recv(a->ring, d->fd, RECEIVE) ||
+            !packet(a, 0, hello, (size_t)hlen) || !timeout(a, 5000))
             disconnect(a, true);
     } else if (d->stage == SHARING) {
         struct activity t = now(a);

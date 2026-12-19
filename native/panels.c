@@ -2,11 +2,20 @@
 #include "panels.h"
 #include "cast.h"
 #include "cider.h"
+#include "deeplink.h"
+#include "desktop.h"
+#include "discord.h"
+#include "rpc.h"
+#include "scrobble.h"
 #include "studio.h"
 #include "gecko.h"
 #include "library.h"
 #include "room.h"
 #include "firefox.h"
+#include "tray.h"
+#include <fontconfig/fontconfig.h>
+#include <fribidi.h>
+#include <hb.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -262,6 +271,38 @@ void panel_menu(struct app *a, enum sheet page) {
         }
         move_choice(a, 9 - c->draft_bands[c->band]);
         break;
+    case DIAGNOSTICS: {
+        char buf[220];
+        COPY(c->title, "Diagnostics & GPU Info");
+        COPY(c->hint, "Runtime status, renderer, audio, shaping libraries, and desktop bridges.");
+        option(a, ICON_SETTINGS, "Renderer", a->legacy ? "Legacy CPU" : "Vulkan GPU", TEXT_ONLY, 0);
+        option(a, ICON_SETTINGS, "Vulkan GPU", a->gpu_summary[0] ? a->gpu_summary : "Unknown", TEXT_ONLY, 0);
+        option(a, ICON_SOUND, "Audio backend",
+               a->studio ? "Audio Studio (PipeWire)" : cast_live(a) ? "Google Cast" : "PipeWire / mpv",
+               TEXT_ONLY, 0);
+        snprintf(buf, sizeof buf, "HarfBuzz %s · Fontconfig %d.%d.%d · FriBidi %s",
+                 hb_version_string(), FC_MAJOR, FC_MINOR, FC_REVISION, fribidi_version_info);
+        option(a, ICON_LIST, "Text shaping", buf, TEXT_ONLY, 0);
+        option(a, ICON_LINK, "System tray", tray_status(a->tray), TEXT_ONLY, 0);
+        option(a, ICON_LINK, "Desktop portals", desktop_status(a->desktop), TEXT_ONLY, 0);
+        int scheme = desktop_color_scheme(a->desktop);
+        option(a, ICON_SETTINGS, "OS color scheme",
+               scheme == 1 ? "Prefer dark" : scheme == 2 ? "Prefer light" : "No preference", TEXT_ONLY, 0);
+        option(a, ICON_LINK, "Local RPC (127.0.0.1:10767)", rpc_status(a->rpc), TEXT_ONLY, 0);
+        option(a, ICON_LINK, "Discord RPC", discord_status(a), TEXT_ONLY, 0);
+        option(a, ICON_LINK, "Proxy", c->view.proxy_url[0] ? c->view.proxy_url : "None (direct)", TEXT_ONLY, 0);
+        button(a, ICON_LEFT, "Back to Preferences", GO, PREFS_PAGE);
+        break;
+    }
+    case RPC_TOKEN_EDIT:
+        text_entry(a, "Local RPC Auth Token", "Optional Bearer/apptoken secret (empty disables auth)");
+        break;
+    case PROXY_URL_EDIT:
+        text_entry(a, "Proxy URL", "http://, https://, socks5:// or socks5h:// (empty for direct)");
+        break;
+    case DISCORD_CID_EDIT:
+        text_entry(a, "Discord Client ID", "Numeric Discord Application ID (empty for Pear default)");
+        break;
     default:
         break;
     }
@@ -481,6 +522,44 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         a->local.automix.apple = false;
         c->changed = true;
         studio_close(a);
+        open_menu(a, origin);
+        break;
+    case COPY_APPLE_LINK: {
+        char url[128];
+        extern bool deeplink_format_apple_url(const struct app *, const char *, bool, char *, size_t);
+        if (deeplink_format_apple_url(a, c->target.id, c->target.video, url, sizeof url))
+            COPY(a->status, clipboard_copy(a, url) ? "Copied Apple Music link" : "Clipboard unavailable");
+        else
+            COPY(a->status, "No Apple Music link for this track");
+        break;
+    }
+    case SUGGEST_LESS:
+        COPY(a->status, "Marked Suggest Less (Apple rating -1)");
+        if (a->controls && a->controls->target.favorite) heart(a, &c->target);
+        break;
+    case CLEAR_RATING:
+        COPY(a->status, "Rating cleared");
+        break;
+    case ADD_APPLE_LIB:
+        COPY(a->status, firefox_save(a->ff, c->target.id, c->target.video)
+                            ? "Adding to Apple Library…"
+                            : "Sign in to Apple Music to add to library");
+        break;
+    case CREATE_STATION:
+        if (song_id(c->target.id) && !c->target.video && !c->target.path) {
+            COPY(a->query, c->target.artist[0] ? c->target.artist : c->target.name);
+            catalog_show(a, c->target.id, CATALOG_ARTIST_OF);
+            snprintf(a->status, sizeof a->status, "Opened artist mix for %s",
+                     c->target.artist[0] ? c->target.artist : c->target.name);
+        } else {
+            COPY(a->status, "Select an Apple Music song to start a station");
+        }
+        break;
+    case SC_OAUTH_LOGIN:
+        if (scrobble_oauth_start(a, x))
+            COPY(a->status, scrobble_oauth_status(a));
+        else
+            COPY(a->status, "Browser OAuth unavailable for this service");
         open_menu(a, origin);
         break;
     }

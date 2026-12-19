@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "scrobble.h"
+#include "controls.h"
 #include "sys.h"
 #include <curl/curl.h>
 #include <errno.h>
@@ -14,12 +15,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
 #include <time.h>
+#include <unistd.h>
 
-enum { DATA, CHILD, TIMEOUT, TIMER, WATCH, STRIDE = 10 };
+enum { DATA, CHILD, TIMEOUT, SC_TIMER, WATCH, STRIDE = 10 };
 enum phase { OFF, UNLOCK, READY, SENDING };
 struct service {
     struct ring *ring;
@@ -45,10 +49,15 @@ struct service {
 struct scrobble {
     struct area arena;
     struct service accounts[SC_SERVICES];
+    int oauth_listen, oauth_client, oauth_service;
+    uint16_t oauth_port;
+    char oauth_nonce[33];
+    char oauth_status[160];
+    bool oauth_timer;
 };
 
-static const char *const names[] = {"Last.fm", "Libre.fm", "Maloja"};
-static const char *const scopes[] = {"lastfm", "librefm", "maloja"};
+static const char *const names[] = {"Last.fm", "Libre.fm", "Maloja", "ListenBrainz"};
+static const char *const scopes[] = {"lastfm", "librefm", "maloja", "listenbrainz"};
 static struct service *account(const struct app *a, int i) {
     return a->scrobble && i >= 0 && i < SC_SERVICES ? a->scrobble->accounts + i : NULL;
 }
@@ -172,6 +181,12 @@ static bool parse_account(struct service *s, json_t *data) {
         if (!*token || strlen(token) > 512 || !endpoint(s, field(data, "Destination"))) return false;
         for (const unsigned char *c = (const unsigned char *)token; *c; ++c)
             if (*c <= 32 || *c == 127) return false;
+    } else if (s->index == SC_LISTENBRAINZ) {
+        if (!*token || strlen(token) > 128) return false;
+        for (const unsigned char *c = (const unsigned char *)token; *c; ++c)
+            if (*c <= 32 || *c == 127) return false;
+        COPY(s->url, "https://api.listenbrainz.org/1/submit-listens");
+        COPY(s->origin, "https://api.listenbrainz.org");
     } else {
         // GNU FM uses the desktop client's public application ID as its
         // signature suffix. No Last.fm account fields are used for Libre.fm.
@@ -191,6 +206,25 @@ static bool parse_account(struct service *s, json_t *data) {
 }
 static bool form(struct service *s, const struct app *a) {
     const struct song *track = &a->current;
+    if (s->index == SC_LISTENBRAINZ) {
+        bool live = s->kind == REPORT_LIVE;
+        json_t *meta = json_pack("{s:s,s:s}", "artist_name", track->artist, "track_name", track->name);
+        if (!meta) return false;
+        if (*track->album) json_object_set_new(meta, "release_name", json_string(track->album));
+        json_object_set_new(meta, "additional_info",
+                            json_pack("{s:i,s:s}", "duration_ms", (int)lround(a->duration * 1000.0),
+                                      "media_player", "Pear Music"));
+        json_t *item = json_pack("{s:o}", "track_metadata", meta);
+        if (!live) json_object_set_new(item, "listened_at", json_integer((json_int_t)s->clock.start));
+        json_t *data = json_pack("{s:s,s:[o]}", "listen_type", live ? "playing_now" : "single",
+                                 "payload", item);
+        if (!data) return false;
+        size_t n = json_dumpb(data, s->body, sizeof s->body, JSON_COMPACT);
+        json_decref(data);
+        if (!n || n >= sizeof s->body) return false;
+        s->body[n] = 0;
+        return true;
+    }
     if (s->index == SC_MALOJA) {
         json_t *data = json_pack("{s:s,s:[s],s:s,s:i,s:I}", "key", s->session, "artists", track->artist,
                                  "title", track->name, "length", (int)lround(a->duration), "time",
@@ -250,7 +284,7 @@ static bool form(struct service *s, const struct app *a) {
     return true;
 }
 static bool accepted(struct service *s, json_t *data) {
-    if (s->index == SC_MALOJA)
+    if (s->index == SC_MALOJA || s->index == SC_LISTENBRAINZ)
         return !strcmp(field(data, "status"), "ok") || !strcmp(field(data, "status"), "success");
     bool history = s->kind == REPORT_LISTEN;
     json_t *node = json_object_get(data, history ? "scrobbles" : "nowplaying");
@@ -291,7 +325,7 @@ static void stop_send(struct service *s) {
     s->easy = NULL;
     s->multi = NULL;
     s->headers = NULL;
-    if (s->timer) ring_unwatch(s->ring, tag(s, TIMER));
+    if (s->timer) ring_unwatch(s->ring, tag(s, SC_TIMER));
     s->timer = false;
     for (int i = 0; i < STRIDE - WATCH; ++i) {
         if (s->watch[i].armed) ring_unwatch(s->ring, tag(s, WATCH + i));
@@ -435,6 +469,7 @@ static bool ensure(struct app *a, int i) {
         if (!arena.base) return false;
         a->scrobble = arena.base;
         a->scrobble->arena = arena;
+        a->scrobble->oauth_listen = a->scrobble->oauth_client = -1;
         for (int j = 0; j < SC_SERVICES; ++j) {
             struct service *s = account(a, j);
             s->ring = a->ring;
@@ -526,10 +561,10 @@ failure:
 static int timer(CURLM *multi, long ms, void *arg) {
     (void)multi;
     struct service *s = arg;
-    if (s->timer) ring_unwatch(s->ring, tag(s, TIMER));
+    if (s->timer) ring_unwatch(s->ring, tag(s, SC_TIMER));
     s->timer = false;
     if (ms < 0 || s->phase != SENDING) return 0;
-    s->timer = ring_timeout(s->ring, ms > 12000 ? 12000 : ms ? (unsigned)ms : 1, tag(s, TIMER), false);
+    s->timer = ring_timeout(s->ring, ms > 12000 ? 12000 : ms ? (unsigned)ms : 1, tag(s, SC_TIMER), false);
     return s->timer ? 0 : -1;
 }
 static int sock(CURL *easy, curl_socket_t fd, int what, void *arg, void *cookie) {
@@ -570,7 +605,18 @@ static bool start_send(struct service *s, const struct app *a, enum report_kind 
     if (s->index == SC_MALOJA) {
         s->headers = curl_slist_append(NULL, "Content-Type: application/json");
         if (!s->headers || curl_easy_setopt(s->easy, CURLOPT_HTTPHEADER, s->headers)) return false;
+    } else if (s->index == SC_LISTENBRAINZ) {
+        char auth[200];
+        snprintf(auth, sizeof auth, "Authorization: Token %s", s->session);
+        s->headers = curl_slist_append(NULL, "Content-Type: application/json");
+        s->headers = curl_slist_append(s->headers, auth);
+        OPENSSL_cleanse(auth, sizeof auth);
+        if (!s->headers || curl_easy_setopt(s->easy, CURLOPT_HTTPHEADER, s->headers)) return false;
     }
+    const char *proxy = "";
+    if (a->controls && a->controls->view.proxy_url[0] &&
+        !strstr(s->url, "://127.0.0.1") && !strstr(s->url, "://localhost"))
+        proxy = a->controls->view.proxy_url;
     if (curl_multi_setopt(s->multi, CURLMOPT_SOCKETFUNCTION, sock) ||
         curl_multi_setopt(s->multi, CURLMOPT_SOCKETDATA, s) ||
         curl_multi_setopt(s->multi, CURLMOPT_TIMERFUNCTION, timer) ||
@@ -579,7 +625,7 @@ static bool start_send(struct service *s, const struct app *a, enum report_kind 
         curl_easy_setopt(s->easy, CURLOPT_PROTOCOLS_STR,
                          s->index == SC_MALOJA ? "https,http" : "https") ||
         curl_easy_setopt(s->easy, CURLOPT_FOLLOWLOCATION, 0L) ||
-        curl_easy_setopt(s->easy, CURLOPT_PROXY, "") ||
+        curl_easy_setopt(s->easy, CURLOPT_PROXY, proxy) ||
         curl_easy_setopt(s->easy, CURLOPT_USERAGENT, "PearMusic/1.0") ||
         curl_easy_setopt(s->easy, CURLOPT_NOSIGNAL, 1L) ||
         curl_easy_setopt(s->easy, CURLOPT_TIMEOUT_MS, 12000L) ||
@@ -593,7 +639,7 @@ static bool start_send(struct service *s, const struct app *a, enum report_kind 
 static bool sent(struct service *s, int part, int result) {
     int mask = 0, fd = CURL_SOCKET_TIMEOUT, running;
     struct watch *w = NULL;
-    if (part == TIMER)
+    if (part == SC_TIMER)
         s->timer = false;
     else if (part >= WATCH && part < STRIDE) {
         w = s->watch + part - WATCH;
@@ -628,7 +674,151 @@ failure:
     s->status = "On · Last submission failed. No automatic retry";
     return true;
 }
+static void oauth_stop(struct app *a) {
+    struct scrobble *sc = a->scrobble;
+    if (!sc) return;
+    if (sc->oauth_client >= 0) {
+        ring_unwatch(a->ring, SC_OAUTH_START + 1);
+        close(sc->oauth_client);
+        sc->oauth_client = -1;
+    }
+    if (sc->oauth_listen >= 0) {
+        ring_unwatch(a->ring, SC_OAUTH_START);
+        close(sc->oauth_listen);
+        sc->oauth_listen = -1;
+    }
+    if (sc->oauth_timer) {
+        ring_unwatch(a->ring, SC_OAUTH_START + 2);
+        sc->oauth_timer = false;
+    }
+    OPENSSL_cleanse(sc->oauth_nonce, sizeof sc->oauth_nonce);
+}
+
+static bool oauth_handle(struct app *a, uint64_t token, int res) {
+    struct scrobble *sc = a->scrobble;
+    if (!sc) return false;
+    if (token == SC_OAUTH_START + 2) {
+        sc->oauth_timer = false;
+        oauth_stop(a);
+        COPY(sc->oauth_status, "Browser login timed out.");
+        return true;
+    }
+    if (token == SC_OAUTH_START) {
+        if (res >= 0 && sc->oauth_listen >= 0 && sc->oauth_client < 0) {
+            int cfd = accept4(sc->oauth_listen, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (cfd >= 0) {
+                sc->oauth_client = cfd;
+                ring_recv(a->ring, cfd, SC_OAUTH_START + 1);
+            }
+        }
+        return true;
+    }
+    if (token == SC_OAUTH_START + 1 && sc->oauth_client >= 0) {
+        if (res > 0 && ring_data(a->ring)) {
+            char req[2048];
+            size_t n = (size_t)res < sizeof req - 1 ? (size_t)res : sizeof req - 1;
+            memcpy(req, ring_data(a->ring), n);
+            req[n] = 0;
+            bool ok_mode = !strcasestr(req, "sec-fetch-mode:") ||
+                           strcasestr(req, "sec-fetch-mode: navigate");
+            char expected[96];
+            snprintf(expected, sizeof expected, "GET /callback/%s/%s",
+                     scopes[sc->oauth_service], sc->oauth_nonce);
+            const char *tok = strstr(req, "token=");
+            if (ok_mode && strlen(req) >= strlen(expected) &&
+                CRYPTO_memcmp(req, expected, strlen(expected)) == 0 && tok) {
+                tok += 6;
+                char value[129] = {0};
+                size_t k = 0;
+                while (tok[k] && tok[k] != '&' && tok[k] != ' ' && tok[k] != '\r' && k < 128)
+                    value[k] = tok[k], k++;
+                if (k > 0) {
+                    struct service *s = &sc->accounts[sc->oauth_service];
+                    COPY(s->session, value);
+                    if (sc->oauth_service == SC_LISTENBRAINZ) {
+                        COPY(s->url, "https://api.listenbrainz.org/1/submit-listens");
+                        COPY(s->origin, "https://api.listenbrainz.org");
+                    }
+                    s->phase = READY;
+                    s->history = true;
+                    s->live = true;
+                    sharing_status(s);
+                    COPY(sc->oauth_status, "Browser login connected.");
+                    static const char html[] =
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                        "<html><body><h3>Pear Music connected. You may close this tab.</h3></body></html>";
+                    (void)send(sc->oauth_client, html, sizeof html - 1, MSG_NOSIGNAL);
+                    OPENSSL_cleanse(value, sizeof value);
+                    oauth_stop(a);
+                    return true;
+                }
+            }
+            static const char bad[] = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nNot waiting for auth";
+            (void)send(sc->oauth_client, bad, sizeof bad - 1, MSG_NOSIGNAL);
+        }
+        oauth_stop(a);
+        COPY(sc->oauth_status, "Invalid browser callback.");
+        return true;
+    }
+    return false;
+}
+
+const char *scrobble_oauth_status(const struct app *a) {
+    return a->scrobble && a->scrobble->oauth_status[0] ? a->scrobble->oauth_status : "";
+}
+
+bool scrobble_oauth_start(struct app *a, int i) {
+    if (!ensure(a, i) || i == SC_MALOJA) return false;
+    struct scrobble *sc = a->scrobble;
+    oauth_stop(a);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t alen = sizeof addr;
+    if (bind(fd, (const struct sockaddr *)&addr, sizeof addr) || listen(fd, 2) ||
+        getsockname(fd, (struct sockaddr *)&addr, &alen)) {
+        close(fd);
+        return false;
+    }
+    unsigned char raw[16];
+    if (getrandom(raw, sizeof raw, 0) != sizeof raw) {
+        close(fd);
+        return false;
+    }
+    for (int k = 0; k < 16; k++) snprintf(sc->oauth_nonce + k * 2, 3, "%02x", raw[k]);
+    sc->oauth_listen = fd;
+    sc->oauth_client = -1;
+    sc->oauth_service = i;
+    sc->oauth_port = ntohs(addr.sin_port);
+    if (!ring_watch(a->ring, fd, POLLIN, SC_OAUTH_START, false) ||
+        !(sc->oauth_timer = ring_timeout(a->ring, 300000, SC_OAUTH_START + 2, false))) {
+        oauth_stop(a);
+        return false;
+    }
+    char url[256];
+    if (i == SC_LISTENBRAINZ)
+        snprintf(url, sizeof url, "https://listenbrainz.org/settings/");
+    else if (i == SC_LIBREFM)
+        snprintf(url, sizeof url, "https://libre.fm/api/auth/?cb=http://127.0.0.1:%u/callback/librefm/%s",
+                 sc->oauth_port, sc->oauth_nonce);
+    else
+        snprintf(url, sizeof url, "https://www.last.fm/api/auth/?cb=http://127.0.0.1:%u/callback/lastfm/%s",
+                 sc->oauth_port, sc->oauth_nonce);
+    snprintf(sc->oauth_status, sizeof sc->oauth_status, "Waiting for browser callback on 127.0.0.1:%u",
+             sc->oauth_port);
+    pid_t pid = fork();
+    if (!pid) {
+        char *const argv[] = {"/usr/bin/xdg-open", url, NULL};
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    if (pid > 0) (void)ring_reap(a->ring, pid);
+    return true;
+}
+
 bool scrobble_event(struct app *a, uint64_t token, int result, bool more) {
+    (void)more;
+    if (token >= SC_OAUTH_START && token < SC_OAUTH_END) return oauth_handle(a, token, result);
     if (token < SC_START || token >= SC_END) return false;
     unsigned part = (unsigned)(token - SC_START);
     struct service *s = account(a, part / STRIDE);
@@ -661,6 +851,7 @@ void scrobble_update(struct app *a) {
 void scrobble_close(struct app *a) {
     if (!a->scrobble) return;
     for (int i = 0; i < SC_SERVICES; ++i) disable(account(a, i), NULL);
+    oauth_stop(a);
     struct area arena = a->scrobble->arena;
     OPENSSL_cleanse(arena.base, arena.size);
     area_free(&arena);
@@ -708,5 +899,18 @@ bool scrobble_check(void) {
          !strcmp(s.url, "https://libre.fm/2.0/") && !strstr(s.body, "timestamp=") &&
          !strstr(s.body, key);
     json_decref(record);
+    s.index = SC_LISTENBRAINZ;
+    s.kind = REPORT_LISTEN;
+    record = json_pack("{s:s,s:s,s:b,s:b}", "Token", "lb-test-token", "Service", "ListenBrainz",
+                       "Scrobble", 1, "NowPlaying", 1);
+    ok = ok && parse_account(&s, record) && form(&s, &a) &&
+         !strcmp(s.url, "https://api.listenbrainz.org/1/submit-listens") &&
+         strstr(s.body, "\"listen_type\":\"single\"") && strstr(s.body, "Test Song");
+    json_decref(record);
+    reply = json_loads("{\"status\":\"ok\"}", 0, NULL);
+    ok = ok && accepted(&s, reply);
+    json_decref(reply);
+    s.kind = REPORT_LIVE;
+    ok = ok && form(&s, &a) && strstr(s.body, "\"listen_type\":\"playing_now\"");
     return ok;
 }

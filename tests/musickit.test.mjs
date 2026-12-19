@@ -27,7 +27,7 @@ function fixture(origin = 'https://music.apple.com') {
         async pause() { calls.push('pause'); this.isPlaying = false; },
         async stop() { calls.push('stop'); this.isPlaying = false; }
     };
-    const page = { location: { origin }, MusicKit: { getInstance: () => kit } };
+    const page = { location: { origin }, performance: { timeOrigin: 1000, now: () => 25 }, MusicKit: { getInstance: () => kit } };
     runInNewContext(setup, page);
     return { api: page.pearKit, kit, calls, page };
 }
@@ -222,7 +222,7 @@ test('read and control only the selected MusicKit video, including a detached en
     const result = api.read(1, '', false, '', '456', .25, .75).video;
     assert.deepEqual(JSON.parse(JSON.stringify(result)), {
         title: 'Film', artist: 'Artist', album: '', videoWidth: 1280, videoHeight: 720, duration: 273,
-        playing: true, position: 4, protectedAudio: true, preview: false, ended: false, blocked: false,
+        playing: true, position: 4, sampled: 1025, protectedAudio: true, preview: false, ended: false, blocked: false,
         artwork: 'https://is1.mzstatic.com/320x180.jpg'
     });
     assert.equal(video.volume, .25);

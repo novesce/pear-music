@@ -32,6 +32,7 @@ function page(origin = 'https://music.apple.com') {
     const all = selector => selector.split(', ').flatMap(s => elements.get(s) || []);
     const context = {
         location: { origin, pathname: '/th/home' },
+        performance: { timeOrigin: 1000, now: () => 25 },
         document: {
             querySelectorAll: all,
             querySelector: s => all(s)[0],

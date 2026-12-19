@@ -33,6 +33,12 @@ struct preferences {
     bool no_bg_pop;    // Background vocal pop-out (default on)
     bool keep_overlap; // Keep overlapping lines visible in MinimalLyricsMode
     json_t *song_offsets; // { "<song_key>": offset_ms }
+    // Cider parity integrations (PR_CIDER = 970..1099).
+    bool close_to_tray, notify_tracks, inhibit_idle, rpc_enabled;
+    char rpc_token[128], proxy_url[256];
+    char discord_client_id[32];
+    int discord_mode; // 0=Track/Artist, 1=Artist/Track, 2=Track/Album
+    bool discord_no_timestamps, discord_buttons;
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -163,5 +169,24 @@ extern const int fps_choices[4], early_choices[4];
 // Pages Pear can open at startup, in the order Preferences lists them.
 enum { START_DISCOVER, START_TOP, START_LIBRARY, START_FAVORITES, START_HISTORY, START_FILES, START_LAST,
        START_COUNT };
+// Cider v4.1.0 parity integration preferences (reserved 970..1099).
+enum {
+    PR_CIDER = 970,
+    PR_CLOSE_TRAY = PR_CIDER,
+    PR_NOTIFY_TRACKS,
+    PR_INHIBIT_IDLE,
+    PR_RPC_SERVER,
+    PR_RPC_TOKEN,
+    PR_PROXY_URL,
+    PR_DISCORD_CLIENT_ID,
+    PR_DISCORD_MODE,
+    PR_DISCORD_TIMESTAMPS,
+    PR_DISCORD_BUTTONS,
+    PR_PICK_FOLDER,
+    PR_PICK_LYRICS,
+    PR_DIAGNOSTICS,
+    PR_CIDER_END = 1100
+};
+bool pear_proxy_valid(const char *url);
 extern const char *const start_names[START_COUNT];
 int start_page(const struct app *); // the page to open, or -1 for the default

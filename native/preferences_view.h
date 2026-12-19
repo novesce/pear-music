@@ -425,6 +425,26 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
     pref_link(a, x + w - 172, y + 133, 150, ICON_USER, "Welcome guide", PREF_ACTION, PR_GUIDE);
 }
+enum { INTEGRATIONS_CARD = 428 };
+static void pref_integrations(struct app *a, int x, int y, int w) {
+    struct preferences *p = &a->controls->view;
+    static const char *const dmodes[] = {"Track / Artist", "Artist / Track", "Track / Album"};
+    pref_card(a, x, y, w, INTEGRATIONS_CARD, "Integrations & desktop");
+    pref_switch(a, x + 21, y + 70, w - 42, "Close window to system tray", p->close_to_tray, PR_CLOSE_TRAY);
+    pref_switch(a, x + 21, y + 110, w - 42, "Track-change OS notifications", p->notify_tracks, PR_NOTIFY_TRACKS);
+    pref_switch(a, x + 21, y + 150, w - 42, "Keep system awake while playing", p->inhibit_idle, PR_INHIBIT_IDLE);
+    pref_switch(a, x + 21, y + 190, w - 42, "Local control API (127.0.0.1:10767)", p->rpc_enabled, PR_RPC_SERVER);
+    pref_link(a, x + 24, y + 236, 136, ICON_LINK, p->rpc_token[0] ? "RPC token set" : "Set RPC token",
+              PREF_ACTION, PR_RPC_TOKEN);
+    pref_link(a, x + w - 172, y + 236, 150, ICON_GLOBE, p->proxy_url[0] ? "Proxy active" : "Set proxy",
+              PREF_ACTION, PR_PROXY_URL);
+    pref_link(a, x + 24, y + 278, 170, ICON_SETTINGS, dmodes[p->discord_mode % 3], PREF_ACTION, PR_DISCORD_MODE);
+    pref_link(a, x + w - 172, y + 278, 150, ICON_USER, "Discord Client ID", PREF_ACTION, PR_DISCORD_CLIENT_ID);
+    pref_switch(a, x + 21, y + 318, w - 42, "Discord timestamps", !p->discord_no_timestamps, PR_DISCORD_TIMESTAMPS);
+    pref_switch(a, x + 21, y + 358, w - 42, "Discord RPC buttons", p->discord_buttons, PR_DISCORD_BUTTONS);
+    pref_link(a, x + 24, y + 402, 136, ICON_OPEN, "Pick folder", PREF_ACTION, PR_PICK_FOLDER);
+    pref_link(a, x + w - 172, y + 402, 150, ICON_SETTINGS, "Diagnostics", PREF_ACTION, PR_DIAGNOSTICS);
+}
 // The page's sections, as a row of chips under the title. Scrolled past,
 // the row pins to the top of the page on glass, and the chip of the section
 // in view lights up. Cider buries its options in nested pages; here every
@@ -478,7 +498,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         count += shortcut_match(a->controls, i);
     int appearance = appearance_height(a);
     int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
-    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126, second = SPATIAL_CARD + 16 + extra + 170 + 42 * count;
+    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126 + 16 + INTEGRATIONS_CARD, second = SPATIAL_CARD + 16 + extra + 170 + 42 * count;
     int length = 87 + PREF_BAR + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);
@@ -509,6 +529,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     pref_connections(a, x, y, left);
     pref_appearance(a, x, y + CONNECTIONS_HEIGHT + 16, left);
     pref_general(a, x, general, left);
+    pref_integrations(a, x, general + 1126 + 16, left);
     if (split)
         x += left + 16;
     else

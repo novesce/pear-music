@@ -24,6 +24,10 @@
 #include "apple_api.h"
 #include "room.h"
 #include "scrobble.h"
+#include "deeplink.h"
+#include "desktop.h"
+#include "rpc.h"
+#include "tray.h"
 #ifdef PEAR_DBUS
 #include "media.h"
 #endif
@@ -107,7 +111,7 @@ struct view {
     struct xdg_toplevel *top;
     struct zxdg_decoration_manager_v1 *decorations;
     struct zxdg_toplevel_decoration_v1 *decoration;
-    bool server_frame;
+    bool server_frame, hidden;
     struct xkb_context *keys;
     struct xkb_state *state;
     struct pear_gpu *gpu;
@@ -930,9 +934,36 @@ static void resized(void *d, struct xdg_toplevel *top, int w, int h, struct wl_a
     uint32_t *item;
     wl_array_for_each(item, states) if (*item == XDG_TOPLEVEL_STATE_MAXIMIZED) v->maximized = true;
 }
+static struct view *active_view;
+void pear_window_raise(struct app *a) {
+    (void)a;
+    if (!active_view || !active_view->surface) return;
+    active_view->hidden = false;
+    active_view->a->dirty = true;
+    if (active_view->top) wl_surface_commit(active_view->surface);
+}
+void pear_window_hide(struct app *a) {
+    (void)a;
+    if (!active_view || !active_view->top) return;
+    active_view->hidden = true;
+    xdg_toplevel_set_minimized(active_view->top);
+}
+void pear_window_toggle(struct app *a) {
+    if (pear_window_hidden(a)) pear_window_raise(a);
+    else pear_window_hide(a);
+}
+bool pear_window_hidden(const struct app *a) {
+    (void)a;
+    return active_view && active_view->hidden;
+}
 static void closed(void *d, struct xdg_toplevel *t) {
     (void)t;
-    ((struct view *)d)->a->finished = true;
+    struct view *v = d;
+    if (v->a->controls && v->a->controls->view.close_to_tray && tray_active(v->a->tray)) {
+        pear_window_hide(v->a);
+        return;
+    }
+    v->a->finished = true;
 }
 static const struct xdg_surface_listener configure_listen = {.configure = configure};
 static const struct xdg_toplevel_listener top_listen = {.configure = resized, .close = closed};
@@ -1061,6 +1092,7 @@ static bool present(struct view *v) {
         // Legacy mode, or no usable Vulkan: the CPU draws whole frames.
         a->legacy |= a->controls->view.legacy;
         if (!a->legacy) v->gpu = gpu_open(v->display, v->surface, v->device);
+        gpu_info_summary(v->gpu, a->gpu_summary, sizeof a->gpu_summary);
         if (!v->gpu) {
             if (!a->legacy) fprintf(stderr, "Pear: Vulkan unavailable, drawing in legacy mode\n");
             a->legacy = true;
@@ -1259,7 +1291,19 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         if (scrobble_event(a, tag, res, more) &&
             (a->controls->sheet == SCROBBLES || a->controls->sheet == SC_ACCOUNT))
             open_menu(a, a->controls->sheet);
-    } else if (tag >= 660 && tag < 680)
+    } else if (tag >= SC_OAUTH_START && tag < SC_OAUTH_END) {
+        if (scrobble_event(a, tag, res, more) &&
+            (a->controls->sheet == SCROBBLES || a->controls->sheet == SC_ACCOUNT))
+            open_menu(a, a->controls->sheet);
+    } else if (tag >= TRAY_START && tag < TRAY_END)
+        tray_event(a->tray, tag, res, more);
+    else if (tag >= DESKTOP_START && tag < DESKTOP_END)
+        desktop_event(a->desktop, tag, res, more);
+    else if (tag >= DEEPLINK_TAG_BASE && tag < DEEPLINK_TAG_BASE + DEEPLINK_TAG_COUNT)
+        deeplink_bus_event(a->deeplink_bus, tag, res, more);
+    else if (tag >= RPC_START && tag < RPC_END)
+        rpc_event(a->rpc, tag, res, more);
+    else if (tag >= 660 && tag < 680)
         download_event(a, tag, res, more);
     else if (tag >= 680 && tag < 700) {
         if (output_event(a, tag, res, more) && a->controls->sheet == AUDIO_OUTPUTS)
@@ -1287,6 +1331,7 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
 }
 static bool run(struct view *v) {
     struct app *a = v->a;
+    active_view = v;
     a->motion = &v->motion;
     a->scroller = &v->scroller;
     a->sheet_scroller = &v->sheet_scroller;
@@ -1300,8 +1345,15 @@ static bool run(struct view *v) {
     v->keys = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (!v->keys) return false;
 #ifdef PEAR_DBUS
-    if (!a->guest) v->media = media_open(a);
+    if (!a->guest) {
+        v->media = media_open(a);
+        a->tray = tray_open(a);
+        a->desktop = desktop_open(a);
+        a->deeplink_bus = deeplink_bus_open(a);
+    }
 #endif
+    if (!a->guest && !a->native_test && a->controls && a->controls->view.rpc_enabled)
+        a->rpc = rpc_open(a, RPC_DEFAULT_PORT, a->controls->view.rpc_token);
     v->registry = wl_display_get_registry(v->display);
     wl_registry_add_listener(v->registry, &registry_listen, v);
     sync_display(v);
@@ -1313,6 +1365,10 @@ static bool run(struct view *v) {
         if (a->finished) break;
         controls_update(a);
         if (!a->guest) scrobble_update(a);
+        if (a->tray) tray_update(a->tray);
+        if (a->desktop) desktop_update(a->desktop);
+        if (a->rpc) rpc_update(a->rpc);
+        if (a->cast) cast_update_metadata(a);
 #ifdef PEAR_DBUS
         if (v->media && a->dirty) media_publish(v->media);
 #endif
@@ -1951,13 +2007,22 @@ int main(int argc, char **argv) {
     COPY(a->market, "us");
     struct view v = {.a = a, .sync_file = -1, .w = 1240, .h = 860, .scale = 1};
     bool positional = false, tools = false;
-    const char *folder = NULL;
+    const char *folder = NULL, *startup_url = NULL;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (!positional && !strcmp(arg, "--"))
             positional = true;
-        else if (positional || arg[0] != '-')
-            add_local(a, arg);
+        else if (positional || arg[0] != '-') {
+            if (deeplink_scheme_supported(arg)) {
+                if (deeplink_forward(arg)) {
+                    code = 0;
+                    goto out;
+                }
+                startup_url = arg;
+            } else {
+                add_local(a, arg);
+            }
+        }
         else if (!strcmp(arg, "--preferences"))
             startup = CMD_SETTINGS;
         else if (!strcmp(arg, "--glass"))
@@ -2109,6 +2174,7 @@ int main(int argc, char **argv) {
         }
         if (folder) folder_open(a, folder);
     }
+    if (startup_url) deeplink_open(a, startup_url);
     const char *smoke_ms = getenv("PEAR_SMOKE_MS");
     int linger = smoke_ms ? atoi(smoke_ms) : 0;
     if (smoke && !ring_timeout(a->ring, linger > 0 && linger <= 60000 ? linger : 3000, AUTOCLOSE, false))
@@ -2131,7 +2197,12 @@ out:
     free(v.stats);
 #ifdef PEAR_DBUS
     if (v.media) media_free(v.media);
+    if (a->tray) tray_close(a->tray);
+    if (a->desktop) desktop_close(a->desktop);
+    if (a->deeplink_bus) deeplink_bus_free(a->deeplink_bus);
 #endif
+    if (a->rpc) rpc_close(a->rpc);
+    active_view = NULL;
     dispose(&v);
     if (a->ring) {
         room_stop(a);

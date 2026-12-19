@@ -31,6 +31,7 @@ int gpu_draw(struct pear_gpu *, const uint32_t *background, const uint32_t *over
 int gpu_draw_region(struct pear_gpu *, const uint32_t *background, const uint32_t *overlay,
                     const struct lens *lenses, unsigned count, const int32_t region[4]);
 bool gpu_readback(struct pear_gpu *, uint32_t *dst);
+void gpu_info_summary(const struct pear_gpu *, char *out, size_t cap);
 // Cached host memory sized for the overlay after the last resize, or NULL.
 // A renderer may keep its overlay here between draws instead of in its own
 // memory: the GPU then reads it in place, all of it, whatever the region.

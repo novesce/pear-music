@@ -224,9 +224,17 @@ controls are off by default on a LAN. The invitation expires after two hours.
 
 ### Not yet available
 
-System tray integration, advanced cloud playlist editing, the complete
-theme import/export workflow, browser-based scrobbling setup, accessibility
-and complex text shaping are not implemented yet. The retired C# app had them.
+Advanced cloud playlist editing, full accessibility (AT-SPI), and Cider's
+closed cloud services (Taproom licensing, `exp-rise.cider.sh` FM/Cloud
+Parties/Community Lyrics/Marketplace, and macOS Apple Intelligence) are not
+implemented. Native system tray integration (`StatusNotifierItem` +
+`dbusmenu`), XDG desktop portals (notifications, idle inhibit, color scheme,
+file chooser), deep-link URL schemes (`pear://`, `cider://`, `music://`,
+`itms://`, `itmss://`, `itunes://`), loopback control API (`127.0.0.1:10767`
+REST + `/ws` WebSocket + `/api/v2/mcp` MCP JSON-RPC 2.0), ListenBrainz and
+loopback browser OAuth scrobbling, customizable Discord Rich Presence, proxy
+configuration, Cast track metadata refreshes, Diagnostics & GPU info, and
+HarfBuzz/Fontconfig/FriBidi text shaping are implemented.
 
 ## Generated sources
 

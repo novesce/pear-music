@@ -1543,6 +1543,51 @@
         }
     }
     emit(papi, 'app:ready');
+    // Cider PluginKit 4.1.0 host hooks & preload bridges.
+    const v4Hooks = {
+        listeners: new Map(),
+        on(name, cb) {
+            if (typeof cb !== 'function') return () => {};
+            if (!this.listeners.has(name)) this.listeners.set(name, new Set());
+            this.listeners.get(name).add(cb);
+            return () => this.listeners.get(name)?.delete(cb);
+        },
+        emit(name, payload) {
+            const set = this.listeners.get(name);
+            if (!set) return;
+            for (const cb of [...set]) { try { cb(payload); } catch {} }
+        }
+    };
+    const v4Events = ['playback:state', 'playback:track', 'playback:time',
+                      'lyrics:update', 'theme:change', 'rpc:request', 'settings:get'];
+    sdk.hooks = Object.freeze({
+        events: v4Events,
+        on: (name, cb) => v4Events.includes(name) ? v4Hooks.on(name, cb) : () => {},
+        emit: (name, payload) => { if (v4Events.includes(name)) v4Hooks.emit(name, payload); }
+    });
+    window.CiderApp = Object.assign(window.CiderApp || {}, {
+        handleProtocolURL(url) {
+            v4Hooks.emit('rpc:request', {type: 'protocol-url', url: String(url || '')});
+        },
+        dialogs: Object.assign(window.CiderApp?.dialogs || {}, {
+            pluginInstall: async payload => ({approved: false, reason: 'sandbox', payload})
+        }),
+        hooks: sdk.hooks
+    });
+    window.addEventListener('message', event => {
+        if (event.source !== parent) return;
+        const msg = event.data;
+        if (msg?.type === 'state' && msg.state) {
+            v4Hooks.emit('playback:state', {playing: !!msg.state.playing});
+            if (msg.state.song) v4Hooks.emit('playback:track', msg.state.song);
+            if (typeof msg.state.position === 'number')
+                v4Hooks.emit('playback:time', {position: msg.state.position, duration: msg.state.duration || 0});
+        }
+        if (msg?.type === 'lyrics' && msg.lines) v4Hooks.emit('lyrics:update', msg.lines);
+        if (msg?.type === 'theme' && msg.theme) v4Hooks.emit('theme:change', msg.theme);
+        if (msg?.type === 'rpc' && msg.request) v4Hooks.emit('rpc:request', msg.request);
+        if (msg?.type === 'settings') v4Hooks.emit('settings:get', msg.settings || {});
+    });
     audio.dispatchEvent('ready', audio);
     initialized = true;
     publish();

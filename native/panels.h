@@ -56,7 +56,13 @@ enum panel_op {
     LAN_START,
     CLOUD_BEGIN,
     CLOUD_ADD,
-    CLOUD_ABORT
+    CLOUD_ABORT,
+    COPY_APPLE_LINK,
+    SUGGEST_LESS,
+    CLEAR_RATING,
+    ADD_APPLE_LIB,
+    CREATE_STATION,
+    SC_OAUTH_LOGIN
 };
 void option(struct app *, enum icon_id, const char *, const char *, int, int);
 void button(struct app *, enum icon_id, const char *, int, int);

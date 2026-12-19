@@ -88,6 +88,8 @@ struct pear_gpu {
     bool premultiplied;
     bool storage; // the glass pass writes swapchain images itself, no blit
     bool blits;   // the queue is a graphics queue, so the blit fallback works
+    char device_name[128], driver_text[32];
+    bool descriptor_heap_ok;
     float softness, dock_softness, strength, look, spread, fill, scale;
 
     PFN_vkWriteResourceDescriptorsEXT write_resources;
@@ -302,6 +304,12 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
     CHECK(vkCreateDevice(p,&create,NULL,&g->dev));
     g->physical = p;
     g->family = q;
+    snprintf(g->device_name, sizeof g->device_name, "%s", props.deviceName);
+    snprintf(g->driver_text, sizeof g->driver_text, "%u.%u.%u",
+             VK_API_VERSION_MAJOR(props.driverVersion),
+             VK_API_VERSION_MINOR(props.driverVersion),
+             VK_API_VERSION_PATCH(props.driverVersion));
+    g->descriptor_heap_ok = true;
     g->map_align = placed ? mp.minPlacedMemoryMapAlignment : 0;
     vkGetPhysicalDeviceMemoryProperties(p, &g->memory);
     vkGetDeviceQueue(g->dev, q, 0, &g->queue);
@@ -735,6 +743,18 @@ static void drop_size(struct pear_gpu *g)
     drop_buffer(g,&g->staging);
 }
 
+void gpu_info_summary(const struct pear_gpu *g, char *out, size_t cap) {
+    if (!out || !cap) return;
+    if (!g) {
+        snprintf(out, cap, "CPU legacy renderer (no Vulkan device)");
+        return;
+    }
+    snprintf(out, cap, "%s · driver %s · VK_EXT_descriptor_heap: %s · %s queue",
+             g->device_name[0] ? g->device_name : "Vulkan GPU",
+             g->driver_text[0] ? g->driver_text : "unknown",
+             g->descriptor_heap_ok ? "enabled" : "unavailable",
+             g->blits ? "graphics" : "async compute");
+}
 void gpu_close(struct pear_gpu *g)
 {
     if (!g) return;

@@ -2,6 +2,8 @@
 // Opt-in, direct unprotected audio only. Browser sessions, cookies, playlist
 // requests and media keys never participate in this pipeline.
 #include "app.h"
+#include "app.h"
+#include "controls.h"
 #include "download.h"
 #include "sys.h"
 #include <curl/curl.h>
@@ -525,13 +527,17 @@ static size_t receive_flac(char *data, size_t size, size_t count, void *opaque) 
 }
 // This short-lived worker has no browser context, configuration files,
 // inherited sockets, proxy environment, shell, or command-line URL.
+static char download_proxy[256];
 static bool pump_https(const char *url) {
     struct area scratch = area_new(FLAC_PREFIX, true);
     CURL *curl = curl_easy_init();
     struct stream s = {.prefix.data = scratch.base, .curl = curl};
+    const char *proxy = (download_proxy[0] && !strstr(url, "://127.0.0.1") && !strstr(url, "://localhost"))
+                            ? download_proxy
+                            : "";
     if (!scratch.base || !curl || curl_easy_setopt(curl, CURLOPT_URL, url) ||
         curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https") ||
-        curl_easy_setopt(curl, CURLOPT_PROXY, "") ||
+        curl_easy_setopt(curl, CURLOPT_PROXY, proxy) ||
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L) ||
         curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) ||
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L) ||
@@ -925,6 +931,8 @@ static bool start_stream(struct app *a, const char *url) {
             pear_syscall6(SYS_close_range, 4, UINT_MAX, 0, 0, 0, 0) < 0)
             _exit(126);
         ring_pin_worker(a->ring);
+        if (a->controls && a->controls->view.proxy_url[0]) COPY(download_proxy, a->controls->view.proxy_url);
+        else download_proxy[0] = 0;
         _exit(pump_https(url) ? 0 : 1);
     }
     close(pair[1]);
