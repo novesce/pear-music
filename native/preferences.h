@@ -46,6 +46,7 @@ struct preferences {
     bool motion_covers;  // Animated album artwork / motion covers
     bool a11y_enabled;   // Force-enable AT-SPI2 accessibility bridge
     int update_channel;  // 0=Stable, 1=Nightly
+    char room_relay_url[256], catalog_registry_url[256], widget_webhook_url[256];
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };

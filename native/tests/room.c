@@ -272,6 +272,192 @@ static void lan_only(void) {
     assert(approvals == 1);
     lan = false;
 }
+static int request_body(const char *what, const char *key, const char *extra, const char *payload) {
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+    assert(fd >= 0 && !connect(fd, (void *)&addr, sizeof addr));
+    char query[2048];
+    size_t blen = payload ? strlen(payload) : 0;
+    char cl[64] = "";
+    if (blen) snprintf(cl, sizeof cl, "Content-Type: application/json\r\nContent-Length: %zu\r\n", blen);
+    int length = snprintf(query, sizeof query,
+                          "%s HTTP/1.1\r\nHost: %s:%u\r\n"
+                          "%s%s%s%s%s\r\n%s",
+                          what, lan ? mock_host : "127.0.0.1", port, key ? "X-Pear-Key: " : "",
+                          key ? key : "", key ? "\r\n" : "", extra, cl, payload ? payload : "");
+    assert(length > 7 && length < (int)sizeof query);
+    assert(send(fd, query, 7, MSG_NOSIGNAL) == 7);
+    pump(); // accept
+    pump(); // incomplete request
+    assert(send(fd, query + 7, (size_t)(length - 7), MSG_NOSIGNAL) == length - 7);
+    size_t used = 0;
+    for (;;) {
+        ssize_t n = recv(fd, reply + used, sizeof reply - used - 1, MSG_DONTWAIT);
+        if (!n) break;
+        if (n < 0) {
+            assert(errno == EAGAIN);
+            pump();
+        } else used += (size_t)n;
+    }
+    close(fd);
+    reply[used] = 0;
+    int code = 0;
+    assert(sscanf(reply, "HTTP/1.1 %d", &code) == 1);
+    return code;
+}
+
+static void listening_party_upgrades(void) {
+    // Relay URL validation
+    assert(room_relay_url_valid(""));
+    assert(room_relay_url_valid("https://relay.example.org/pear"));
+    assert(room_relay_url_valid("wss://relay.example.org:8443/ws"));
+    assert(room_relay_url_valid("http://127.0.0.1:9000/relay"));
+    assert(room_relay_url_valid("ws://localhost:9000/ws"));
+    assert(!room_relay_url_valid("http://relay.example.org/insecure"));
+    assert(!room_relay_url_valid("ws://relay.example.org/insecure"));
+    assert(!room_relay_url_valid("https://user:pass@relay.example.org/"));
+    assert(!room_relay_url_valid("https://relay.example.org/a b"));
+    assert(!room_relay_url_valid("ftp://relay.example.org/"));
+    assert(!room_set_relay_url(&a, "http://evil.invalid"));
+    assert(room_set_relay_url(&a, "https://relay.pear.example/v1"));
+    assert(!strcmp(room_relay_url(&a), "https://relay.pear.example/v1"));
+
+    lan = true;
+    assert(room_start_lan(&a, mock_host) && room_lan(&a));
+    assert(strlen(room_id(&a)) == 32 && strlen(room_host_token(&a)) == 64);
+    char key[65], origin[128];
+    assert(sscanf(room_url(&a), "http://192.168.8.10:%u/#%64s", &port, key) == 2);
+    snprintf(origin, sizeof origin, "Origin: http://%s:%u\r\n", mock_host, port);
+
+    // Format and parse pear://room/... and cider://party/... invite links
+    char pear_uri[512], cider_uri[512];
+    assert(room_format_invite(&a, false, key, pear_uri, sizeof pear_uri));
+    assert(room_format_invite(&a, true, key, cider_uri, sizeof cider_uri));
+    assert(!strncmp(pear_uri, "pear://room/", 12) && strstr(pear_uri, "relay=https://relay.pear.example/v1"));
+    assert(!strncmp(cider_uri, "cider://party/", 14));
+    struct room_invite inv;
+    assert(room_parse_invite(pear_uri, &inv) && !inv.is_cider);
+    assert(!strcmp(inv.room_id, room_id(&a)) && !strcmp(inv.host, mock_host) && inv.port == port &&
+           !strcmp(inv.token, key) && !strcmp(inv.relay_url, "https://relay.pear.example/v1"));
+    assert(room_parse_invite(cider_uri, &inv) && inv.is_cider && !strcmp(inv.token, key));
+    assert(!room_parse_invite("https://evil.example/room/abc?token=0123456789abcdef", &inv));
+    assert(!room_parse_invite("pear://room/../etc?host=127.0.0.1:80&token=0123456789abcdef", &inv));
+    assert(!room_parse_invite("pear://room/abcd1234?host=127.0.0.1:80&token=short", &inv));
+
+    // Update settings via POST /settings using host bearer token
+    const char *host_tok = room_host_token(&a);
+    char bearer[128];
+    snprintf(bearer, sizeof bearer, "%sAuthorization: Bearer %s\r\n", origin, host_tok);
+    assert(request_body("POST /settings", NULL, bearer,
+                        "{\"title\":\"Friday Synth Night\",\"maxListeners\":3,"
+                        "\"allowRequests\":true,\"autoApprove\":false,"
+                        "\"requireApproval\":true,\"private\":false,\"unlisted\":true}") == 200);
+    struct room_settings st;
+    room_get_settings(&a, &st);
+    assert(!strcmp(st.title, "Friday Synth Night") && st.max_listeners == 3 && !st.is_private &&
+           st.unlisted && st.allow_requests);
+
+    // Mint a multi-use guest join token via POST /token
+    assert(request_body("POST /token", NULL, bearer, "{\"ttl\":600,\"maxUses\":4}") == 200);
+    json_t *tj = body();
+    char guest_tok[65];
+    COPY(guest_tok, json_string_value(json_object_get(tj, "token")));
+    assert(strlen(guest_tok) == 64);
+    assert(strstr(json_string_value(json_object_get(tj, "inviteUrl")), "pear://room/"));
+    assert(strstr(json_string_value(json_object_get(tj, "ciderUrl")), "cider://party/"));
+    json_decref(tj);
+
+    // Join Guest 1 (Alice) from .33, Guest 2 (Bob) from .44, and Guest 3 (Cara) from .55
+    mock_peer = "192.168.8.33";
+    assert(request_body("POST /join", guest_tok, origin, "{\"name\":\"Alice\"}") == 200);
+    json_t *j1 = body();
+    char tok1[65], pid1[33];
+    COPY(tok1, json_string_value(json_object_get(j1, "key")));
+    COPY(pid1, json_string_value(json_object_get(j1, "peerId")));
+    json_decref(j1);
+
+    mock_peer = "192.168.8.44";
+    assert(request_body("POST /join", guest_tok, origin, "{\"name\":\"Bob\"}") == 200);
+    json_t *j2 = body();
+    char tok2[65], pid2[33];
+    COPY(tok2, json_string_value(json_object_get(j2, "key")));
+    COPY(pid2, json_string_value(json_object_get(j2, "peerId")));
+    json_decref(j2);
+
+    mock_peer = "192.168.8.55";
+    assert(request_body("POST /join", guest_tok, origin, "{\"name\":\"Cara\"}") == 200);
+    json_t *j3 = body();
+    char tok3[65], pid3[33];
+    COPY(tok3, json_string_value(json_object_get(j3, "key")));
+    COPY(pid3, json_string_value(json_object_get(j3, "peerId")));
+    json_decref(j3);
+
+    // 4th guest hits maxListeners=3 capacity limit (429)
+    mock_peer = "192.168.8.66";
+    assert(request_body("POST /join", guest_tok, origin, "{\"name\":\"Dan\"}") == 429);
+
+    assert(room_peer_count(&a) == 3);
+    assert(!strcmp(room_peer_at(&a, 0)->name, "Alice"));
+    assert(!strcmp(room_peer_at(&a, 1)->name, "Bob"));
+    assert(!strcmp(room_peer_at(&a, 2)->name, "Cara"));
+    assert(room_peer_at(&a, 0)->joined_at > 0 && room_peer_at(&a, 0)->last_seen > 0);
+
+    // Members can read GET /settings
+    mock_peer = "192.168.8.33";
+    assert(request("GET /settings", tok1, "") == 200 && strstr(reply, "Friday Synth Night"));
+
+    // Host kicks Guest 3 (Cara) via POST /kick and Cara immediately gets 403
+    char kick_body[96];
+    snprintf(kick_body, sizeof kick_body, "{\"peerId\":\"%s\"}", pid3);
+    mock_peer = "192.168.8.10";
+    assert(request_body("POST /kick", NULL, bearer, kick_body) == 200);
+    assert(room_peer_count(&a) == 2);
+    mock_peer = "192.168.8.55";
+    assert(request("GET /state", tok3, "") == 403);
+
+    // Guests cannot call host admin endpoints
+    assert(request_body("POST /kick", tok1, origin, "{\"peerId\":\"fake\"}") == 403);
+    assert(request_body("POST /settings", tok1, origin, "{\"maxListeners\":1}") == 403);
+
+    // Relay JSON payload includes participants and settings
+    char relay_json[4096];
+    assert(room_build_relay_payload(&a, relay_json, sizeof relay_json) > 0);
+    assert(strstr(relay_json, "Friday Synth Night") && strstr(relay_json, "Alice") &&
+           strstr(relay_json, "Bob"));
+
+    // Disable guest requests via settings and confirm /suggest is rejected
+    assert(request_body("POST /settings", NULL, bearer, "{\"allowRequests\":false}") == 200);
+    mock_peer = "192.168.8.33";
+    assert(suggest(origin, tok1, "13579") == 403);
+
+    // Guest 1 leaves gracefully via POST /leave
+    assert(request("POST /leave", tok1, origin) == 200);
+    assert(room_peer_count(&a) == 1);
+    assert(request("GET /state", tok1, "") == 403);
+
+    // Host kicks/bans Guest 2 via POST /ban
+    char ban_body[96];
+    snprintf(ban_body, sizeof ban_body, "{\"peerId\":\"%s\"}", pid2);
+    mock_peer = "192.168.8.10";
+    assert(request_body("POST /ban", NULL, bearer, ban_body) == 200);
+    assert(room_peer_count(&a) == 0 && room_ban_count(&a) == 1);
+    // Banned IP .44 is rejected immediately
+    reject_peer("192.168.8.44");
+    assert(room_unban(&a, pid2) && room_ban_count(&a) == 0);
+
+    // Revoke token and verify join fails
+    assert(room_revoke_token(&a, guest_tok));
+    mock_peer = "192.168.8.44";
+    assert(request_body("POST /join", guest_tok, origin, "{\"name\":\"Bob\"}") == 403);
+
+    room_stop(&a);
+    // Relay URL persists across room_stop
+    assert(!strcmp(room_relay_url(&a), "https://relay.pear.example/v1"));
+    assert(room_set_relay_url(&a, ""));
+    lan = false;
+}
+
 int main(void) {
     assert(restrict_self());
     a.storage = area_new(1024 * 1024, true);
@@ -336,6 +522,7 @@ int main(void) {
     assert(!room_active(&a));
     room_stop(&a);
     lan_only();
+    listening_party_upgrades();
     ring_close(a.ring);
     area_free(&a.storage);
     puts("Listening room loopback, simulated LAN, one-use invitation, moderated song requests, queue "

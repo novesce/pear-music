@@ -15,6 +15,9 @@
 #include "gecko.h"
 #include "library.h"
 #include "room.h"
+#include "fm.h"
+#include "community.h"
+#include "lyrics.h"
 #include "firefox.h"
 #include "tray.h"
 #include "updater.h"
@@ -403,6 +406,85 @@ void panel_menu(struct app *a, enum sheet page) {
     case CLOUD_RENAME_LIST:
         text_entry(a, "Rename Apple playlist", "New private playlist name");
         break;
+    case ROOM_RELAY_EDIT:
+        text_entry(a, "Listening room relay URL",
+                   "Optional https:// or wss:// self-hosted relay (empty for local/LAN only)");
+        COPY(c->input, room_relay_url(a));
+        break;
+    case FM_PANEL: {
+        COPY(c->title, "Community FM & Radio");
+        int listeners = fm_active_listener_count(a);
+        const struct fm_station *active = a->fm ? fm_active_station(a->fm) : NULL;
+        snprintf(c->hint, sizeof c->hint, "%d active listener%s%s%s", listeners,
+                 listeners == 1 ? "" : "s", active ? " · Tuned: " : "",
+                 active ? active->name : "");
+        button(a, ICON_PLUS, "Add custom FM station", OPEN, FM_ADD_STATION);
+        if (active) {
+            option(a, ICON_RADIO,
+                   fm_is_broadcasting(a->fm) ? "Stop FM broadcast presence"
+                                             : "Broadcast live FM presence",
+                   active->name, FM_BROADCAST, 0);
+        }
+        int n = a->fm ? fm_station_count(a->fm) : 0;
+        for (int i = 0; i < n; i++) {
+            const struct fm_station *st = fm_station_at(a->fm, i);
+            if (!st) continue;
+            char sub[96];
+            snprintf(sub, sizeof sub, "%s · %s%s", st->genre[0] ? st->genre : "Radio",
+                     fm_stream_kind_name(st->kind),
+                     active && !strcmp(active->id, st->id) ? " · Active" : "");
+            option(a, ICON_RADIO, st->name, sub, FM_TUNE, i);
+        }
+        button(a, ICON_RADIO, "Open Radio tab", GO, RADIO);
+        break;
+    }
+    case FM_ADD_STATION:
+        text_entry(a, "Add FM station",
+                   "Paste station JSON manifest or Name|https://stream-url");
+        break;
+    case COMMUNITY_PANEL: {
+        COPY(c->title, "Community Catalog & Widget");
+        COPY(c->hint, "Verified starter themes/plugins & self-hosted Discord/OBS widgets.");
+        button(a, ICON_LINK, "Copy Discord/OBS widget JSON", WIDGET_COPY_JSON, 0);
+        button(a, ICON_LINK, "Copy OBS now-playing SVG badge", WIDGET_COPY_SVG, 0);
+        struct community_item items[16];
+        int n = community_starter_catalog(items, 16);
+        for (int i = 0; i < n; i++) {
+            char detail[96];
+            snprintf(detail, sizeof detail, "%s · v%s · %s",
+                     community_kind_name(items[i].kind), items[i].version, items[i].author);
+            option(a, items[i].kind == COMMUNITY_THEME ? ICON_SETTINGS : ICON_LINK, items[i].name,
+                   detail, COMMUNITY_PICK, i);
+        }
+        break;
+    }
+    case COMMUNITY_CONFIRM: {
+        COPY(c->title, "Install verified package?");
+        struct community_item items[16];
+        int n = community_starter_catalog(items, 16);
+        const struct community_item *found = NULL;
+        for (int i = 0; i < n; i++)
+            if (!strcmp(items[i].id, c->community_install_id)) found = &items[i];
+        if (!found) {
+            button(a, ICON_LEFT, "Back to catalog", OPEN, COMMUNITY_PANEL);
+            break;
+        }
+        COPY(c->hint, found->description);
+        option(a, ICON_LIST, "Package", found->name, TEXT_ONLY, 0);
+        option(a, ICON_USER, "Author & license", found->license, TEXT_ONLY, 0);
+        char fp[32];
+        snprintf(fp, sizeof fp, "%.16s…", found->sha256);
+        option(a, ICON_CHECK, "SHA-256", fp, TEXT_ONLY, 0);
+        button(a, ICON_LEFT, "Cancel", OPEN, COMMUNITY_PANEL);
+        button(a, ICON_DOWNLOAD, "Verify SHA-256 and install", COMMUNITY_INSTALL, 0);
+        break;
+    }
+    case LYRIC_PUBLISH_CONFIRM:
+        COPY(c->title, "Publish lyrics to LRCLIB?");
+        COPY(c->hint, "Solves LRCLIB proof-of-work and submits track metadata & lyrics publicly.");
+        button(a, ICON_LEFT, "Cancel", OPEN, LYRIC_MENU);
+        button(a, ICON_GLOBE, "Confirm and publish to LRCLIB", LYRIC_PUBLISH, 0);
+        break;
     default:
         break;
     }
@@ -787,6 +869,98 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         updater_cancel(a);
         open_menu(a, DIAGNOSTICS);
         break;
+    case FM_TUNE: {
+        const struct fm_station *st = a->fm ? fm_station_at(a->fm, x) : NULL;
+        if (st && fm_tune(a, st->id)) open_menu(a, FM_PANEL);
+        break;
+    }
+    case FM_BROADCAST: {
+        const struct fm_station *st = a->fm ? fm_active_station(a->fm) : NULL;
+        if (st) {
+            bool on = !fm_is_broadcasting(a->fm);
+            fm_station_set_broadcast(a->fm, st->id, on);
+            fm_update_presence(a);
+            COPY(a->status, on ? "FM broadcast presence active" : "FM broadcast presence stopped");
+        }
+        open_menu(a, FM_PANEL);
+        break;
+    }
+    case ROOM_MINT_INVITE: {
+        struct room_settings st;
+        room_get_settings(a, &st);
+        if (st.max_listeners < 4) {
+            st.max_listeners = 8;
+            room_set_settings(a, &st);
+        }
+        char tok[65], uri[512];
+        if (room_mint_token(a, 3600, 4, tok) && room_format_invite(a, false, tok, uri, sizeof uri))
+            COPY(a->status, clipboard_copy(a, uri) ? "Copied pear://room invite link"
+                                                   : "Guest invite minted (clipboard unavailable)");
+        else
+            COPY(a->status, "Could not mint guest invite token");
+        open_menu(a, ROOM_PANEL);
+        break;
+    }
+    case ROOM_KICK_PEER: {
+        const struct room_peer *p = room_peer_at(a, x);
+        if (p && room_kick(a, p->peer_id)) COPY(a->status, "Removed participant from room");
+        open_menu(a, ROOM_PANEL);
+        break;
+    }
+    case ROOM_BAN_PEER: {
+        const struct room_peer *p = room_peer_at(a, x);
+        if (p && room_ban(a, p->peer_id)) COPY(a->status, "Banned participant from room");
+        open_menu(a, ROOM_PANEL);
+        break;
+    }
+    case COMMUNITY_PICK: {
+        struct community_item items[16];
+        int n = community_starter_catalog(items, 16);
+        if (x >= 0 && x < n) {
+            COPY(c->community_install_id, items[x].id);
+            open_menu(a, COMMUNITY_CONFIRM);
+        }
+        break;
+    }
+    case COMMUNITY_INSTALL: {
+        char path[PATH_MAX], err[160] = {0};
+        if (community_install_bundled(a, c->community_install_id, true, path, sizeof path, err,
+                                      sizeof err))
+            open_menu(a, COMMUNITY_PANEL);
+        else
+            COPY(a->status, err[0] ? err : "Install failed");
+        break;
+    }
+    case WIDGET_COPY_JSON: {
+        char buf[4096];
+        if (community_widget_json(a, buf, sizeof buf) > 0)
+            COPY(a->status, clipboard_copy(a, buf) ? "Copied Discord/OBS widget JSON"
+                                                   : "Clipboard unavailable");
+        break;
+    }
+    case WIDGET_COPY_SVG: {
+        char buf[4096];
+        if (community_widget_svg(a, buf, sizeof buf) > 0)
+            COPY(a->status, clipboard_copy(a, buf) ? "Copied OBS now-playing SVG"
+                                                   : "Clipboard unavailable");
+        break;
+    }
+    case LYRIC_VAR_SAVE: {
+        char vid[33];
+        if (lyrics_variation_create(a, "Local override", "und", "override", "local", vid))
+            COPY(a->status, "Saved lyric variation to local community store");
+        else
+            COPY(a->status, "Load or edit lyrics before saving a variation");
+        open_menu(a, LYRIC_MENU);
+        break;
+    }
+    case LYRIC_PUBLISH: {
+        char err[160] = {0};
+        if (!lyrics_lrclib_publish(a, true, err, sizeof err))
+            COPY(a->status, err[0] ? err : "LRCLIB publish failed");
+        open_menu(a, LYRIC_MENU);
+        break;
+    }
     }
 }
 

@@ -7,6 +7,8 @@
 #include <errno.h>
 #include <jansson.h>
 #include <math.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1460,4 +1462,847 @@ bool lyrics_edit(struct app *a, int index, const char *line) {
     l->sheet = dst;
     l->temp = src;
     return changed(a);
+}
+
+// ============================================================================
+// Community Lyrics Publishing (LRCLIB PoW) & Local Variations / Suggestions
+// ============================================================================
+
+static void lrc_set_err(char *err, size_t cap, const char *msg) {
+    if (err && cap) copy_text(err, cap, msg);
+}
+
+static bool hex_decode_32(const char *hex, unsigned char out[32]) {
+    if (!hex || strlen(hex) != 64) return false;
+    for (int i = 0; i < 32; i++) {
+        unsigned char hi = (unsigned char)hex[2 * i], lo = (unsigned char)hex[2 * i + 1];
+        int hv = hi >= '0' && hi <= '9' ? hi - '0'
+               : hi >= 'a' && hi <= 'f' ? hi - 'a' + 10
+               : hi >= 'A' && hi <= 'F' ? hi - 'A' + 10
+                                        : -1;
+        int lv = lo >= '0' && lo <= '9' ? lo - '0'
+               : lo >= 'a' && lo <= 'f' ? lo - 'a' + 10
+               : lo >= 'A' && lo <= 'F' ? lo - 'A' + 10
+                                        : -1;
+        if (hv < 0 || lv < 0) return false;
+        out[i] = (unsigned char)((hv << 4) | lv);
+    }
+    return true;
+}
+
+static bool sha256_bytes(const void *data, size_t len, unsigned char out[32]) {
+    unsigned int out_len = 0;
+    return EVP_Digest(data, len, out, &out_len, EVP_sha256(), NULL) == 1 && out_len == 32;
+}
+
+static void hex_encode(const unsigned char *in, size_t len, char *out) {
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++) {
+        out[2 * i] = digits[in[i] >> 4];
+        out[2 * i + 1] = digits[in[i] & 15];
+    }
+    out[2 * len] = 0;
+}
+
+static bool random_id16(char out[33]) {
+    unsigned char raw[16];
+    if (RAND_bytes(raw, sizeof raw) != 1) return false;
+    hex_encode(raw, sizeof raw, out);
+    return true;
+}
+
+bool lyrics_lrclib_verify_token(const char *prefix, const char *target_hex, uint64_t nonce) {
+    unsigned char target[32], digest[32];
+    if (!prefix || !*prefix || strlen(prefix) > 128 || !hex_decode_32(target_hex, target))
+        return false;
+    char candidate[192];
+    int n = snprintf(candidate, sizeof candidate, "%s%llu", prefix, (unsigned long long)nonce);
+    if (n <= 0 || (size_t)n >= sizeof candidate) return false;
+    if (!sha256_bytes(candidate, (size_t)n, digest)) return false;
+    return memcmp(digest, target, 32) <= 0;
+}
+
+bool lyrics_lrclib_solve_challenge(const char *prefix, const char *target_hex,
+                                   uint64_t max_iterations, uint64_t *out_nonce, char *out_token,
+                                   size_t token_cap) {
+    unsigned char target[32], digest[32];
+    if (!prefix || !*prefix || strlen(prefix) > 128 || !hex_decode_32(target_hex, target))
+        return false;
+    size_t plen = strlen(prefix);
+    char buf[192];
+    memcpy(buf, prefix, plen);
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    if (!ctx) return false;
+    const EVP_MD *md = EVP_sha256();
+    uint64_t limit = max_iterations ? max_iterations : 50000000ULL;
+    bool found = false;
+    for (uint64_t nonce = 0; nonce < limit; nonce++) {
+        int dlen = snprintf(buf + plen, sizeof buf - plen, "%llu", (unsigned long long)nonce);
+        if (dlen <= 0 || plen + (size_t)dlen >= sizeof buf) break;
+        unsigned int md_len = 0;
+        if (EVP_DigestInit_ex(ctx, md, NULL) != 1 ||
+            EVP_DigestUpdate(ctx, buf, plen + (size_t)dlen) != 1 ||
+            EVP_DigestFinal_ex(ctx, digest, &md_len) != 1)
+            break;
+        if (memcmp(digest, target, 32) <= 0) {
+            if (out_nonce) *out_nonce = nonce;
+            if (out_token && token_cap) {
+                int tn = snprintf(out_token, token_cap, "%s:%llu", prefix,
+                                  (unsigned long long)nonce);
+                if (tn <= 0 || (size_t)tn >= token_cap) {
+                    EVP_MD_CTX_free(ctx);
+                    return false;
+                }
+            }
+            found = true;
+            break;
+        }
+    }
+    EVP_MD_CTX_free(ctx);
+    return found;
+}
+
+int lyrics_lrclib_build_publish_payload(const struct app *a, char *out, size_t cap) {
+    if (!a || !a->lyrics || !a->lyrics->sheet || !a->lyrics->sheet->n || !out || cap < 128)
+        return -1;
+    const struct song *s = &a->current;
+    if (!s->name[0] || !s->artist[0]) return -1;
+    double dur = a->duration > 0 ? a->duration : (double)s->duration;
+    if (dur < 1.0 || dur > 86400.0) return -1;
+    const struct sheet *sh = a->lyrics->sheet;
+    char *synced = malloc(MAX_BYTES + 1);
+    char *plain = malloc(MAX_BYTES + 1);
+    if (!synced || !plain) {
+        free(synced);
+        free(plain);
+        return -1;
+    }
+    size_t sn = 0, pn = 0;
+    synced[0] = plain[0] = 0;
+    for (int i = 0; i < sh->n; i++) {
+        const struct cue *c = &sh->lines[i];
+        const char *words = sh->words + c->offset;
+        if (!sh->untimed) {
+            int ms = c->ms >= 0 ? c->ms : 0;
+            int w = snprintf(synced + sn, MAX_BYTES - sn, "[%02d:%02d.%02d] %s\n", ms / 60000,
+                             (ms / 1000) % 60, (ms % 1000) / 10, words);
+            if (w < 0 || (size_t)w >= MAX_BYTES - sn) {
+                free(synced);
+                free(plain);
+                return -1;
+            }
+            sn += (size_t)w;
+        }
+        int pw = snprintf(plain + pn, MAX_BYTES - pn, "%s\n", words);
+        if (pw < 0 || (size_t)pw >= MAX_BYTES - pn) {
+            free(synced);
+            free(plain);
+            return -1;
+        }
+        pn += (size_t)pw;
+    }
+    while (sn > 0 && synced[sn - 1] == '\n') synced[--sn] = 0;
+    while (pn > 0 && plain[pn - 1] == '\n') plain[--pn] = 0;
+    json_t *obj = json_pack("{s:s,s:s,s:s,s:i,s:s,s:s}", "trackName", s->name, "artistName",
+                            s->artist, "albumName", s->album, "duration", (int)llround(dur),
+                            "plainLyrics", plain, "syncedLyrics", sh->untimed ? "" : synced);
+    free(synced);
+    free(plain);
+    if (!obj) return -1;
+    size_t n = json_dumpb(obj, out, cap - 1, JSON_COMPACT);
+    json_decref(obj);
+    if (!n || n >= cap) return -1;
+    out[n] = 0;
+    return (int)n;
+}
+
+struct curl_buf {
+    char *data;
+    size_t used, cap;
+};
+
+static size_t curl_collect(char *ptr, size_t size, size_t nmemb, void *ud) {
+    struct curl_buf *b = ud;
+    size_t bytes = size * nmemb;
+    if (!bytes || b->used + bytes >= b->cap) return 0;
+    memcpy(b->data + b->used, ptr, bytes);
+    b->used += bytes;
+    b->data[b->used] = 0;
+    return bytes;
+}
+
+static bool curl_post_json(const char *url, const char *publish_token, const char *json_body,
+                           char *resp_buf, size_t resp_cap, int *http_status, void *ctx) {
+    (void)ctx;
+    CURL *eh = curl_easy_init();
+    if (!eh) return false;
+    struct curl_slist *hdrs = NULL;
+    hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+    hdrs = curl_slist_append(hdrs, "User-Agent: Pear Music (https://github.com/novesce/pear-music)");
+    if (publish_token && *publish_token) {
+        char tok_hdr[256];
+        snprintf(tok_hdr, sizeof tok_hdr, "X-Publish-Token: %s", publish_token);
+        hdrs = curl_slist_append(hdrs, tok_hdr);
+    }
+    struct curl_buf buf = {.data = resp_buf, .used = 0, .cap = resp_cap};
+    if (resp_buf && resp_cap) resp_buf[0] = 0;
+    curl_easy_setopt(eh, CURLOPT_URL, url);
+    curl_easy_setopt(eh, CURLOPT_POST, 1L);
+    curl_easy_setopt(eh, CURLOPT_POSTFIELDS, json_body ? json_body : "");
+    curl_easy_setopt(eh, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(eh, CURLOPT_WRITEFUNCTION, curl_collect);
+    curl_easy_setopt(eh, CURLOPT_WRITEDATA, &buf);
+    curl_easy_setopt(eh, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(eh, CURLOPT_TIMEOUT, 15L);
+    curl_easy_setopt(eh, CURLOPT_CONNECTTIMEOUT, 5L);
+    CURLcode rc = curl_easy_perform(eh);
+    long code = 0;
+    curl_easy_getinfo(eh, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(eh);
+    if (http_status) *http_status = (int)code;
+    return rc == CURLE_OK;
+}
+
+bool lyrics_lrclib_publish_with_transport(struct app *a, const char *base_url, bool user_confirmed,
+                                          lyrics_http_post_fn post_fn, void *ctx, char *err,
+                                          size_t err_cap) {
+    if (!user_confirmed) {
+        lrc_set_err(err, err_cap, "Publishing to LRCLIB requires explicit user confirmation");
+        return false;
+    }
+    if (!a || a->offline || a->guest) {
+        lrc_set_err(err, err_cap, "LRCLIB publishing is unavailable offline or in guest mode");
+        return false;
+    }
+    const char *base = (base_url && *base_url) ? base_url : "https://lrclib.net";
+    if (strncmp(base, "https://", 8) && strncmp(base, "http://127.0.0.1", 16) &&
+        strncmp(base, "http://localhost", 16)) {
+        lrc_set_err(err, err_cap, "LRCLIB base URL must use https://");
+        return false;
+    }
+    char *payload = malloc(MAX_BYTES + 4096);
+    if (!payload) return false;
+    int plen = lyrics_lrclib_build_publish_payload(a, payload, MAX_BYTES + 4096);
+    if (plen <= 0) {
+        free(payload);
+        lrc_set_err(err, err_cap, "Load or edit lyrics for a track with valid metadata first");
+        return false;
+    }
+    lyrics_http_post_fn transport = post_fn ? post_fn : curl_post_json;
+    char url[512], resp[4096];
+    int status = 0;
+    snprintf(url, sizeof url, "%s/api/request-challenge", base);
+    if (!transport(url, NULL, "", resp, sizeof resp, &status, ctx) || status < 200 ||
+        status >= 300) {
+        free(payload);
+        lrc_set_err(err, err_cap, "Failed to request LRCLIB publish challenge");
+        return false;
+    }
+    json_t *ch = json_loads(resp, JSON_REJECT_DUPLICATES, NULL);
+    const char *prefix = ch ? json_string_value(json_object_get(ch, "prefix")) : NULL;
+    const char *target = ch ? json_string_value(json_object_get(ch, "target")) : NULL;
+    char token[192] = {0};
+    uint64_t nonce = 0;
+    bool solved = prefix && target &&
+                  lyrics_lrclib_solve_challenge(prefix, target, 25000000ULL, &nonce, token,
+                                                sizeof token);
+    json_decref(ch);
+    if (!solved) {
+        free(payload);
+        lrc_set_err(err, err_cap, "Could not solve LRCLIB publish challenge");
+        return false;
+    }
+    snprintf(url, sizeof url, "%s/api/publish", base);
+    status = 0;
+    bool ok = transport(url, token, payload, resp, sizeof resp, &status, ctx) &&
+              (status == 200 || status == 201);
+    free(payload);
+    if (!ok) {
+        lrc_set_err(err, err_cap, "LRCLIB rejected publish request");
+        return false;
+    }
+    note(a, "Published lyrics to LRCLIB.");
+    return true;
+}
+
+bool lyrics_lrclib_publish(struct app *a, bool user_confirmed, char *err, size_t err_cap) {
+    return lyrics_lrclib_publish_with_transport(a, "https://lrclib.net", user_confirmed, NULL, NULL,
+                                                err, err_cap);
+}
+
+bool lyrics_community_track_key(const struct song *s, char out[65]) {
+    if (!s || !out) return false;
+    char raw[768];
+    int n = 0;
+    if (s->id[0]) {
+        n = snprintf(raw, sizeof raw, "id:%s", s->id);
+    } else if (s->name[0] && s->artist[0]) {
+        n = snprintf(raw, sizeof raw, "meta:%s|%s|%s", s->artist, s->album, s->name);
+    } else return false;
+    if (n <= 0 || (size_t)n >= sizeof raw) return false;
+    unsigned char digest[32];
+    if (!sha256_bytes(raw, (size_t)n, digest)) return false;
+    hex_encode(digest, 32, out);
+    return true;
+}
+
+static bool community_store_path(const struct app *a, char out[PATH_MAX]) {
+    if (!a || !a->root[0]) return false;
+    char key[65];
+    if (!lyrics_community_track_key(&a->current, key)) return false;
+    char dir[PATH_MAX];
+    int dn = snprintf(dir, sizeof dir, "%s/lyrics-community", a->root);
+    if (dn <= 0 || (size_t)dn >= sizeof dir) return false;
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return false;
+    int pn = snprintf(out, PATH_MAX, "%s/%s.json", dir, key);
+    return pn > 0 && (size_t)pn < PATH_MAX;
+}
+
+static json_t *community_load_store(const struct app *a) {
+    char path[PATH_MAX];
+    if (!community_store_path(a, path)) return NULL;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        json_t *fresh = json_pack("{s:i,s:{s:s,s:s,s:s,s:s},s:[],s:[]}", "version", 1, "track",
+                                  "id", a->current.id, "title", a->current.name, "artist",
+                                  a->current.artist, "album", a->current.album, "variations",
+                                  "suggestions");
+        return fresh;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || st.st_size <= 0 || st.st_size > 2 * 1024 * 1024) {
+        fclose(fp);
+        return NULL;
+    }
+    char *buf = malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        fclose(fp);
+        return NULL;
+    }
+    size_t n = fread(buf, 1, (size_t)st.st_size, fp);
+    fclose(fp);
+    buf[n] = 0;
+    json_t *root = json_loadb(buf, n, JSON_REJECT_DUPLICATES, NULL);
+    free(buf);
+    if (!root || !json_is_object(root)) {
+        json_decref(root);
+        return NULL;
+    }
+    if (!json_is_array(json_object_get(root, "variations")))
+        json_object_set_new(root, "variations", json_array());
+    if (!json_is_array(json_object_get(root, "suggestions")))
+        json_object_set_new(root, "suggestions", json_array());
+    return root;
+}
+
+static bool write_atomic_file(const char *path, const char *data, size_t len) {
+    if (!path || *path != '/' || !data) return false;
+    char tmp[PATH_MAX];
+    int tn = snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
+    if (tn <= 0 || (size_t)tn >= sizeof tmp) return false;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    size_t written = 0;
+    bool ok = true;
+    while (written < len) {
+        ssize_t w = write(fd, data + written, len - written);
+        if (w <= 0) {
+            ok = false;
+            break;
+        }
+        written += (size_t)w;
+    }
+    if (close(fd) != 0) ok = false;
+    if (!ok || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
+static bool community_save_store(const struct app *a, json_t *root) {
+    char path[PATH_MAX];
+    if (!community_store_path(a, path) || !root) return false;
+    char *dump = json_dumps(root, JSON_INDENT(2));
+    if (!dump) return false;
+    bool ok = write_atomic_file(path, dump, strlen(dump));
+    free(dump);
+    return ok;
+}
+
+static int64_t lrc_now_epoch(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_REALTIME, &t)) return 0;
+    return (int64_t)t.tv_sec;
+}
+
+static json_t *find_variation_json(json_t *root, const char *variation_id, size_t *out_idx) {
+    json_t *vars = json_object_get(root, "variations");
+    if (!json_is_array(vars) || !variation_id || !*variation_id) return NULL;
+    size_t i;
+    json_t *v;
+    json_array_foreach(vars, i, v) {
+        const char *id = json_string_value(json_object_get(v, "id"));
+        if (id && !strcmp(id, variation_id)) {
+            if (out_idx) *out_idx = i;
+            return v;
+        }
+    }
+    return NULL;
+}
+
+bool lyrics_variation_create(struct app *a, const char *name, const char *language,
+                             const char *kind, const char *author, char out_id[33]) {
+    if (!a || !a->lyrics || !a->lyrics->sheet || !a->lyrics->sheet->n || !name || !*name)
+        return false;
+    json_t *root = community_load_store(a);
+    if (!root) return false;
+    json_t *vars = json_object_get(root, "variations");
+    if (json_array_size(vars) >= LRC_VARIATION_MAX) {
+        json_decref(root);
+        return false;
+    }
+    char vid[33];
+    if (!random_id16(vid)) {
+        json_decref(root);
+        return false;
+    }
+    json_t *lines = json_array();
+    if (!lines) {
+        json_decref(root);
+        return false;
+    }
+    const struct sheet *sh = a->lyrics->sheet;
+    for (int i = 0; i < sh->n; i++) {
+        const struct cue *c = &sh->lines[i];
+        const char *txt = sh->words + c->offset;
+        const char *tr = c->trans ? sh->words + c->trans - 1 : "";
+        const char *rm = c->roman ? sh->words + c->roman - 1 : "";
+        json_t *line = json_pack("{s:i,s:i,s:s,s:s,s:s}", "ms", c->ms, "endMs", c->end, "text",
+                                 txt, "translation", tr, "romanization", rm);
+        if (!line || json_array_append_new(lines, line)) {
+            json_decref(lines);
+            json_decref(root);
+            return false;
+        }
+    }
+    json_t *var = json_pack("{s:s,s:s,s:s,s:s,s:s,s:b,s:I,s:o}", "id", vid, "name", name,
+                            "language", (language && *language) ? language : "und", "kind",
+                            (kind && *kind) ? kind : "synced", "author",
+                            (author && *author) ? author : "local", "untimed", sh->untimed,
+                            "updatedAt", (json_int_t)lrc_now_epoch(), "lines", lines);
+    if (!var || json_array_append_new(vars, var)) {
+        json_decref(var);
+        json_decref(root);
+        return false;
+    }
+    bool ok = community_save_store(a, root);
+    json_decref(root);
+    if (ok && out_id) copy_text(out_id, 33, vid);
+    return ok;
+}
+
+int lyrics_variation_list(struct app *a, struct lyric_variation *out, int max_out) {
+    if (!a || !out || max_out <= 0) return 0;
+    json_t *root = community_load_store(a);
+    if (!root) return 0;
+    json_t *vars = json_object_get(root, "variations");
+    int count = 0;
+    size_t i;
+    json_t *v;
+    json_array_foreach(vars, i, v) {
+        if (count >= max_out) break;
+        struct lyric_variation *dst = &out[count++];
+        memset(dst, 0, sizeof *dst);
+        const char *s;
+        if ((s = json_string_value(json_object_get(v, "id")))) COPY(dst->id, s);
+        if ((s = json_string_value(json_object_get(v, "name")))) COPY(dst->name, s);
+        if ((s = json_string_value(json_object_get(v, "language")))) COPY(dst->language, s);
+        if ((s = json_string_value(json_object_get(v, "kind")))) COPY(dst->kind, s);
+        if ((s = json_string_value(json_object_get(v, "author")))) COPY(dst->author, s);
+        dst->line_count = (int)json_array_size(json_object_get(v, "lines"));
+        dst->updated_at = (int64_t)json_integer_value(json_object_get(v, "updatedAt"));
+    }
+    json_decref(root);
+    return count;
+}
+
+bool lyrics_variation_apply(struct app *a, const char *variation_id) {
+    if (!a || !variation_id || !ensure(a)) return false;
+    json_t *root = community_load_store(a);
+    if (!root) return false;
+    json_t *var = find_variation_json(root, variation_id, NULL);
+    json_t *lines = var ? json_object_get(var, "lines") : NULL;
+    if (!var || !json_is_array(lines) || !json_array_size(lines)) {
+        json_decref(root);
+        return false;
+    }
+    struct lyrics *l = a->lyrics;
+    struct sheet *dst = l->temp;
+    clear(dst);
+    dst->untimed = json_is_true(json_object_get(var, "untimed"));
+    dst->mode = dst->untimed ? LYRIC_STATIC : LYRIC_LINE;
+    const char *vname = json_string_value(json_object_get(var, "name"));
+    snprintf(dst->credit, sizeof dst->credit, "Community variation: %s", vname ? vname : "");
+    size_t i;
+    json_t *item;
+    json_array_foreach(lines, i, item) {
+        if (dst->n >= MAX_CUES) break;
+        const char *txt = json_string_value(json_object_get(item, "text"));
+        if (!txt || !*txt) continue;
+        unsigned off = dst->used;
+        if (!store_words(dst, txt)) {
+            json_decref(root);
+            return false;
+        }
+        struct cue c = {.ms = (int)json_integer_value(json_object_get(item, "ms")),
+                        .end = (int)json_integer_value(json_object_get(item, "endMs")),
+                        .offset = off};
+        const char *tr = json_string_value(json_object_get(item, "translation"));
+        if (tr && *tr) {
+            unsigned at = dst->used;
+            if (store_words(dst, tr)) c.trans = at + 1;
+        }
+        const char *rm = json_string_value(json_object_get(item, "romanization"));
+        if (rm && *rm) {
+            unsigned at = dst->used;
+            if (store_words(dst, rm)) c.roman = at + 1;
+        }
+        dst->lines[dst->n++] = c;
+    }
+    json_decref(root);
+    if (!dst->n) return false;
+    struct sheet *old = l->sheet;
+    l->sheet = dst;
+    l->temp = old;
+    index_lines(l);
+    COPY(l->source, "Community Variation");
+    a->dirty = true;
+    return true;
+}
+
+bool lyrics_variation_delete(struct app *a, const char *variation_id) {
+    if (!a || !variation_id) return false;
+    json_t *root = community_load_store(a);
+    if (!root) return false;
+    size_t idx = 0;
+    if (!find_variation_json(root, variation_id, &idx)) {
+        json_decref(root);
+        return false;
+    }
+    json_array_remove(json_object_get(root, "variations"), idx);
+    bool ok = community_save_store(a, root);
+    json_decref(root);
+    return ok;
+}
+
+static enum lyric_suggestion_status parse_sug_status(const char *s) {
+    if (s && !strcmp(s, "accepted")) return LYRIC_SUG_ACCEPTED;
+    if (s && !strcmp(s, "rejected")) return LYRIC_SUG_REJECTED;
+    return LYRIC_SUG_PENDING;
+}
+
+bool lyrics_suggestion_submit(struct app *a, const char *variation_id, int line_index,
+                              int proposed_ms, const char *proposed_text, const char *author,
+                              const char *note_text, char out_id[33]) {
+    if (!a || !variation_id || line_index < 0 || !proposed_text || !*proposed_text ||
+        !utf8(proposed_text, strlen(proposed_text)) || !valid_words(proposed_text))
+        return false;
+    json_t *root = community_load_store(a);
+    if (!root) return false;
+    json_t *var = find_variation_json(root, variation_id, NULL);
+    json_t *lines = var ? json_object_get(var, "lines") : NULL;
+    json_t *sugs = json_object_get(root, "suggestions");
+    if (!var || !json_is_array(lines) || (size_t)line_index >= json_array_size(lines) ||
+        json_array_size(sugs) >= LRC_SUGGESTION_MAX) {
+        json_decref(root);
+        return false;
+    }
+    char sid[33];
+    if (!random_id16(sid)) {
+        json_decref(root);
+        return false;
+    }
+    json_t *sug = json_pack("{s:s,s:s,s:s,s:i,s:i,s:s,s:s,s:s,s:I}", "id", sid, "variationId",
+                            variation_id, "author", (author && *author) ? author : "community",
+                            "lineIndex", line_index, "proposedMs", proposed_ms, "proposedText",
+                            proposed_text, "note", note_text ? note_text : "", "status", "pending",
+                            "createdAt", (json_int_t)lrc_now_epoch());
+    if (!sug || json_array_append_new(sugs, sug)) {
+        json_decref(sug);
+        json_decref(root);
+        return false;
+    }
+    bool ok = community_save_store(a, root);
+    json_decref(root);
+    if (ok && out_id) copy_text(out_id, 33, sid);
+    return ok;
+}
+
+int lyrics_suggestion_list(struct app *a, const char *variation_id, struct lyric_suggestion *out,
+                           int max_out) {
+    if (!a || !out || max_out <= 0) return 0;
+    json_t *root = community_load_store(a);
+    if (!root) return 0;
+    json_t *sugs = json_object_get(root, "suggestions");
+    int count = 0;
+    size_t i;
+    json_t *v;
+    json_array_foreach(sugs, i, v) {
+        if (count >= max_out) break;
+        const char *vid = json_string_value(json_object_get(v, "variationId"));
+        if (variation_id && *variation_id && (!vid || strcmp(vid, variation_id))) continue;
+        struct lyric_suggestion *dst = &out[count++];
+        memset(dst, 0, sizeof *dst);
+        const char *s;
+        if ((s = json_string_value(json_object_get(v, "id")))) COPY(dst->id, s);
+        if (vid) COPY(dst->variation_id, vid);
+        if ((s = json_string_value(json_object_get(v, "author")))) COPY(dst->author, s);
+        dst->line_index = (int)json_integer_value(json_object_get(v, "lineIndex"));
+        dst->proposed_ms = (int)json_integer_value(json_object_get(v, "proposedMs"));
+        if ((s = json_string_value(json_object_get(v, "proposedText")))) COPY(dst->proposed_text, s);
+        if ((s = json_string_value(json_object_get(v, "note")))) COPY(dst->note, s);
+        dst->status = parse_sug_status(json_string_value(json_object_get(v, "status")));
+        dst->created_at = (int64_t)json_integer_value(json_object_get(v, "createdAt"));
+    }
+    json_decref(root);
+    return count;
+}
+
+static bool resolve_suggestion(struct app *a, const char *suggestion_id, bool accept) {
+    if (!a || !suggestion_id || !*suggestion_id) return false;
+    json_t *root = community_load_store(a);
+    if (!root) return false;
+    json_t *sugs = json_object_get(root, "suggestions");
+    json_t *target = NULL;
+    size_t i;
+    json_t *v;
+    json_array_foreach(sugs, i, v) {
+        const char *id = json_string_value(json_object_get(v, "id"));
+        if (id && !strcmp(id, suggestion_id)) {
+            target = v;
+            break;
+        }
+    }
+    if (!target) {
+        json_decref(root);
+        return false;
+    }
+    const char *cur = json_string_value(json_object_get(target, "status"));
+    if (cur && strcmp(cur, "pending")) {
+        json_decref(root);
+        return false;
+    }
+    if (accept) {
+        const char *vid = json_string_value(json_object_get(target, "variationId"));
+        json_t *var = find_variation_json(root, vid, NULL);
+        json_t *lines = var ? json_object_get(var, "lines") : NULL;
+        int line_idx = (int)json_integer_value(json_object_get(target, "lineIndex"));
+        json_t *line =
+            (lines && line_idx >= 0) ? json_array_get(lines, (size_t)line_idx) : NULL;
+        if (!line) {
+            json_decref(root);
+            return false;
+        }
+        const char *pt = json_string_value(json_object_get(target, "proposedText"));
+        int pms = (int)json_integer_value(json_object_get(target, "proposedMs"));
+        if (pt && *pt) json_object_set_new(line, "text", json_string(pt));
+        if (pms >= 0) json_object_set_new(line, "ms", json_integer(pms));
+        json_object_set_new(var, "updatedAt", json_integer(lrc_now_epoch()));
+        json_object_set_new(target, "status", json_string("accepted"));
+    } else {
+        json_object_set_new(target, "status", json_string("rejected"));
+    }
+    bool ok = community_save_store(a, root);
+    json_decref(root);
+    return ok;
+}
+
+bool lyrics_suggestion_accept(struct app *a, const char *suggestion_id) {
+    return resolve_suggestion(a, suggestion_id, true);
+}
+
+bool lyrics_suggestion_reject(struct app *a, const char *suggestion_id) {
+    return resolve_suggestion(a, suggestion_id, false);
+}
+
+static void xml_escape_append(char *dst, size_t cap, size_t *pos, const char *src) {
+    for (const char *p = src; p && *p && *pos + 8 < cap; ++p) {
+        const char *rep = NULL;
+        if (*p == '&') rep = "&amp;";
+        else if (*p == '<') rep = "&lt;";
+        else if (*p == '>') rep = "&gt;";
+        else if (*p == '"') rep = "&quot;";
+        if (rep) {
+            size_t rl = strlen(rep);
+            memcpy(dst + *pos, rep, rl);
+            *pos += rl;
+        } else {
+            dst[(*pos)++] = *p;
+        }
+    }
+    dst[*pos] = 0;
+}
+
+bool lyrics_bundle_export(struct app *a, const char *variation_id, const char *format,
+                          const char *dest_path) {
+    if (!a || !variation_id || !format || !dest_path || *dest_path != '/') return false;
+    json_t *root = community_load_store(a);
+    if (!root) return false;
+    json_t *var = find_variation_json(root, variation_id, NULL);
+    if (!var) {
+        json_decref(root);
+        return false;
+    }
+    bool ok = false;
+    if (!strcasecmp(format, "json")) {
+        json_t *bundle = json_pack("{s:i,s:O,s:O}", "version", 1, "track",
+                                   json_object_get(root, "track"), "variation", var);
+        if (bundle) {
+            char *dump = json_dumps(bundle, JSON_INDENT(2));
+            json_decref(bundle);
+            if (dump) {
+                ok = write_atomic_file(dest_path, dump, strlen(dump));
+                free(dump);
+            }
+        }
+    } else if (!strcasecmp(format, "lrc") || !strcasecmp(format, "ttml")) {
+        char *buf = malloc(MAX_BYTES + 1);
+        if (buf) {
+            size_t pos = 0;
+            buf[0] = 0;
+            json_t *lines = json_object_get(var, "lines");
+            if (!strcasecmp(format, "ttml")) {
+                pos += (size_t)snprintf(
+                    buf + pos, MAX_BYTES - pos,
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<tt xmlns=\"http://www.w3.org/ns/ttml\" "
+                    "xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" "
+                    "xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" "
+                    "itunes:timing=\"Line\">\n<body><div>\n");
+            }
+            size_t i;
+            json_t *item;
+            json_array_foreach(lines, i, item) {
+                int ms = (int)json_integer_value(json_object_get(item, "ms"));
+                int end_ms = (int)json_integer_value(json_object_get(item, "endMs"));
+                const char *txt = json_string_value(json_object_get(item, "text"));
+                const char *tr = json_string_value(json_object_get(item, "translation"));
+                const char *rm = json_string_value(json_object_get(item, "romanization"));
+                if (!txt) continue;
+                if (!strcasecmp(format, "lrc")) {
+                    pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos, "[%02d:%02d.%03d]%s\n",
+                                            ms / 60000, (ms / 1000) % 60, ms % 1000, txt);
+                } else {
+                    if (end_ms <= ms) end_ms = ms + 3000;
+                    pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos,
+                                            "<p begin=\"%d.%03d\" end=\"%d.%03d\">", ms / 1000,
+                                            ms % 1000, end_ms / 1000, end_ms % 1000);
+                    xml_escape_append(buf, MAX_BYTES, &pos, txt);
+                    if (rm && *rm) {
+                        pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos,
+                                                "<span ttm:role=\"x-roman\">");
+                        xml_escape_append(buf, MAX_BYTES, &pos, rm);
+                        pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos, "</span>");
+                    }
+                    if (tr && *tr) {
+                        pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos,
+                                                "<span ttm:role=\"x-translation\">");
+                        xml_escape_append(buf, MAX_BYTES, &pos, tr);
+                        pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos, "</span>");
+                    }
+                    pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos, "</p>\n");
+                }
+                if (pos + 256 >= MAX_BYTES) break;
+            }
+            if (!strcasecmp(format, "ttml")) {
+                pos += (size_t)snprintf(buf + pos, MAX_BYTES - pos, "</div></body></tt>\n");
+            }
+            ok = write_atomic_file(dest_path, buf, pos);
+            free(buf);
+        }
+    }
+    json_decref(root);
+    return ok;
+}
+
+bool lyrics_bundle_import(struct app *a, const char *src_path, char out_variation_id[33]) {
+    if (!a || !src_path || *src_path != '/' || !ensure(a)) return false;
+    FILE *fp = fopen(src_path, "rb");
+    if (!fp) return false;
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || st.st_size <= 0 || st.st_size > MAX_BYTES) {
+        fclose(fp);
+        return false;
+    }
+    char *buf = malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        fclose(fp);
+        return false;
+    }
+    size_t n = fread(buf, 1, (size_t)st.st_size, fp);
+    fclose(fp);
+    buf[n] = 0;
+
+    // 1. Try JSON variation bundle first.
+    json_t *j = json_loadb(buf, n, JSON_REJECT_DUPLICATES, NULL);
+    if (j && json_is_object(j)) {
+        json_t *var = json_object_get(j, "variation");
+        if (!json_is_object(var)) var = j;
+        json_t *lines = json_object_get(var, "lines");
+        if (json_is_array(lines) && json_array_size(lines) > 0) {
+            json_t *store = community_load_store(a);
+            if (!store) {
+                json_decref(j);
+                free(buf);
+                return false;
+            }
+            json_t *vars = json_object_get(store, "variations");
+            if (json_array_size(vars) >= LRC_VARIATION_MAX) {
+                json_decref(store);
+                json_decref(j);
+                free(buf);
+                return false;
+            }
+            char vid[33];
+            if (!random_id16(vid)) {
+                json_decref(store);
+                json_decref(j);
+                free(buf);
+                return false;
+            }
+            json_t *copy = json_deep_copy(var);
+            json_object_set_new(copy, "id", json_string(vid));
+            json_object_set_new(copy, "updatedAt", json_integer(lrc_now_epoch()));
+            if (!json_string_value(json_object_get(copy, "name")))
+                json_object_set_new(copy, "name", json_string("Imported variation"));
+            json_array_append_new(vars, copy);
+            bool ok = community_save_store(a, store);
+            json_decref(store);
+            json_decref(j);
+            free(buf);
+            if (ok && out_variation_id) copy_text(out_variation_id, 33, vid);
+            return ok;
+        }
+        json_decref(j);
+    }
+
+    // 2. Otherwise parse as TTML or LRC into temp sheet and snapshot as a variation.
+    struct lyrics *l = a->lyrics;
+    struct sheet *tmp = l->temp;
+    bool parsed = false;
+    if (strstr(buf, "<tt")) parsed = parse_ttml(tmp, buf, n);
+    else parsed = parse(tmp, buf, n);
+    free(buf);
+    if (!parsed || !tmp->n) return false;
+    struct sheet *prev = l->sheet;
+    l->sheet = tmp;
+    l->temp = prev;
+    bool ok = lyrics_variation_create(a, "Imported file", "und", "override", "import",
+                                      out_variation_id);
+    // Restore live sheet so import only adds to the store unless explicitly applied.
+    l->temp = l->sheet;
+    l->sheet = prev;
+    return ok;
 }

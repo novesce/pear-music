@@ -42,4 +42,67 @@ int lyrics_count(const struct app *);
 int lyrics_current(const struct app *); // -1 before the first cue
 const char *lyrics_text(const struct app *, int index);
 double lyrics_time(const struct app *, int index); // seconds, -1 if absent
+
+// Community lyrics publishing (LRCLIB PoW, strictly opt-in) & local variations/suggestions store.
+enum {
+    LRC_COMMUNITY_START = 16750,
+    LRC_COMMUNITY_END = 16799,
+    LRC_VARIATION_MAX = 16,
+    LRC_SUGGESTION_MAX = 64
+};
+enum lyric_suggestion_status {
+    LYRIC_SUG_PENDING = 0,
+    LYRIC_SUG_ACCEPTED = 1,
+    LYRIC_SUG_REJECTED = 2
+};
+struct lyric_variation {
+    char id[33];
+    char name[96];
+    char language[16];
+    char kind[24];
+    char author[64];
+    int line_count;
+    int64_t updated_at;
+};
+struct lyric_suggestion {
+    char id[33];
+    char variation_id[33];
+    char author[64];
+    int line_index;
+    int proposed_ms;
+    char proposed_text[512];
+    char note[160];
+    enum lyric_suggestion_status status;
+    int64_t created_at;
+};
+typedef bool (*lyrics_http_post_fn)(const char *url, const char *publish_token,
+                                    const char *json_body, char *resp_buf, size_t resp_cap,
+                                    int *http_status, void *ctx);
+
+bool lyrics_lrclib_solve_challenge(const char *prefix, const char *target_hex,
+                                   uint64_t max_iterations, uint64_t *out_nonce, char *out_token,
+                                   size_t token_cap);
+bool lyrics_lrclib_verify_token(const char *prefix, const char *target_hex, uint64_t nonce);
+int lyrics_lrclib_build_publish_payload(const struct app *a, char *out, size_t cap);
+bool lyrics_lrclib_publish_with_transport(struct app *a, const char *base_url, bool user_confirmed,
+                                          lyrics_http_post_fn post_fn, void *ctx, char *err,
+                                          size_t err_cap);
+bool lyrics_lrclib_publish(struct app *a, bool user_confirmed, char *err, size_t err_cap);
+
+bool lyrics_community_track_key(const struct song *s, char out[65]);
+bool lyrics_variation_create(struct app *a, const char *name, const char *language,
+                             const char *kind, const char *author, char out_id[33]);
+int lyrics_variation_list(struct app *a, struct lyric_variation *out, int max_out);
+bool lyrics_variation_apply(struct app *a, const char *variation_id);
+bool lyrics_variation_delete(struct app *a, const char *variation_id);
+bool lyrics_suggestion_submit(struct app *a, const char *variation_id, int line_index,
+                              int proposed_ms, const char *proposed_text, const char *author,
+                              const char *note, char out_id[33]);
+int lyrics_suggestion_list(struct app *a, const char *variation_id, struct lyric_suggestion *out,
+                           int max_out);
+bool lyrics_suggestion_accept(struct app *a, const char *suggestion_id);
+bool lyrics_suggestion_reject(struct app *a, const char *suggestion_id);
+bool lyrics_bundle_export(struct app *a, const char *variation_id, const char *format,
+                          const char *dest_path);
+bool lyrics_bundle_import(struct app *a, const char *src_path, char out_variation_id[33]);
 #endif

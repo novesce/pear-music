@@ -78,7 +78,18 @@ enum panel_op {
     UPDATER_CHECK,
     UPDATER_DOWNLOAD,
     UPDATER_CHANNEL,
-    UPDATER_CANCEL
+    UPDATER_CANCEL,
+    FM_TUNE,
+    FM_BROADCAST,
+    ROOM_MINT_INVITE,
+    ROOM_KICK_PEER,
+    ROOM_BAN_PEER,
+    COMMUNITY_PICK,
+    COMMUNITY_INSTALL,
+    WIDGET_COPY_JSON,
+    WIDGET_COPY_SVG,
+    LYRIC_PUBLISH,
+    LYRIC_VAR_SAVE
 };
 void option(struct app *, enum icon_id, const char *, const char *, int, int);
 void button(struct app *, enum icon_id, const char *, int, int);

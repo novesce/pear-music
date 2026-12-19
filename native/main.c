@@ -24,6 +24,7 @@
 #include "cider.h"
 #include "apple_api.h"
 #include "room.h"
+#include "fm.h"
 #include "scrobble.h"
 #include "deeplink.h"
 #include "desktop.h"
@@ -1428,6 +1429,10 @@ static bool run(struct view *v) {
     }
     if (!a->guest && !a->native_test && a->controls && a->controls->view.rpc_enabled)
         a->rpc = rpc_open(a, RPC_DEFAULT_PORT, a->controls->view.rpc_token);
+    if (!a->guest) {
+        a->fm = fm_open(a);
+        fm_sync_radio_tab(a);
+    }
     v->registry = wl_display_get_registry(v->display);
     wl_registry_add_listener(v->registry, &registry_listen, v);
     sync_display(v);
@@ -1445,6 +1450,7 @@ static bool run(struct view *v) {
         if (a->a11y) a11y_update(a->a11y);
         if (a->motion_cover) motion_cover_update(a->motion_cover);
         if (a->rpc) rpc_update(a->rpc);
+        if (a->fm && a->dirty) fm_update_presence(a);
         if (a->cast) cast_update_metadata(a);
         if (a->airplay2) airplay2_update_playback(a);
 #ifdef PEAR_DBUS
@@ -2282,6 +2288,7 @@ out:
 #endif
     if (a->motion_cover) motion_cover_close(a->motion_cover);
     if (a->rpc) rpc_close(a->rpc);
+    if (a->fm) fm_close(a->fm);
     active_view = NULL;
     dispose(&v);
     if (a->ring) {

@@ -12,6 +12,8 @@
 #include "scroll.h"
 #include "lyrics.h"
 #include "spicy_lyrics.h"
+#include "room.h"
+#include "community.h"
 #include <strings.h>
 
 bool pear_proxy_valid(const char *url) {
@@ -118,6 +120,15 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         p->motion_covers = !json_is_false(json_object_get(j, "motionCovers"));
         p->a11y_enabled = json_is_true(json_object_get(j, "a11yBridge"));
         p->update_channel = number(j, "updateChannel", 0, 1, 0);
+        const char *relay = json_string_value(json_object_get(j, "roomRelayUrl"));
+        if (relay && room_relay_url_valid(relay)) {
+            COPY(p->room_relay_url, relay);
+            room_set_relay_url(a, p->room_relay_url);
+        }
+        const char *reg = json_string_value(json_object_get(j, "catalogRegistryUrl"));
+        if (reg && community_registry_url_valid(reg)) COPY(p->catalog_registry_url, reg);
+        const char *hook = json_string_value(json_object_get(j, "widgetWebhookUrl"));
+        if (hook && community_webhook_url_valid(hook)) COPY(p->widget_webhook_url, hook);
     }
     p->compact = json_is_true(json_object_get(j, "compact"));
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
@@ -284,6 +295,9 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "motionCovers", json_boolean(p->motion_covers));
     json_object_set_new(j, "a11yBridge", json_boolean(p->a11y_enabled));
     json_object_set_new(j, "updateChannel", json_integer(p->update_channel));
+    json_object_set_new(j, "roomRelayUrl", json_string(p->room_relay_url));
+    json_object_set_new(j, "catalogRegistryUrl", json_string(p->catalog_registry_url));
+    json_object_set_new(j, "widgetWebhookUrl", json_string(p->widget_webhook_url));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
     if (p->song_offsets) json_object_set(j, "songOffsets", p->song_offsets);
