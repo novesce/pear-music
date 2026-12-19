@@ -2143,6 +2143,14 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
 // the lyrics never jump and never run backwards. A seek, a new song, a pause
 // or an error over a third of a second is taken at once. A player silent for
 // 2 s stops the clock.
+// Song time for the frame being drawn, at the moment it reaches the screen.
+// Reports arrive stamped with when they were true (CLOCK_MONOTONIC); between
+// them the clock runs on the kernel's clock. It is first run on to this
+// frame and only then compared with a report, so a report never costs a
+// frame's step. Small differences are paid back gently (at most 5% faster
+// or slower, over about half a second) so words neither jump nor visibly
+// change pace; a seek, a stall or anything over a third of a second is taken
+// at once.
 static double lyric_clock(struct app *a) {
     static struct {
         double pos, debt, reported;
@@ -2154,12 +2162,24 @@ static double lyric_clock(struct app *a) {
     double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
     double rate = a->speed > 0 ? a->speed : 1;
     bool playing = a->playing && !a->seekbar.dragging;
+    bool advanced = c.ready && now > c.at;
+    if (advanced) {
+        double dt = (double)(now - c.at) * 1e-9;
+        if (c.playing && now - c.heard < 2000000000u) {
+            double step = dt * rate, limit = .05 * step;
+            double fix = c.debt * (1 - exp(-dt / .5));
+            fix = fix > limit ? limit : fix < -limit ? -limit : fix;
+            c.pos += step + fix;
+            c.debt -= fix;
+        }
+        c.at = now;
+    }
     if (shown != c.reported || a->position_ns != c.report_ns || playing != c.playing || !c.ready) {
         uint64_t when = a->position_ns && a->position_ns <= now ? a->position_ns : real < now ? real : now;
         double value = shown + (playing && shown == a->position ? (double)(now - when) * 1e-9 * rate : 0);
         double err = value - c.pos;
         // Frames that do not advance (pictures, benchmarks) take reports as they are.
-        if (!c.ready || !playing || playing != c.playing || fabs(err) > .33 || now <= c.at) {
+        if (!advanced || !playing || playing != c.playing || fabs(err) > .33) {
             c.pos = value;
             c.debt = 0;
         } else {
@@ -2171,17 +2191,6 @@ static double lyric_clock(struct app *a) {
         c.playing = playing;
         c.at = now;
         c.ready = true;
-    }
-    if (now > c.at) {
-        double dt = (double)(now - c.at) * 1e-9;
-        if (playing && now - c.heard < 2000000000u) {
-            double step = dt * rate, limit = .08 * step;
-            double fix = c.debt * (1 - exp(-dt / .25));
-            fix = fix > limit ? limit : fix < -limit ? -limit : fix;
-            c.pos += step + fix;
-            c.debt -= fix;
-        }
-        c.at = now;
     }
     return c.pos < 0 ? 0 : c.pos;
 }

@@ -288,6 +288,31 @@ static void continuous(struct app *a) {
     else
         local_target(a, next, overlap(a, q->songs + next, automatic));
 }
+// Where a page sample (performance.timeOrigin + performance.now(), in ms)
+// falls on CLOCK_MONOTONIC. The page's clock ticks with the kernel's but from
+// its own origin, which a suspend or a wall clock change moves away from ours,
+// so wall time can't place it. The smallest gap between a sample and its
+// arrival over the last several seconds is the quickest trip, and samples are
+// placed by that gap. A gap a second away from it is a new page: start again.
+static uint64_t page_sample_ns(double page_ms) {
+    static double least, older; // smallest gaps (ms), this window and the last
+    static uint64_t window;     // when this window began
+    uint64_t now = monotonic_now_ns();
+    if (!(page_ms > 0)) return now;
+    double gap = (double)now * 1e-6 - page_ms;
+    if (!window || fabs(gap - fmin(least, older)) > 1000) {
+        least = older = gap;
+        window = now;
+    } else if (now - window > 4000000000u) {
+        older = least;
+        least = gap;
+        window = now;
+    } else if (gap < least)
+        least = gap;
+    double at = page_ms + fmin(least, older);
+    uint64_t ns = at > 0 ? (uint64_t)(at * 1e6) : now;
+    return ns < now ? ns : now;
+}
 void player_event(struct app *a, uint64_t tag, int res, bool more) {
     if (tag >= FF_START && tag < FF_END) {
         if (!a->ff) return;
@@ -311,8 +336,13 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             if ((int)a->position != (int)s->position) a->progress_dirty = true;
             a->playing = s->playing;
             a->pending = s->pending;
-            a->position = s->position;
-            a->position_ns = monotonic_from_realtime_ms(s->sampled);
+            // Only a new sample from the page moves the position: the
+            // state is read again on every Firefox event, and stamping an old
+            // sample afresh would set the lyrics back.
+            if (s->sampled != old.sampled || s->position != old.position || !a->position_ns) {
+                a->position = s->position;
+                a->position_ns = page_sample_ns(s->sampled);
+            }
             if (station)
                 a->duration = 0;
             else if (s->duration > 0)
