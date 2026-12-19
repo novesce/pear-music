@@ -73,7 +73,12 @@ enum panel_op {
     AP2_DISCONNECT,
     AP2_TIMING,
     CAST_TOGGLE_LYRICS,
-    CAST_TOGGLE_DIRECT
+    CAST_TOGGLE_DIRECT,
+    CIDER_SLOT_SELECT,
+    UPDATER_CHECK,
+    UPDATER_DOWNLOAD,
+    UPDATER_CHANNEL,
+    UPDATER_CANCEL
 };
 void option(struct app *, enum icon_id, const char *, const char *, int, int);
 void button(struct app *, enum icon_id, const char *, int, int);

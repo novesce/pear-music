@@ -5,6 +5,7 @@
 #include "a11y.h"
 #include "popover.h"
 #include "discord.h"
+#include "updater.h"
 #include "rpc.h"
 #include "studio.h"
 #include "firefox.h"
@@ -116,6 +117,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
             p->tray_anchor = number(j, "trayAnchor", 0, 3, 0);
         p->motion_covers = !json_is_false(json_object_get(j, "motionCovers"));
         p->a11y_enabled = json_is_true(json_object_get(j, "a11yBridge"));
+        p->update_channel = number(j, "updateChannel", 0, 1, 0);
     }
     p->compact = json_is_true(json_object_get(j, "compact"));
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
@@ -281,6 +283,7 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "trayAnchor", json_string(popover_anchor_name((enum popover_anchor)p->tray_anchor)));
     json_object_set_new(j, "motionCovers", json_boolean(p->motion_covers));
     json_object_set_new(j, "a11yBridge", json_boolean(p->a11y_enabled));
+    json_object_set_new(j, "updateChannel", json_integer(p->update_channel));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
     if (p->song_offsets) json_object_set(j, "songOffsets", p->song_offsets);
@@ -655,6 +658,14 @@ static void cider_action(struct app *a, int id) {
         p->a11y_enabled = !p->a11y_enabled;
         c->changed = true;
         a11y_update(a->a11y);
+        break;
+    case PR_CHECK_UPDATES:
+        updater_check(a, p->update_channel ? UPDATER_NIGHTLY : UPDATER_STABLE);
+        break;
+    case PR_UPDATE_CHANNEL:
+        p->update_channel = p->update_channel ? 0 : 1;
+        c->changed = true;
+        COPY(a->status, p->update_channel ? "Update channel set to Nightly" : "Update channel set to Stable");
         break;
     }
 }

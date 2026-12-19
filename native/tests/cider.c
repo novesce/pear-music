@@ -346,10 +346,67 @@ int main(int argc, char **argv) {
     assert(!load(path));
     put(path, js, strlen(js));
     assert(!truncate(path, 4 * MIB + 1) && !load(path));
+
+    // Multi-plugin slots (up to 4) + persistent 0600 per-plugin config + install consent checks.
+    COPY(app.root, dir);
+    char cfg_path[PATH_MAX];
+    assert(cider_config_path(&app, "demo.multi.one", cfg_path, sizeof cfg_path));
+    assert(!cider_config_path(&app, "../escape", cfg_path, sizeof cfg_path));
+    json_t *saved_cfg = json_pack("{s:{s:b,s:i},s:{s:s}}", "settings", "enabled", true, "gain", 3, "storage", "k", "v");
+    assert(cider_config_save(&app, "demo.multi.one", saved_cfg));
+    json_decref(saved_cfg);
+    struct stat cfg_st;
+    assert(lstat(cfg_path, &cfg_st) == 0 && (cfg_st.st_mode & 0777) == 0600);
+    json_t *reloaded_cfg = cider_config_load(&app, "demo.multi.one");
+    assert(json_is_object(reloaded_cfg));
+    assert(json_integer_value(json_object_get(json_object_get(reloaded_cfg, "settings"), "gain")) == 3);
+    json_decref(reloaded_cfg);
+
+    // Load 4 distinct plugins into slots 0..3 concurrently.
+    const char *slot_ids[4] = {"demo.multi.one", "demo.multi.two", "demo.multi.three", "demo.multi.four"};
+    for (int s = 0; s < CIDER_MAX_SLOTS; s++) {
+        char m[256];
+        snprintf(m, sizeof m, "{\"name\":\"Plugin %d\",\"identifier\":\"%s\",\"main\":\"plugin.js\"}", s + 1, slot_ids[s]);
+        size_t zn = package("dist/plugin.js", js, m);
+        put(file, zip, zn);
+        assert(cider_load_slot(&app, s, file));
+        assert(ring_timeout(app.ring, 2000, TEST_END, false));
+        for (;;) {
+            uint64_t tag;
+            int result;
+            bool more;
+            assert(ring_next(app.ring, &tag, &result, &more, true) == 1);
+            app.dirty = false;
+            cider_event(&app, tag, result);
+            if (app.dirty) break;
+        }
+        assert(ring_unwatch(app.ring, TEST_END));
+    }
+    assert(cider_slot_count(&app) == 4);
+    for (int s = 0; s < CIDER_MAX_SLOTS; s++) {
+        assert(cider_find_slot(&app, slot_ids[s]) == s);
+        assert(cider_select_slot(&app, s));
+        assert(cider_view(&app) && !strcmp(cider_view(&app)->id, slot_ids[s]));
+    }
+    assert(cider_unload_id(&app, "demo.multi.two"));
+    assert(cider_slot_count(&app) == 3 && cider_find_slot(&app, "demo.multi.two") == -1);
+
+    // Consent-gated plugin install request validation.
+    char req_id[64];
+    assert(cider_request_install(&app, "cider-plugin://music.pear.test/plugin.js", req_id, sizeof req_id));
+    assert(!strcmp(req_id, "music.pear.test"));
+    assert(!cider_request_install(&app, "cider-plugin://../escape", req_id, sizeof req_id));
+    assert(!cider_request_install(&app, "javascript:alert(1)", req_id, sizeof req_id));
+
+    assert(unlink(cfg_path) == 0);
+    char cfg_dir[PATH_MAX];
+    snprintf(cfg_dir, sizeof cfg_dir, "%s/plugin-config", dir);
+    assert(rmdir(cfg_dir) == 0);
+
     assert(!app.have_song && !app.playing && !app.ff);
     ring_close(app.ring);
     cider_close(&app);
     assert(!unlink(path) && !unlink(file) && !rmdir(dir));
-    puts("Static Cider commands, Phrase tools, ZIP bounds, rejected actions and guest isolation "
+    puts("Static Cider commands, Phrase tools, ZIP bounds, rejected actions, multi-slot and persistent config "
          "passed.");
 }

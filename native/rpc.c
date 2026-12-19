@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Loopback-only (127.0.0.1:10767) Cider-compatible REST v1/v2, RFC 6455
-// WebSocket (/ws), and MCP JSON-RPC 2.0 (/api/v2/mcp) server on io_uring.
+// WebSocket (/ws), Engine.IO v4 / Socket.IO v4 (/socket.io/), Public API
+// link/rotation, OAuth discovery (.well-known), plugin/theme management, and
+// MCP JSON-RPC 2.0 (/api/v2/mcp) server on io_uring.
 #include "rpc.h"
 #include "app.h"
+#include "cider.h"
 #include "controls.h"
 #include "deeplink.h"
+#include "theme.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <jansson.h>
 #include <netinet/in.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +24,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -33,7 +39,8 @@ enum {
 
 struct rpc_client {
     int fd;
-    bool ws, sending;
+    bool ws, sio, sio_connected, sending;
+    char auth[256], apptoken[256], target[512];
     char rx[RPC_RX_CAP];
     size_t rx_used;
     unsigned char tx[RPC_TX_CAP];
@@ -43,8 +50,7 @@ struct rpc_client {
 struct rpc {
     struct app *a;
     int listen_fd;
-    uint16_t port;
-    char token[128];
+    struct rpc_link_state link;
     struct rpc_client clients[RPC_MAX_CLIENTS];
     bool last_playing;
     char last_id[25], last_name[240];
@@ -52,9 +58,34 @@ struct rpc {
     double last_vol;
 };
 
-static const char *header_value(const char *headers, const char *name) {
-    (void)headers; (void)name;
-    return NULL;
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static bool random_hex(size_t nbytes, char *out, size_t cap) {
+    if (!out || cap < nbytes * 2 + 1 || nbytes > 64) return false;
+    unsigned char raw[64];
+    if (RAND_bytes(raw, (int)nbytes) != 1) return false;
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < nbytes; i++) {
+        out[i * 2] = hex[raw[i] >> 4];
+        out[i * 2 + 1] = hex[raw[i] & 0x0f];
+    }
+    out[nbytes * 2] = 0;
+    return true;
+}
+
+void rpc_link_init(struct rpc_link_state *st, uint16_t port, const char *token) {
+    if (!st) return;
+    memset(st, 0, sizeof *st);
+    st->port = port ? port : RPC_DEFAULT_PORT;
+    st->public_api_enabled = true;
+    if (token && *token) {
+        COPY(st->token, token);
+        st->token_required = true;
+    }
 }
 
 bool rpc_ws_accept(const char *client_key, char out[32]) {
@@ -79,18 +110,21 @@ bool rpc_token_ok(const char *expected, const char *provided) {
     return CRYPTO_memcmp(expected, provided, elen) == 0;
 }
 
-static bool extract_query_token(const char *target, char out[128]) {
+static bool extract_query_param(const char *target, const char *name, char *out, size_t cap) {
+    if (!out || !cap) return false;
     out[0] = 0;
+    if (!target || !name) return false;
     const char *q = strchr(target, '?');
     if (!q) return false;
     q++;
+    size_t nlen = strlen(name);
     while (*q) {
         const char *amp = strchr(q, '&');
         size_t len = amp ? (size_t)(amp - q) : strlen(q);
-        if (len > 6 && !strncmp(q, "token=", 6)) {
-            size_t vlen = len - 6;
-            if (vlen >= 128) return false;
-            memcpy(out, q + 6, vlen);
+        if (len > nlen + 1 && !strncmp(q, name, nlen) && q[nlen] == '=') {
+            size_t vlen = len - nlen - 1;
+            if (vlen >= cap) return false;
+            memcpy(out, q + nlen + 1, vlen);
             out[vlen] = 0;
             return true;
         }
@@ -109,12 +143,15 @@ static void strip_query(const char *target, char path[256]) {
     while (len > 1 && path[len - 1] == '/') path[--len] = 0;
 }
 
-static bool check_auth(const char *expected, const char *target, const char *auth, const char *apptoken) {
-    if (!expected || !*expected) return true;
-    if (apptoken && *apptoken && rpc_token_ok(expected, apptoken)) return true;
-    if (auth && !strncasecmp(auth, "Bearer ", 7) && rpc_token_ok(expected, auth + 7)) return true;
+static bool check_auth_state(const struct rpc_link_state *st, const char *target,
+                             const char *auth, const char *apptoken, const char *extra_token) {
+    if (!st || !st->token_required || !st->token[0]) return true;
+    if (extra_token && *extra_token && rpc_token_ok(st->token, extra_token)) return true;
+    if (apptoken && *apptoken && rpc_token_ok(st->token, apptoken)) return true;
+    if (auth && !strncasecmp(auth, "Bearer ", 7) && rpc_token_ok(st->token, auth + 7)) return true;
     char qtok[128];
-    if (extract_query_token(target, qtok) && rpc_token_ok(expected, qtok)) return true;
+    if (extract_query_param(target, "token", qtok, sizeof qtok) && rpc_token_ok(st->token, qtok))
+        return true;
     return false;
 }
 
@@ -163,6 +200,225 @@ static int dump_json(json_t *obj, char *resp, size_t cap) {
     if (n >= cap) n = cap > 0 ? cap - 1 : 0;
     if (cap > 0) resp[n] = 0;
     return (int)n;
+}
+
+int rpc_format_sio_event(const char *type, json_t *data, char *out, size_t cap) {
+    if (!type || !out || cap < 8) {
+        json_decref(data);
+        return 0;
+    }
+    json_t *payload = json_pack("[s,{s:s,s:o}]", "API:Playback",
+                                "type", type,
+                                "data", data ? data : json_null());
+    if (!payload) return 0;
+    out[0] = '4';
+    out[1] = '2';
+    size_t n = json_dumpb(payload, out + 2, cap - 3, JSON_COMPACT);
+    json_decref(payload);
+    if (n >= cap - 3) n = cap - 3;
+    out[2 + n] = 0;
+    return (int)(2 + n);
+}
+
+static void sio_enqueue(struct rpc_sio_session *sess, const char *pkt) {
+    if (!sess || !sess->active || !pkt || !*pkt) return;
+    if (strlen(pkt) >= sizeof sess->out_q[0]) return;
+    if (sess->out_count >= RPC_SIO_QUEUE_MAX) {
+        sess->out_head = (sess->out_head + 1) % RPC_SIO_QUEUE_MAX;
+        sess->out_count--;
+    }
+    int idx = (sess->out_head + sess->out_count) % RPC_SIO_QUEUE_MAX;
+    COPY(sess->out_q[idx], pkt);
+    sess->out_count++;
+}
+
+void rpc_sio_enqueue_all(struct rpc_link_state *st, const char *packet) {
+    if (!st || !packet || !*packet) return;
+    for (int i = 0; i < RPC_SIO_MAX_SESSIONS; i++)
+        if (st->sio[i].active && st->sio[i].connected)
+            sio_enqueue(&st->sio[i], packet);
+}
+
+static struct rpc_sio_session *sio_find(struct rpc_link_state *st, const char *sid) {
+    if (!st || !sid || !*sid) return NULL;
+    for (int i = 0; i < RPC_SIO_MAX_SESSIONS; i++)
+        if (st->sio[i].active && !strcmp(st->sio[i].sid, sid))
+            return &st->sio[i];
+    return NULL;
+}
+
+static struct rpc_sio_session *sio_create(struct rpc_link_state *st) {
+    if (!st) return NULL;
+    int64_t now = now_ms();
+    int pick = -1;
+    int64_t oldest = INT64_MAX;
+    for (int i = 0; i < RPC_SIO_MAX_SESSIONS; i++) {
+        if (!st->sio[i].active) {
+            pick = i;
+            break;
+        }
+        if (st->sio[i].last_seen_ms < oldest) {
+            oldest = st->sio[i].last_seen_ms;
+            pick = i;
+        }
+    }
+    if (pick < 0) return NULL;
+    struct rpc_sio_session *s = &st->sio[pick];
+    memset(s, 0, sizeof *s);
+    if (!random_hex(10, s->sid, sizeof s->sid)) return NULL;
+    s->active = true;
+    s->created_ms = s->last_seen_ms = now;
+    return s;
+}
+
+static int sio_format_handshake(const char *sid, bool allow_upgrade, char *out, size_t cap) {
+    return snprintf(out, cap,
+                    "0{\"sid\":\"%s\",\"upgrades\":[%s],\"pingInterval\":25000,"
+                    "\"pingTimeout\":20000,\"maxPayload\":1000000}",
+                    sid, allow_upgrade ? "\"websocket\"" : "");
+}
+
+static void sio_extract_connect_token(const char *pkt, size_t len, char out[128]) {
+    out[0] = 0;
+    if (len <= 2 || pkt[2] != '{') return;
+    json_t *obj = json_loadb(pkt + 2, len - 2, JSON_REJECT_DUPLICATES, NULL);
+    if (json_is_object(obj)) {
+        const char *tok = json_string_value(json_object_get(obj, "token"));
+        if (!tok) tok = json_string_value(json_object_get(obj, "apptoken"));
+        if (tok && *tok) copy_text(out, 128, tok);
+    }
+    json_decref(obj);
+}
+
+int rpc_handle_sio_ws_frame(struct rpc_link_state *st, bool *sio_connected,
+                            const char *auth_header, const char *apptoken_header,
+                            const char *target, const char *frame, size_t len,
+                            char *reply, size_t reply_cap) {
+    if (reply && reply_cap) reply[0] = 0;
+    if (!frame || !len || !reply || !reply_cap) return 0;
+    if (len == 1 && frame[0] == '2')
+        return snprintf(reply, reply_cap, "3");
+    if (len == 6 && !memcmp(frame, "2probe", 6))
+        return snprintf(reply, reply_cap, "3probe");
+    if (len == 1 && frame[0] == '5')
+        return 0; // Engine.IO upgrade complete
+    if (len == 1 && frame[0] == '1') {
+        if (sio_connected) *sio_connected = false;
+        return -1; // close
+    }
+    if (len >= 2 && frame[0] == '4' && frame[1] == '0') {
+        char tok[128];
+        sio_extract_connect_token(frame, len, tok);
+        if (!check_auth_state(st, target, auth_header, apptoken_header, tok)) {
+            if (sio_connected) *sio_connected = false;
+            return snprintf(reply, reply_cap, "44{\"message\":\"unauthorized\"}");
+        }
+        char nsid[32] = {0};
+        if (!random_hex(10, nsid, sizeof nsid)) COPY(nsid, "00000000000000000000");
+        if (sio_connected) *sio_connected = true;
+        return snprintf(reply, reply_cap, "40{\"sid\":\"%s\"}", nsid);
+    }
+    if (len >= 2 && frame[0] == '4' && frame[1] == '1') {
+        if (sio_connected) *sio_connected = false;
+        return 0;
+    }
+    return 0;
+}
+
+static int handle_sio_polling(struct rpc_link_state *st, const char *method,
+                              const char *target, const char *auth_header,
+                              const char *apptoken_header, const char *body,
+                              size_t body_len, char *resp, size_t resp_cap,
+                              const char **ctype_out) {
+    char eio[16], sid[48];
+    if (extract_query_param(target, "EIO", eio, sizeof eio) && strcmp(eio, "4")) {
+        if (ctype_out) *ctype_out = "application/json";
+        snprintf(resp, resp_cap, "{\"code\":5,\"message\":\"Unsupported protocol version\"}");
+        return 400;
+    }
+    bool has_sid = extract_query_param(target, "sid", sid, sizeof sid);
+    if (!strcmp(method, "GET")) {
+        if (ctype_out) *ctype_out = "text/plain; charset=UTF-8";
+        if (!has_sid) {
+            struct rpc_sio_session *s = sio_create(st);
+            if (!s) {
+                snprintf(resp, resp_cap, "{\"code\":3,\"message\":\"Session full\"}");
+                return 503;
+            }
+            sio_format_handshake(s->sid, true, resp, resp_cap);
+            return 200;
+        }
+        struct rpc_sio_session *s = sio_find(st, sid);
+        if (!s) {
+            if (ctype_out) *ctype_out = "application/json";
+            snprintf(resp, resp_cap, "{\"code\":1,\"message\":\"Session ID unknown\"}");
+            return 400;
+        }
+        s->last_seen_ms = now_ms();
+        if (s->out_count == 0) {
+            snprintf(resp, resp_cap, "6"); // Engine.IO v4 noop
+            return 200;
+        }
+        size_t pos = 0;
+        while (s->out_count > 0) {
+            const char *pkt = s->out_q[s->out_head];
+            size_t plen = strlen(pkt);
+            if (pos + plen + 2 >= resp_cap) break;
+            if (pos > 0) resp[pos++] = '\x1e';
+            memcpy(resp + pos, pkt, plen);
+            pos += plen;
+            s->out_head = (s->out_head + 1) % RPC_SIO_QUEUE_MAX;
+            s->out_count--;
+        }
+        resp[pos] = 0;
+        return 200;
+    }
+    if (!strcmp(method, "POST")) {
+        if (!has_sid) {
+            if (ctype_out) *ctype_out = "application/json";
+            snprintf(resp, resp_cap, "{\"code\":1,\"message\":\"Session ID unknown\"}");
+            return 400;
+        }
+        struct rpc_sio_session *s = sio_find(st, sid);
+        if (!s) {
+            if (ctype_out) *ctype_out = "application/json";
+            snprintf(resp, resp_cap, "{\"code\":1,\"message\":\"Session ID unknown\"}");
+            return 400;
+        }
+        s->last_seen_ms = now_ms();
+        size_t off = 0;
+        while (off < body_len) {
+            const char *sep = memchr(body + off, '\x1e', body_len - off);
+            size_t plen = sep ? (size_t)(sep - (body + off)) : (body_len - off);
+            const char *pkt = body + off;
+            if (plen > 0) {
+                char rbuf[256];
+                int rn = rpc_handle_sio_ws_frame(st, &s->connected, auth_header, apptoken_header,
+                                                 target, pkt, plen, rbuf, sizeof rbuf);
+                if (rn < 0) {
+                    s->active = false;
+                    break;
+                }
+                if (rn > 0) {
+                    if (!strncmp(rbuf, "40{", 3)) {
+                        json_t *o = json_loadb(rbuf + 2, (size_t)rn - 2, 0, NULL);
+                        const char *ns = json_string_value(json_object_get(o, "sid"));
+                        if (ns) COPY(s->ns_sid, ns);
+                        json_decref(o);
+                    }
+                    sio_enqueue(s, rbuf);
+                }
+            }
+            if (!sep) break;
+            off += plen + 1;
+        }
+        if (ctype_out) *ctype_out = "text/html; charset=UTF-8";
+        snprintf(resp, resp_cap, "ok");
+        return 200;
+    }
+    if (ctype_out) *ctype_out = "application/json";
+    snprintf(resp, resp_cap, "{\"error\":\"method_not_allowed\"}");
+    return 405;
 }
 
 static int mcp_tool_result(json_t *id, json_t *payload, bool is_error, char *resp, size_t cap) {
@@ -301,12 +557,108 @@ int rpc_handle_mcp(struct app *a, const char *body, size_t body_len, char *resp,
     return out;
 }
 
-// Returns HTTP status code; writes JSON body into resp (null-terminated).
-int rpc_handle_http(struct app *a, const char *expected_token, const char *method,
-                    const char *target, const char *auth_header, const char *apptoken_header,
-                    const char *body, size_t body_len, char *resp, size_t resp_cap) {
+static json_t *plugins_list_json(const struct app *a) {
+    json_t *arr = json_array();
+    int active = cider_active_slot(a);
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++) {
+        const struct cider_view *v = cider_slot_view(a, i);
+        if (!v) continue;
+        json_array_append_new(arr, json_pack("{s:s,s:s,s:s,s:b,s:b,s:i,s:b}",
+                                             "identifier", v->id,
+                                             "name", v->name,
+                                             "version", v->version,
+                                             "running", v->running,
+                                             "ready", v->ready,
+                                             "slot", i,
+                                             "active", i == active));
+    }
+    return arr;
+}
+
+static int handle_oauth_discovery(const struct rpc_link_state *st, const char *path,
+                                  char *resp, size_t resp_cap) {
+    uint16_t port = st && st->port ? st->port : RPC_DEFAULT_PORT;
+    char issuer[64], mcp[96], authz[96], tok[96], reg[96];
+    snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", port);
+    snprintf(mcp, sizeof mcp, "http://127.0.0.1:%u/api/v2/mcp", port);
+    snprintf(authz, sizeof authz, "http://127.0.0.1:%u/api/v2/oauth/authorize", port);
+    snprintf(tok, sizeof tok, "http://127.0.0.1:%u/api/v2/oauth/token", port);
+    snprintf(reg, sizeof reg, "http://127.0.0.1:%u/api/v1/link/ticket", port);
+
+    if (!strcmp(path, "/.well-known/oauth-protected-resource") ||
+        !strcmp(path, "/.well-known/oauth-protected-resource/api/v2/mcp")) {
+        dump_json(json_pack("{s:s,s:[s],s:[s],s:[s,s,s]}",
+                            "resource", mcp,
+                            "authorization_servers", issuer,
+                            "bearer_methods_supported", "header",
+                            "scopes_supported", "playback:read", "playback:control", "mcp"),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/.well-known/oauth-authorization-server")) {
+        dump_json(json_pack("{s:s,s:s,s:s,s:s,s:s,s:[s],s:[s],s:[s]}",
+                            "issuer", issuer,
+                            "authorization_endpoint", authz,
+                            "token_endpoint", tok,
+                            "registration_endpoint", reg,
+                            "resource", mcp,
+                            "response_types_supported", "code",
+                            "grant_types_supported", "authorization_code",
+                            "code_challenge_methods_supported", "S256"),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/.well-known/openid-configuration")) {
+        dump_json(json_pack("{s:s,s:s,s:s,s:s,s:s,s:[s],s:[s],s:[s],s:[s]}",
+                            "issuer", issuer,
+                            "authorization_endpoint", authz,
+                            "token_endpoint", tok,
+                            "registration_endpoint", reg,
+                            "mcp_endpoint", mcp,
+                            "response_types_supported", "code",
+                            "subject_types_supported", "public",
+                            "id_token_signing_alg_values_supported", "RS256",
+                            "code_challenge_methods_supported", "S256"),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/api/v2/oauth/metadata")) {
+        dump_json(json_pack("{s:s,s:s,s:s,s:s,s:s,s:[s]}",
+                            "issuer", issuer,
+                            "resource", mcp,
+                            "mcp_endpoint", mcp,
+                            "authorization_endpoint", authz,
+                            "token_endpoint", tok,
+                            "bearer_methods_supported", "header"),
+                  resp, resp_cap);
+        return 200;
+    }
+    return 0;
+}
+
+static void token_preview(const char *tok, char out[16]) {
+    out[0] = 0;
+    if (!tok || !*tok) return;
+    size_t n = strlen(tok);
+    if (n <= 4) snprintf(out, 16, "****");
+    else snprintf(out, 16, "%.4s...", tok);
+}
+
+int rpc_handle_http_state(struct app *a, struct rpc_link_state *st, const char *method,
+                          const char *target, const char *auth_header, const char *apptoken_header,
+                          const char *body, size_t body_len, char *resp, size_t resp_cap,
+                          const char **ctype_out) {
+    if (ctype_out) *ctype_out = "application/json";
+    if (resp && resp_cap) resp[0] = 0;
+    if (!strcmp(method, "OPTIONS")) return 204;
+
     char path[256];
     strip_query(target, path);
+
+    if (!strcmp(path, "/socket.io")) {
+        return handle_sio_polling(st, method, target, auth_header, apptoken_header,
+                                  body, body_len, resp, resp_cap, ctype_out);
+    }
 
     if (!strcmp(path, "/healthcheck")) {
         snprintf(resp, resp_cap, "{\"ok\":true}");
@@ -322,16 +674,247 @@ int rpc_handle_http(struct app *a, const char *expected_token, const char *metho
         snprintf(resp, resp_cap, "{\"ip\":\"127.0.0.1\"}");
         return 200;
     }
-    if (!strcmp(path, "/.well-known/oauth-protected-resource") ||
-        !strcmp(path, "/.well-known/oauth-protected-resource/api/v2/mcp")) {
-        snprintf(resp, resp_cap,
-                 "{\"resource\":\"http://127.0.0.1:10767/api/v2/mcp\",\"bearer_methods_supported\":[\"header\"]}");
+
+    int oauth_status = handle_oauth_discovery(st, path, resp, resp_cap);
+    if (oauth_status) return oauth_status;
+
+    if (!check_auth_state(st, target, auth_header, apptoken_header, NULL)) {
+        snprintf(resp, resp_cap, "{\"error\":\"unauthorized\"}");
+        return 401;
+    }
+
+    // Public API link / ticket / token rotation endpoints.
+    if (!strcmp(path, "/api/v1/link/ticket") && !strcmp(method, "POST")) {
+        if (!st || !random_hex(16, st->ticket, sizeof st->ticket)) {
+            snprintf(resp, resp_cap, "{\"error\":\"csprng_failed\"}");
+            return 500;
+        }
+        st->ticket_expires_ms = now_ms() + 300000;
+        uint16_t port = st->port ? st->port : RPC_DEFAULT_PORT;
+        char url[64];
+        snprintf(url, sizeof url, "http://127.0.0.1:%u", port);
+        dump_json(json_pack("{s:s,s:s,s:i,s:i,s:s}",
+                            "status", "ok",
+                            "ticket", st->ticket,
+                            "expiresIn", 300,
+                            "port", (int)port,
+                            "url", url),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/api/v1/link/public-api") && !strcmp(method, "GET")) {
+        char prev[16];
+        token_preview(st ? st->token : "", prev);
+        dump_json(json_pack("{s:s,s:b,s:b,s:b,s:i,s:s}",
+                            "status", "ok",
+                            "enabled", st ? st->public_api_enabled : true,
+                            "tokenRequired", st ? st->token_required : false,
+                            "hasToken", st && st->token[0] != 0,
+                            "port", (int)(st && st->port ? st->port : RPC_DEFAULT_PORT),
+                            "tokenPreview", prev),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/api/v1/link/public-api") && !strcmp(method, "PUT")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        json_t *en = json_is_object(obj) ? json_object_get(obj, "enabled") : NULL;
+        json_t *tr = json_is_object(obj) ? json_object_get(obj, "tokenRequired") : NULL;
+        if (!st || (!json_is_boolean(en) && !json_is_boolean(tr))) {
+            json_decref(obj);
+            snprintf(resp, resp_cap, "{\"error\":\"bad_request\"}");
+            return 400;
+        }
+        if (json_is_boolean(en)) st->public_api_enabled = json_is_true(en);
+        if (json_is_boolean(tr)) st->token_required = json_is_true(tr);
+        json_decref(obj);
+        dump_json(json_pack("{s:s,s:b,s:b}",
+                            "status", "ok",
+                            "enabled", st->public_api_enabled,
+                            "tokenRequired", st->token_required),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/api/v1/link/public-api/rotate") && !strcmp(method, "POST")) {
+        char next_tok[65];
+        if (!st || !random_hex(24, next_tok, sizeof next_tok)) {
+            snprintf(resp, resp_cap, "{\"error\":\"csprng_failed\"}");
+            return 500;
+        }
+        COPY(st->token, next_tok);
+        st->token_required = true;
+        if (a && a->controls) {
+            COPY(a->controls->view.rpc_token, next_tok);
+            a->controls->changed = true;
+        }
+        dump_json(json_pack("{s:s,s:s,s:b}", "status", "ok", "token", st->token, "rotated", true),
+                  resp, resp_cap);
         return 200;
     }
 
-    if (!check_auth(expected_token, target, auth_header, apptoken_header)) {
-        snprintf(resp, resp_cap, "{\"error\":\"unauthorized\"}");
-        return 401;
+    // Plugin management endpoints (/plugins/*).
+    if (!strcmp(path, "/plugins/list") && !strcmp(method, "GET")) {
+        dump_json(plugins_list_json(a), resp, resp_cap);
+        return 200;
+    }
+    if (!strncmp(path, "/plugins/info/", 14) && !strcmp(method, "GET")) {
+        const char *id = path + 14;
+        if (!cider_valid_id(id)) {
+            snprintf(resp, resp_cap, "{\"error\":\"invalid_identifier\"}");
+            return 400;
+        }
+        int slot = cider_find_slot(a, id);
+        const struct cider_view *v = slot >= 0 ? cider_slot_view(a, slot) : NULL;
+        if (!v) {
+            snprintf(resp, resp_cap, "{\"error\":\"not_found\"}");
+            return 404;
+        }
+        dump_json(json_pack("{s:s,s:s,s:s,s:b,s:b,s:i,s:i}",
+                            "identifier", v->id,
+                            "name", v->name,
+                            "version", v->version,
+                            "running", v->running,
+                            "ready", v->ready,
+                            "commands", v->count,
+                            "slot", slot),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/plugins/uninstall") && !strcmp(method, "POST")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        const char *id = json_is_object(obj) ? json_string_value(json_object_get(obj, "identifier")) : NULL;
+        if (!id && json_is_object(obj)) id = json_string_value(json_object_get(obj, "id"));
+        char id_copy[129] = {0};
+        if (id) COPY(id_copy, id);
+        json_decref(obj);
+        if (!cider_valid_id(id_copy)) {
+            snprintf(resp, resp_cap, "{\"error\":\"invalid_identifier\"}");
+            return 400;
+        }
+        if (!cider_unload_id(a, id_copy)) {
+            snprintf(resp, resp_cap, "{\"error\":\"not_found\"}");
+            return 404;
+        }
+        dump_json(json_pack("{s:s,s:s}", "status", "ok", "identifier", id_copy), resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/plugins/install-request") && !strcmp(method, "POST")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        const char *src = json_is_object(obj) ? json_string_value(json_object_get(obj, "url")) : NULL;
+        if (!src && json_is_object(obj)) src = json_string_value(json_object_get(obj, "identifier"));
+        if (!src && json_is_object(obj)) src = json_string_value(json_object_get(obj, "source"));
+        char src_copy[512] = {0};
+        if (src) COPY(src_copy, src);
+        json_decref(obj);
+        char clean_id[129] = {0};
+        if (!a || !cider_request_install(a, src_copy, clean_id, sizeof clean_id)) {
+            snprintf(resp, resp_cap, "{\"error\":\"invalid_install_request\"}");
+            return 400;
+        }
+        dump_json(json_pack("{s:s,s:b,s:b,s:s}",
+                            "status", "pending_consent",
+                            "approved", false,
+                            "requiresConsent", true,
+                            "identifier", clean_id),
+                  resp, resp_cap);
+        return 200;
+    }
+
+    // Theme management endpoints (/themes/*).
+    if (!strcmp(path, "/themes/list") && !strcmp(method, "GET")) {
+        dump_json(theme_list_json(a), resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/themes/create-new") && !strcmp(method, "POST")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        const char *id = json_is_object(obj) ? json_string_value(json_object_get(obj, "identifier")) : NULL;
+        const char *name = json_is_object(obj) ? json_string_value(json_object_get(obj, "name")) : NULL;
+        const char *css = json_is_object(obj) ? json_string_value(json_object_get(obj, "css")) : NULL;
+        bool ok = id && theme_create_custom(a, id, name, css);
+        char id_copy[129] = {0};
+        if (id) COPY(id_copy, id);
+        json_decref(obj);
+        if (!ok) {
+            snprintf(resp, resp_cap, "{\"error\":\"invalid_theme\"}");
+            return 400;
+        }
+        dump_json(json_pack("{s:s,s:s}", "status", "ok", "identifier", id_copy), resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/themes/install-url") && !strcmp(method, "POST")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        const char *url = json_is_object(obj) ? json_string_value(json_object_get(obj, "url")) : NULL;
+        char clean_id[129] = {0};
+        bool ok = url && theme_request_install_url(a, url, clean_id, sizeof clean_id);
+        json_decref(obj);
+        if (!ok) {
+            snprintf(resp, resp_cap, "{\"error\":\"invalid_theme_url\"}");
+            return 400;
+        }
+        dump_json(json_pack("{s:s,s:b,s:s}",
+                            "status", "pending_consent",
+                            "requiresConsent", true,
+                            "identifier", clean_id),
+                  resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/themes/process-from-string") && !strcmp(method, "POST")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        const char *content = json_is_object(obj) ? json_string_value(json_object_get(obj, "content")) : NULL;
+        bool apply = json_is_object(obj) && json_is_true(json_object_get(obj, "apply"));
+        if (!content) {
+            json_decref(obj);
+            snprintf(resp, resp_cap, "{\"error\":\"missing_content\"}");
+            return 400;
+        }
+        struct css_theme ct;
+        memset(&ct, 0, sizeof ct);
+        ct.opacity = ct.diffusion = ct.intensity = ct.roundness = ct.tint = -1;
+        bool parsed = theme_parse_css(content, &ct);
+        if (parsed && apply && a && a->controls) theme_apply_css_struct(a, &ct);
+        json_t *pal = json_object();
+        static const char *const pnames[PAINTS] = {"accent", "window", "sidebar", "panels",
+                                                   "player", "text", "muted"};
+        for (int i = 0; i < PAINTS; i++) {
+            if (ct.color_set[i]) {
+                char hex[10];
+                uint32_t c = ct.colors[i];
+                snprintf(hex, sizeof hex, "#%02x%02x%02x", c & 255, (c >> 8) & 255, (c >> 16) & 255);
+                json_object_set_new(pal, pnames[i], json_string(hex));
+            }
+        }
+        json_t *glass = json_pack("{s:i,s:i,s:i,s:i,s:i}",
+                                  "opacity", ct.opacity,
+                                  "diffusion", ct.diffusion,
+                                  "intensity", ct.intensity,
+                                  "roundness", ct.roundness,
+                                  "tint", ct.tint);
+        json_t *res = json_pack("{s:s,s:s,s:b,s:o,s:o}",
+                                "status", "ok",
+                                "result", content,
+                                "parsed", parsed,
+                                "palette", pal,
+                                "glass", glass);
+        json_decref(obj);
+        dump_json(res, resp, resp_cap);
+        return 200;
+    }
+    if (!strcmp(path, "/themes/uninstall") && !strcmp(method, "POST")) {
+        json_t *obj = json_loadb(body, body_len, JSON_REJECT_DUPLICATES, NULL);
+        const char *id = json_is_object(obj) ? json_string_value(json_object_get(obj, "identifier")) : NULL;
+        if (!id && json_is_object(obj)) id = json_string_value(json_object_get(obj, "id"));
+        char id_copy[129] = {0};
+        if (id) COPY(id_copy, id);
+        json_decref(obj);
+        if (!theme_valid_id(id_copy)) {
+            snprintf(resp, resp_cap, "{\"error\":\"invalid_identifier\"}");
+            return 400;
+        }
+        if (!theme_uninstall_custom(a, id_copy)) {
+            snprintf(resp, resp_cap, "{\"error\":\"not_found\"}");
+            return 404;
+        }
+        dump_json(json_pack("{s:s,s:s}", "status", "ok", "identifier", id_copy), resp, resp_cap);
+        return 200;
     }
 
     if (!strcmp(path, "/api/v2/mcp") && !strcmp(method, "POST")) {
@@ -463,6 +1046,15 @@ int rpc_handle_http(struct app *a, const char *expected_token, const char *metho
     return 404;
 }
 
+int rpc_handle_http(struct app *a, const char *expected_token, const char *method,
+                    const char *target, const char *auth_header, const char *apptoken_header,
+                    const char *body, size_t body_len, char *resp, size_t resp_cap) {
+    struct rpc_link_state st;
+    rpc_link_init(&st, RPC_DEFAULT_PORT, expected_token);
+    return rpc_handle_http_state(a, &st, method, target, auth_header, apptoken_header,
+                                 body, body_len, resp, resp_cap, NULL);
+}
+
 static bool queue_tx(struct rpc *r, int slot, const void *data, size_t len) {
     struct rpc_client *c = &r->clients[slot];
     if (c->fd < 0 || len > sizeof c->tx - c->tx_used) return false;
@@ -483,21 +1075,27 @@ static void drop_client(struct rpc *r, int slot) {
     ring_unwatch(r->a->ring, RPC_CLIENT_BASE + slot * RPC_STRIDE + 1);
     close(c->fd);
     c->fd = -1;
-    c->ws = c->sending = false;
+    c->ws = c->sio = c->sio_connected = c->sending = false;
     c->rx_used = c->tx_used = 0;
 }
 
 static void send_http_reply(struct rpc *r, int slot, int status, const char *ctype,
                             const char *body, size_t blen) {
-    char head[512];
+    char head[640];
     const char *reason = status == 200 ? "OK" : status == 204 ? "No Content" :
-                         status == 400 ? "Bad Request" : status == 401 ? "Unauthorized" : "Not Found";
+                         status == 400 ? "Bad Request" : status == 401 ? "Unauthorized" :
+                         status == 405 ? "Method Not Allowed" :
+                         status == 500 ? "Internal Server Error" :
+                         status == 503 ? "Service Unavailable" : "Not Found";
     int hn = snprintf(head, sizeof head,
                       "HTTP/1.1 %d %s\r\n"
                       "Content-Type: %s\r\n"
                       "Content-Length: %zu\r\n"
+                      "Access-Control-Allow-Origin: *\r\n"
+                      "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+                      "Access-Control-Allow-Headers: *\r\n"
                       "Connection: close\r\n\r\n",
-                      status, reason, ctype, blen);
+                      status, reason, ctype ? ctype : "application/json", blen);
     if (hn > 0 && queue_tx(r, slot, head, (size_t)hn) && (!blen || queue_tx(r, slot, body, blen)))
         return;
     drop_client(r, slot);
@@ -521,13 +1119,25 @@ static void ws_send_frame(struct rpc *r, int slot, unsigned opcode, const char *
         drop_client(r, slot);
 }
 
-static void ws_broadcast(struct rpc *r, const char *type, json_t *data) {
-    char buf[8192];
-    json_t *msg = json_pack("{s:s,s:o}", "type", type, "data", data ? data : json_object());
-    int n = dump_json(msg, buf, sizeof buf);
-    for (int i = 0; i < RPC_MAX_CLIENTS; i++)
-        if (r->clients[i].fd >= 0 && r->clients[i].ws)
-            ws_send_frame(r, i, 0x1, buf, (size_t)n);
+static void broadcast_event(struct rpc *r, const char *raw_type, const char *sio_type, json_t *data) {
+    char raw_buf[8192];
+    json_t *raw_data = data ? json_incref(data) : json_object();
+    json_t *msg = json_pack("{s:s,s:o}", "type", raw_type, "data", raw_data);
+    int raw_n = dump_json(msg, raw_buf, sizeof raw_buf);
+
+    char sio_buf[8192];
+    int sio_n = rpc_format_sio_event(sio_type, data ? data : json_object(), sio_buf, sizeof sio_buf);
+
+    for (int i = 0; i < RPC_MAX_CLIENTS; i++) {
+        struct rpc_client *c = &r->clients[i];
+        if (c->fd < 0 || !c->ws) continue;
+        if (c->sio) {
+            if (c->sio_connected && sio_n > 0) ws_send_frame(r, i, 0x1, sio_buf, (size_t)sio_n);
+        } else if (raw_n > 0) {
+            ws_send_frame(r, i, 0x1, raw_buf, (size_t)raw_n);
+        }
+    }
+    if (sio_n > 0) rpc_sio_enqueue_all(&r->link, sio_buf);
 }
 
 static bool extract_header(const char *headers, const char *name, char *out, size_t cap) {
@@ -583,6 +1193,18 @@ static void handle_client_rx(struct rpc *r, int slot) {
                     return;
                 }
                 if (opcode == 0x9) ws_send_frame(r, slot, 0xA, payload, plen);
+                else if (opcode == 0x1 && c->sio) {
+                    char reply[256];
+                    int rn = rpc_handle_sio_ws_frame(&r->link, &c->sio_connected,
+                                                     c->auth, c->apptoken, c->target,
+                                                     payload, plen, reply, sizeof reply);
+                    if (rn < 0) {
+                        ws_send_frame(r, slot, 0x8, "", 0);
+                        drop_client(r, slot);
+                        return;
+                    }
+                    if (rn > 0) ws_send_frame(r, slot, 0x1, reply, (size_t)rn);
+                }
             }
             size_t consumed = off + plen;
             memmove(c->rx, c->rx + consumed, c->rx_used - consumed);
@@ -617,8 +1239,10 @@ static void handle_client_rx(struct rpc *r, int slot) {
 
     char path[256];
     strip_query(target, path);
-    if (!strcmp(path, "/ws") && !strcasecmp(upgrade, "websocket") && ws_key[0]) {
-        if (!check_auth(r->token, target, auth, apptoken)) {
+    if ((!strcmp(path, "/ws") || !strcmp(path, "/socket.io")) &&
+        !strcasecmp(upgrade, "websocket") && ws_key[0]) {
+        bool is_sio = !strcmp(path, "/socket.io");
+        if (!is_sio && !check_auth_state(&r->link, target, auth, apptoken, NULL)) {
             send_http_reply(r, slot, 401, "application/json", "{\"error\":\"unauthorized\"}", 24);
             return;
         }
@@ -635,20 +1259,38 @@ static void handle_client_rx(struct rpc *r, int slot) {
                          "Sec-WebSocket-Accept: %s\r\n\r\n",
                          accept);
         c->ws = true;
+        c->sio = is_sio;
+        c->sio_connected = false;
+        COPY(c->auth, auth);
+        COPY(c->apptoken, apptoken);
+        COPY(c->target, target);
         c->rx_used = 0;
         if (!queue_tx(r, slot, reply, (size_t)n)) {
             drop_client(r, slot);
             return;
         }
-        ws_send_frame(r, slot, 0x1, "{\"type\":\"hello\",\"data\":{\"client\":\"pear-music\"}}", 47);
+        if (is_sio) {
+            char qsid[48];
+            if (extract_query_param(target, "sid", qsid, sizeof qsid)) {
+                struct rpc_sio_session *s = sio_find(&r->link, qsid);
+                if (s && s->connected) c->sio_connected = true;
+            } else {
+                char sid[32], hs[256];
+                if (!random_hex(10, sid, sizeof sid)) COPY(sid, "00000000000000000000");
+                int hn = sio_format_handshake(sid, false, hs, sizeof hs);
+                if (hn > 0) ws_send_frame(r, slot, 0x1, hs, (size_t)hn);
+            }
+        } else {
+            ws_send_frame(r, slot, 0x1, "{\"type\":\"hello\",\"data\":{\"client\":\"pear-music\"}}", 47);
+        }
         return;
     }
 
-    (void)header_value;
     char body_out[16384];
-    int status = rpc_handle_http(r->a, r->token, method, target, auth, apptoken,
-                                 c->rx + hdr_len, content_len, body_out, sizeof body_out);
-    send_http_reply(r, slot, status, "application/json", body_out, strlen(body_out));
+    const char *ctype = "application/json";
+    int status = rpc_handle_http_state(r->a, &r->link, method, target, auth, apptoken,
+                                       c->rx + hdr_len, content_len, body_out, sizeof body_out, &ctype);
+    send_http_reply(r, slot, status, ctype, body_out, strlen(body_out));
 }
 
 struct rpc *rpc_open(struct app *a, uint16_t port, const char *token) {
@@ -674,8 +1316,7 @@ struct rpc *rpc_open(struct app *a, uint16_t port, const char *token) {
     }
     r->a = a;
     r->listen_fd = fd;
-    r->port = port;
-    if (token) COPY(r->token, token);
+    rpc_link_init(&r->link, port, token);
     for (int i = 0; i < RPC_MAX_CLIENTS; i++) r->clients[i].fd = -1;
     if (!ring_watch(a->ring, fd, POLLIN, RPC_ACCEPT_TAG, false)) {
         rpc_close(r);
@@ -751,37 +1392,46 @@ bool rpc_event(struct rpc *r, uint64_t tag, int res, bool more) {
 
 void rpc_update(struct rpc *r) {
     if (!r) return;
-    bool has_ws = false;
+    bool has_listener = false;
     for (int i = 0; i < RPC_MAX_CLIENTS; i++)
-        if (r->clients[i].fd >= 0 && r->clients[i].ws) { has_ws = true; break; }
-    if (!has_ws) return;
+        if (r->clients[i].fd >= 0 && r->clients[i].ws) { has_listener = true; break; }
+    if (!has_listener) {
+        for (int i = 0; i < RPC_SIO_MAX_SESSIONS; i++)
+            if (r->link.sio[i].active && r->link.sio[i].connected) { has_listener = true; break; }
+    }
+    if (!has_listener) return;
 
     struct app *a = r->a;
     if (a->playing != r->last_playing) {
         r->last_playing = a->playing;
-        ws_broadcast(r, "playbackStateDidChange",
-                     json_pack("{s:s}", "state", a->playing ? "playing" : a->have_song ? "paused" : "stopped"));
+        broadcast_event(r, "playbackStateDidChange", "playbackStatus.playbackStateDidChange",
+                        json_pack("{s:s}", "state", a->playing ? "playing" : a->have_song ? "paused" : "stopped"));
     }
     if (strcmp(a->current.id, r->last_id) || strcmp(a->current.name, r->last_name)) {
         COPY(r->last_id, a->current.id);
         COPY(r->last_name, a->current.name);
-        ws_broadcast(r, "nowPlayingItemDidChange", now_playing_json(a));
+        broadcast_event(r, "nowPlayingItemDidChange", "playbackStatus.nowPlayingItemDidChange",
+                        now_playing_json(a));
     }
     int psec = (int)a->position;
     if (psec != r->last_pos_sec && a->playing) {
         r->last_pos_sec = psec;
-        ws_broadcast(r, "playbackTimeDidChange",
-                     json_pack("{s:f,s:f}", "currentPlaybackTime", a->position,
-                               "currentPlaybackDuration", a->duration));
+        broadcast_event(r, "playbackTimeDidChange", "playbackStatus.playbackTimeDidChange",
+                        json_pack("{s:f,s:f,s:f,s:b}",
+                                  "currentPlaybackTime", a->position,
+                                  "currentPlaybackDuration", a->duration,
+                                  "currentPlaybackTimeRemaining",
+                                  a->duration > a->position ? a->duration - a->position : 0.0,
+                                  "isPlaying", a->playing));
     }
     if (a->tabs[QUEUE].n != r->last_queue_n) {
         r->last_queue_n = a->tabs[QUEUE].n;
-        ws_broadcast(r, "queueDidChange", queue_json(a));
+        broadcast_event(r, "queueDidChange", "playbackStatus.queueDidChange", queue_json(a));
     }
 }
 
 bool rpc_running(const struct rpc *r) { return r && r->listen_fd >= 0; }
-uint16_t rpc_port(const struct rpc *r) { return r ? r->port : 0; }
+uint16_t rpc_port(const struct rpc *r) { return r ? r->link.port : 0; }
 const char *rpc_status(const struct rpc *r) {
     return rpc_running(r) ? "Listening on 127.0.0.1:10767" : "Off";
 }

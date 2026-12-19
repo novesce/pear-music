@@ -45,6 +45,7 @@ struct preferences {
     int tray_anchor;     // 0=top-right, 1=top-left, 2=bottom-right, 3=bottom-left
     bool motion_covers;  // Animated album artwork / motion covers
     bool a11y_enabled;   // Force-enable AT-SPI2 accessibility bridge
+    int update_channel;  // 0=Stable, 1=Nightly
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -196,6 +197,8 @@ enum {
     PR_TRAY_ANCHOR,
     PR_MOTION_COVERS,
     PR_A11Y_BRIDGE,
+    PR_CHECK_UPDATES,
+    PR_UPDATE_CHANNEL,
     PR_CIDER_END = 1100
 };
 bool pear_proxy_valid(const char *url);

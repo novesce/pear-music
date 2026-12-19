@@ -381,7 +381,14 @@ static bool label(char *dst, size_t cap, const char *s) {
     return true;
 }
 
-static bool manifest(struct cider *p, char *data, char *out) {
+bool cider_valid_id(const char *id) {
+    if (!id || !*id) return false;
+    size_t len = strlen(id);
+    if (len > 128 || *id == '.' || id[len - 1] == '.' || strstr(id, "..")) return false;
+    return strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == len;
+}
+
+static bool manifest(struct cider_slot *p, char *data, char *out) {
     const char *id = NULL, *name = NULL, *main = NULL, *version = NULL;
     json_t *root = NULL;
     if (!strncmp(data, "\xef\xbb\xbf", 3)) data += 3;
@@ -447,10 +454,7 @@ static bool manifest(struct cider *p, char *data, char *out) {
         }
         if (nested == 1 || nested == 2) goto fail;
     }
-    if (!id || !*id || strlen(id) > 128 || *id == '.' || id[strlen(id) - 1] == '.' ||
-        strstr(id, "..") ||
-        strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != strlen(id) ||
-        !name || !*name || strlen(name) > 480)
+    if (!cider_valid_id(id) || !name || !*name || strlen(name) > 480)
         goto fail;
     if (!main) main = "plugin.js";
     if (!strncmp(main, "./", 2)) main += 2;
@@ -468,7 +472,7 @@ fail:
 
 #include "cider_assets.h"
 
-static bool package(struct cider *p, struct area *mem, struct entry *files, unsigned count,
+static bool package(struct cider_slot *p, struct area *mem, struct entry *files, unsigned count,
                     struct entry *meta, size_t prefix, size_t remaining) {
     char *data = take(mem, MAX_MANIFEST + 1), main[513];
     if (!meta || !data || !unpack(meta, data, MAX_MANIFEST) || !manifest(p, data, main)) return false;
@@ -504,7 +508,7 @@ static bool package(struct cider *p, struct area *mem, struct entry *files, unsi
 
 #include "cider_folder.h"
 
-static bool entries(struct cider *p, struct area *mem, const unsigned char *b, size_t n) {
+static bool entries(struct cider_slot *p, struct area *mem, const unsigned char *b, size_t n) {
     if (n < 22 || n > MAX_ZIP) return false;
     size_t end = n - 22;
     while (u32(b + end) != 0x06054b50 || u16(b + end + 20) != n - end - 22) {
@@ -566,14 +570,14 @@ static bool entries(struct cider *p, struct area *mem, const unsigned char *b, s
     return pos == end && package(p, mem, files, count, meta, prefix, remaining);
 }
 
-static bool archive(struct cider *p, const unsigned char *bytes, size_t n) {
+static bool archive(struct cider_slot *p, const unsigned char *bytes, size_t n) {
     struct area scratch = area_new(MAX_JS + MIB, true);
     bool ok = scratch.base && entries(p, &scratch, bytes, n);
     area_free(&scratch);
     return ok;
 }
 
-static void discard(struct cider *p) {
+static void discard_slot(struct cider_slot *p) {
     json_decref(p->files);
     json_decref(p->modules);
     json_decref(p->config);
@@ -582,14 +586,88 @@ static void discard(struct cider *p) {
     memset(&p->pack, 0, sizeof p->pack);
     p->main[0] = 0;
 }
+static struct cider *ensure_cider(struct app *a) {
+    if (a->cider) return a->cider;
+    struct area storage = area_new(sizeof(struct cider), true);
+    if (!storage.base) return NULL;
+    a->cider = storage.base;
+    a->cider->storage = storage;
+    a->cider->fd = -1;
+    return a->cider;
+}
+const struct cider_view *cider_slot_view(const struct app *a, int slot) {
+    if (!a || !a->cider || slot < 0 || slot >= CIDER_MAX_SLOTS) return NULL;
+    return a->cider->slots[slot].files ? &a->cider->slots[slot].view : NULL;
+}
 const struct cider_view *cider_view(const struct app *a) {
-    return a->cider && a->cider->files ? &a->cider->view : NULL;
+    if (!a || !a->cider) return NULL;
+    return cider_slot_view(a, a->cider->active);
+}
+int cider_slot_count(const struct app *a) {
+    if (!a || !a->cider) return 0;
+    int n = 0;
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++)
+        if (a->cider->slots[i].files || a->cider->slots[i].pack.enabled) n++;
+    return n;
+}
+int cider_active_slot(const struct app *a) {
+    return a && a->cider ? a->cider->active : 0;
+}
+bool cider_select_slot(struct app *a, int slot) {
+    if (!a || !a->cider || slot < 0 || slot >= CIDER_MAX_SLOTS) return false;
+    a->cider->active = slot;
+    a->dirty = true;
+    return true;
+}
+int cider_find_slot(const struct app *a, const char *id) {
+    if (!a || !a->cider || !cider_valid_id(id)) return -1;
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++)
+        if (a->cider->slots[i].files && !strcmp(a->cider->slots[i].view.id, id)) return i;
+    return -1;
+}
+void cider_forget_slot(struct app *a, int slot) {
+    if (!a || !a->cider || a->cider->input.base || slot < 0 || slot >= CIDER_MAX_SLOTS) return;
+    cider_stop_slot(a, slot);
+    discard_slot(&a->cider->slots[slot]);
+    a->dirty = true;
 }
 void cider_forget(struct app *a) {
-    if (!a->cider || a->cider->input.base) return;
-    cider_stop(a);
-    discard(a->cider);
+    if (!a || !a->cider) return;
+    cider_forget_slot(a, a->cider->active);
+}
+bool cider_unload_id(struct app *a, const char *id) {
+    int slot = cider_find_slot(a, id);
+    if (slot < 0) return false;
+    cider_forget_slot(a, slot);
+    return true;
+}
+bool cider_request_install(struct app *a, const char *source, char *out_id, size_t cap) {
+    if (out_id && cap) out_id[0] = 0;
+    if (!a || !source || !*source || strlen(source) >= 512) return false;
+    if (strstr(source, "..") || strchr(source, '\\')) return false;
+    for (const unsigned char *q = (const unsigned char *)source; *q; q++)
+        if (*q < 32 || *q == 127) return false;
+    const char *id = source;
+    if (!strncasecmp(source, "cider-plugin://", 15)) id = source + 15;
+    else if (!strncasecmp(source, "plugin://", 9)) id = source + 9;
+    else if (strstr(source, "://")) return false; // reject arbitrary schemes like javascript:/file:
+    while (*id == '/') id++;
+    char clean_id[129];
+    size_t n = strcspn(id, "/?#");
+    if (!n || n >= sizeof clean_id) return false;
+    memcpy(clean_id, id, n);
+    clean_id[n] = 0;
+    if (!cider_valid_id(clean_id)) return false;
+    struct cider *p = ensure_cider(a);
+    if (!p) return false;
+    COPY(p->pending_install, source);
+    if (out_id && cap) copy_text(out_id, cap, clean_id);
+    snprintf(a->status, sizeof a->status, "Plugin install pending consent · %s", clean_id);
     a->dirty = true;
+    return true;
+}
+const char *cider_pending_install(const struct app *a) {
+    return a && a->cider ? a->cider->pending_install : "";
 }
 
 static bool status(struct app *a, const char *message, bool ok) {
@@ -597,20 +675,34 @@ static bool status(struct app *a, const char *message, bool ok) {
     a->dirty = true;
     return ok;
 }
-bool cider_load(struct app *a, const char *path) {
+bool cider_load_slot(struct app *a, int slot, const char *path) {
     if (a->guest || !a->ring || !path || *path != '/' || strnlen(path, PATH_MAX) == PATH_MAX ||
         !path[1])
         return status(a, "Choose an absolute Cider ZIP, module or built folder path", false);
-    if (!a->cider) {
-        struct area storage = area_new(sizeof(struct cider), true);
-        if (!storage.base) return status(a, "Could not reserve memory", false);
-        a->cider = storage.base;
-        a->cider->storage = storage;
-        a->cider->fd = -1;
-    }
-    struct cider *p = a->cider;
-    if (p->live) return status(a, "Stop the current plugin before importing another", false);
+    struct cider *p = ensure_cider(a);
+    if (!p) return status(a, "Could not reserve memory", false);
     if (p->input.base) return status(a, "Reading a Cider package", false);
+    if (slot < 0) {
+        if (!p->slots[p->active].live)
+            slot = p->active;
+        else {
+            for (int i = 0; i < CIDER_MAX_SLOTS; i++)
+                if (!p->slots[i].live && !p->slots[i].files && !p->slots[i].pack.enabled) {
+                    slot = i;
+                    break;
+                }
+            if (slot < 0)
+                for (int i = 0; i < CIDER_MAX_SLOTS; i++)
+                    if (!p->slots[i].live) {
+                        slot = i;
+                        break;
+                    }
+        }
+    }
+    if (slot < 0 || slot >= CIDER_MAX_SLOTS || p->slots[slot].live)
+        return status(a, "Stop a running plugin slot before importing another", false);
+    p->loading_slot = slot;
+    p->active = slot;
     p->zip = suffix(path, ".zip") || suffix(path, ".ciderplugin");
     p->folder = !p->zip && !script(path);
     p->input = area_new((p->zip ? MAX_ZIP : p->folder ? MAX_JS + MIB : MAX_JS) + 1, true);
@@ -618,12 +710,16 @@ bool cider_load(struct app *a, const char *path) {
         area_free(&p->input);
         return status(a, "Could not open this plugin", false);
     }
-    discard(p);
+    discard_slot(&p->slots[slot]);
     return status(a, "Checking Cider package…", true);
+}
+bool cider_load(struct app *a, const char *path) {
+    return cider_load_slot(a, -1, path);
 }
 void cider_event(struct app *a, uint64_t tag, int result) {
     struct cider *p = a->cider;
     if (!p || !p->input.base || (tag != OPEN && tag != READ && tag != SCAN)) return;
+    struct cider_slot *slot = &p->slots[p->loading_slot];
     if (p->folder) {
         if (tag == OPEN && result >= 0) {
             bool pending = scan(a, result);
@@ -632,7 +728,8 @@ void cider_event(struct app *a, uint64_t tag, int result) {
         }
         bool ok = finish_scan(p, tag != SCAN || result <= 0);
         area_free(&p->input);
-        if (!ok) discard(p);
+        if (!ok) discard_slot(slot);
+        else if (slot->view.id[0]) slot->config = cider_config_load(a, slot->view.id);
         status(a,
                ok ? "Imported plugin folder. Review before running."
                   : "Choose a built plugin folder without links.",
@@ -655,8 +752,9 @@ void cider_event(struct app *a, uint64_t tag, int result) {
         status(a, "Plugin is unreadable, linked or too large", false);
     else {
         data[n] = 0;
-        bool ok = p->zip ? archive(p, p->input.base, n) : standalone(p, data, n);
-        if (!ok) discard(p);
+        bool ok = p->zip ? archive(slot, p->input.base, n) : standalone(slot, data, n);
+        if (!ok) discard_slot(slot);
+        else if (slot->view.id[0]) slot->config = cider_config_load(a, slot->view.id);
         status(a,
                ok ? "Imported. Open Cider plugins to review and run."
                   : "Unsupported package or no compatible menu commands",
@@ -665,7 +763,9 @@ void cider_event(struct app *a, uint64_t tag, int result) {
     area_free(&p->input);
 }
 const struct plugin_pack *cider_pack(const struct app *a) {
-    return a->cider && a->cider->pack.enabled ? &a->cider->pack : NULL;
+    if (!a || !a->cider) return NULL;
+    const struct cider_slot *s = &a->cider->slots[a->cider->active];
+    return s->pack.enabled ? &s->pack : NULL;
 }
 void cider_close(struct app *a) {
     struct cider *p = a->cider;
@@ -673,7 +773,8 @@ void cider_close(struct app *a) {
     if (p->fd >= 0) close(p->fd);
     finish_scan(p, true);
     area_free(&p->input);
-    discard(p);
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++)
+        discard_slot(&p->slots[i]);
     struct area storage = p->storage;
     a->cider = NULL;
     area_free(&storage);

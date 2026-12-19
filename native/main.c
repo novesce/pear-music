@@ -32,6 +32,7 @@
 #include "motion_cover.h"
 #include "rpc.h"
 #include "tray.h"
+#include "updater.h"
 #ifdef PEAR_DBUS
 #include "media.h"
 #endif
@@ -1312,7 +1313,8 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
     } else if (tag >= APPLE_START && tag < APPLE_END) {
         if (apple_api_event(a, tag, res, more) && a->controls->sheet == API_PANEL)
             open_menu(a, API_PANEL);
-    } else if (tag >= CIDER_LIVE_START && tag < CIDER_LIVE_END) {
+    } else if ((tag >= CIDER_LIVE_START && tag < CIDER_LIVE_END) ||
+               (tag >= CIDER_MULTI_TAG_BASE && tag < CIDER_MULTI_TAG_END)) {
         if (cider_live_event(a, tag, res, more)) plugin_controls_updated(a);
         enum cider_request request = cider_poll(a);
         if (!a->typing && !a->controls->editing &&
@@ -1366,6 +1368,10 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         deeplink_bus_event(a->deeplink_bus, tag, res, more);
     else if (tag >= RPC_START && tag < RPC_END)
         rpc_event(a->rpc, tag, res, more);
+    else if (tag >= UPDATER_START && tag < UPDATER_END) {
+        if (updater_event(a, tag, res, more) && a->controls->sheet == DIAGNOSTICS)
+            open_menu(a, DIAGNOSTICS);
+    }
     else if (tag >= 660 && tag < 680)
         download_event(a, tag, res, more);
     else if (tag >= 680 && tag < 700) {
@@ -2283,7 +2289,8 @@ out:
         scrobble_close(a);
         discord_close(a);
         gecko_close(a);
-        cider_stop(a);
+        updater_close(a);
+        cider_stop_all(a);
         studio_close(a);
         cast_close(a);
         airplay2_close(a);

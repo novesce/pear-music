@@ -168,6 +168,7 @@ struct app {
     struct motion_cover *motion_cover;
     struct rpc *rpc;
     struct deeplink_bus *deeplink_bus;
+    struct updater *updater;
     char gpu_summary[220];
     bool mini, market_explicit;
     struct lyrics *lyrics;

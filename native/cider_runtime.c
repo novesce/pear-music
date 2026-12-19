@@ -22,13 +22,140 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { CHANNEL = CIDER_LIVE_START, SENT, DEADLINE, CHILD, LIMIT = 65536, MAX_QUEUE = 100 };
+enum { OFF_CHANNEL = 0, OFF_SENT = 1, OFF_DEADLINE = 2, OFF_CHILD = 3, LIMIT = 65536, MAX_QUEUE = 100 };
+static uint64_t slot_tag_base(int slot) {
+    return slot == 0 ? (uint64_t)CIDER_LIVE_START
+                     : (uint64_t)CIDER_MULTI_TAG_BASE + (uint64_t)(slot - 1) * CIDER_MULTI_TAG_STRIDE;
+}
+static int tag_to_slot(uint64_t tag, int *offset) {
+    if (tag >= CIDER_LIVE_START && tag < CIDER_LIVE_START + 4) {
+        *offset = (int)(tag - CIDER_LIVE_START);
+        return 0;
+    }
+    if (tag >= CIDER_MULTI_TAG_BASE && tag < CIDER_MULTI_TAG_END) {
+        uint64_t rel = tag - CIDER_MULTI_TAG_BASE;
+        int slot = 1 + (int)(rel / CIDER_MULTI_TAG_STRIDE);
+        int off = (int)(rel % CIDER_MULTI_TAG_STRIDE);
+        if (slot >= 1 && slot < CIDER_MAX_SLOTS && off < 4) {
+            *offset = off;
+            return slot;
+        }
+    }
+    return -1;
+}
+static bool ensure_dir_0700(const char *path) {
+    struct stat st;
+    if (!lstat(path, &st)) return S_ISDIR(st.st_mode);
+    return mkdir(path, 0700) == 0 || errno == EEXIST;
+}
+bool cider_config_path(const struct app *a, const char *plugin_id, char *out, size_t cap) {
+    if (!out || !cap || !cider_valid_id(plugin_id)) return false;
+    out[0] = 0;
+    char base[PATH_MAX];
+    if (a && a->root[0] == '/') {
+        if (snprintf(base, sizeof base, "%s", a->root) >= (int)sizeof base) return false;
+    } else {
+        const char *xdg = getenv("XDG_DATA_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && xdg[0] == '/') {
+            if (snprintf(base, sizeof base, "%s/pear-music", xdg) >= (int)sizeof base) return false;
+        } else if (home && home[0] == '/') {
+            if (snprintf(base, sizeof base, "%s/.local/share/pear-music", home) >= (int)sizeof base)
+                return false;
+        } else
+            return false;
+    }
+    int n = snprintf(out, cap, "%s/plugin-config/%s.json", base, plugin_id);
+    return n > 0 && (size_t)n < cap;
+}
+json_t *cider_config_load(const struct app *a, const char *plugin_id) {
+    char path[PATH_MAX];
+    if (!cider_config_path(a, plugin_id, path, sizeof path)) return NULL;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? json_object() : NULL;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 32768) {
+        close(fd);
+        return json_object();
+    }
+    char buf[32769];
+    size_t got = 0;
+    while (got < (size_t)st.st_size) {
+        ssize_t n = read(fd, buf + got, (size_t)st.st_size - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            close(fd);
+            return json_object();
+        }
+        got += (size_t)n;
+    }
+    close(fd);
+    buf[got] = 0;
+    json_t *cfg = json_loadb(buf, got, JSON_REJECT_DUPLICATES, NULL);
+    if (!json_is_object(cfg)) {
+        json_decref(cfg);
+        return json_object();
+    }
+    return cfg;
+}
+bool cider_config_save(const struct app *a, const char *plugin_id, const json_t *cfg) {
+    if (!json_is_object(cfg)) return false;
+    char path[PATH_MAX];
+    if (!cider_config_path(a, plugin_id, path, sizeof path)) return false;
+    size_t bytes = json_dumpb(cfg, NULL, 0, JSON_COMPACT);
+    if (!bytes || bytes > 32768) return false;
+    char buf[32769];
+    if (json_dumpb(cfg, buf, bytes, JSON_COMPACT) != bytes) return false;
+
+    // Ensure parent directories (<base> and <base>/plugin-config) exist with 0700.
+    char dir[PATH_MAX];
+    COPY(dir, path);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return false;
+    *slash = 0;
+    char parent[PATH_MAX];
+    COPY(parent, dir);
+    char *pslash = strrchr(parent, '/');
+    if (pslash && pslash != parent) {
+        *pslash = 0;
+        ensure_dir_0700(parent);
+    }
+    if (!ensure_dir_0700(dir)) return false;
+
+    static unsigned seq;
+    char tmp[PATH_MAX];
+    int tn = snprintf(tmp, sizeof tmp, "%s/.%s.tmp.%ld.%u", dir, plugin_id, (long)getpid(), ++seq);
+    if (tn <= 0 || (size_t)tn >= sizeof tmp) return false;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    (void)fchmod(fd, 0600);
+    size_t written = 0;
+    while (written < bytes) {
+        ssize_t w = write(fd, buf + written, bytes - written);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) {
+            close(fd);
+            unlink(tmp);
+            return false;
+        }
+        written += (size_t)w;
+    }
+    bool synced = fsync(fd) == 0;
+    if (close(fd) != 0 || !synced || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
 struct keyed {
     char key[33], id[25];
     int row;
 };
 struct cider_runtime {
     struct area memory;
+    int slot;
+    uint64_t tag_base;
     int fd, pidfd;
     pid_t child;
     bool sending, changed, meter, had_signal;
@@ -213,24 +340,24 @@ static bool launch(struct cider_runtime *r) {
     return r->pidfd >= 0 && fcntl(r->fd, F_SETFL, O_NONBLOCK) == 0;
 }
 
-static bool flush(struct app *a) {
-    struct cider_runtime *r = a->cider->live;
+static bool flush_slot(struct app *a, struct cider_slot *slot) {
+    struct cider_runtime *r = slot->live;
     if (r->sending || !r->count) return true;
     const char *s = r->pending[0] + r->sent;
     // ring_send copies this bounded slice. An immediate Stop can free the
     // package and pending messages without racing the kernel.
     unsigned n = (unsigned)strnlen(s, 4096);
-    r->sending = ring_send(a->ring, r->fd, s, n, SENT, false);
+    r->sending = ring_send(a->ring, r->fd, s, n, r->tag_base + OFF_SENT, false);
     return r->sending;
 }
-static bool transmit(struct app *a, json_t *json, const char *literal) {
-    struct cider_runtime *r = a->cider->live;
+static bool transmit_slot(struct app *a, struct cider_slot *slot, json_t *json, const char *literal) {
+    struct cider_runtime *r = slot->live;
     if ((!json && !literal) || r->count >= LEN(r->pending)) {
         json_decref(json);
         return false;
     }
     size_t n = json ? json_dumpb(json, NULL, 0, JSON_COMPACT) : strlen(literal);
-    size_t limit = a->cider->view.ready ? 512 * 1024 : 60 * MIB;
+    size_t limit = slot->view.ready ? 512 * 1024 : 60 * MIB;
     char *s = n && n < limit ? malloc(n + 2) : NULL;
     if (s && json && json_dumpb(json, s, n, JSON_COMPACT) != n) {
         free(s);
@@ -242,7 +369,7 @@ static bool transmit(struct app *a, json_t *json, const char *literal) {
     s[n] = '\n';
     s[n + 1] = 0;
     r->pending[r->count++] = s;
-    return flush(a);
+    return flush_slot(a, slot);
 }
 bool cider_valid_text(const char *s, size_t n) {
     if (!s || !*s || strlen(s) >= n) return false;
@@ -266,9 +393,8 @@ static int queue_start(const struct app *a) {
     return a->have_song && a->queue_index >= 0 && a->queue_index < a->tabs[QUEUE].n ? a->queue_index + 1
                                                                                     : 0;
 }
-static bool same_queue(const struct app *a) {
+static bool same_queue(const struct app *a, const struct cider_runtime *r) {
     const struct list *q = a->tabs + QUEUE;
-    const struct cider_runtime *r = a->cider->live;
     unsigned n = 0;
     for (int i = queue_start(a); i < q->n && n < MAX_QUEUE; i++) {
         if (!eligible(q->songs + i)) continue;
@@ -278,8 +404,7 @@ static bool same_queue(const struct app *a) {
     }
     return n == r->total;
 }
-static json_t *queue(struct app *a) {
-    struct cider_runtime *r = a->cider->live;
+static json_t *queue(struct app *a, struct cider_runtime *r) {
     const struct list *q = a->tabs + QUEUE;
     r->total = 0;
     json_t *list = json_array();
@@ -333,26 +458,31 @@ static json_t *state(struct app *a) {
     json_object_set_new(out, "lyrics", lines);
     return out;
 }
-static bool boot(struct app *a) {
-    struct cider *p = a->cider;
+static bool boot_slot(struct app *a, struct cider_slot *p) {
     json_t *initial = state(a);
     if (!initial) return false;
-    if (p->view.queue && json_object_set_new(initial, "queue", queue(a))) {
+    if (p->view.queue && json_object_set_new(initial, "queue", queue(a, p->live))) {
         json_decref(initial);
         return false;
     }
+    if (!p->config) p->config = p->view.id[0] ? cider_config_load(a, p->view.id) : json_object();
     if (!p->config) p->config = json_object();
+    char title[192];
+    snprintf(title, sizeof title, "title:Pear Music · %s", p->view.name[0] ? p->view.name : p->view.id);
+    transmit_slot(a, p, NULL, title);
     json_t *init = json_pack("{s:s,s:{s:s,s:s,s:s,s:O,s:O,s:O,s:o}}", "type", "init", "pear", "id",
                              p->view.id, "name", p->view.name, "main", p->main, "files", p->files,
                              "modules", p->modules, "config", p->config, "state", initial);
-    return transmit(a, init, NULL);
+    return transmit_slot(a, p, init, NULL);
 }
-void cider_stop(struct app *a) {
-    if (!a->cider || !a->cider->live) return;
-    struct cider_runtime *r = a->cider->live;
-    a->cider->live = NULL;
-    for (int i = CHANNEL; i <= CHILD; i++)
-        ring_unwatch(a->ring, i);
+void cider_stop_slot(struct app *a, int idx) {
+    if (!a || !a->cider || idx < 0 || idx >= CIDER_MAX_SLOTS) return;
+    struct cider_slot *slot = &a->cider->slots[idx];
+    if (!slot->live) return;
+    struct cider_runtime *r = slot->live;
+    slot->live = NULL;
+    for (int i = 0; i < 4; i++)
+        ring_unwatch(a->ring, r->tag_base + (uint64_t)i);
     if (r->fd >= 0) {
         shutdown(r->fd, SHUT_RDWR);
         close(r->fd);
@@ -371,35 +501,44 @@ void cider_stop(struct app *a) {
         free(r->pending[i]);
     struct area mem = r->memory;
     area_free(&mem);
-    struct cider_view *v = &a->cider->view;
+    struct cider_view *v = &slot->view;
     v->running = v->ready = v->playback = v->queue = v->spectrum = false;
     v->count = 0;
     memset(v->copy, 0, sizeof v->copy);
     status(a, "Cider plugin stopped");
 }
-static bool fail(struct app *a, const char *why) {
-    cider_stop(a);
+void cider_stop(struct app *a) {
+    if (!a || !a->cider) return;
+    cider_stop_slot(a, a->cider->active);
+}
+void cider_stop_all(struct app *a) {
+    if (!a || !a->cider) return;
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++)
+        if (a->cider->slots[i].live) cider_stop_slot(a, i);
+}
+static bool fail_slot(struct app *a, int idx, const char *why) {
+    cider_stop_slot(a, idx);
     status(a, why);
     return true;
 }
-bool cider_start(struct app *a, bool playback, bool share) {
-    return cider_start_granted(a, playback, share, false);
-}
-bool cider_start_granted(struct app *a, bool playback, bool share, bool spectrum) {
-    struct cider *p = a->cider;
-    if (!p || !p->files || !a->ring || p->live || a->guest || a->native_test) return false;
+bool cider_start_slot(struct app *a, int idx, bool playback, bool share, bool spectrum) {
+    if (!a || !a->cider || idx < 0 || idx >= CIDER_MAX_SLOTS) return false;
+    struct cider_slot *p = &a->cider->slots[idx];
+    if (!p->files || !a->ring || p->live || a->guest || a->native_test) return false;
     struct area mem = area_new(sizeof(struct cider_runtime), true);
     if (!mem.base) return false;
     struct cider_runtime *r = p->live = mem.base;
     r->memory = mem;
+    r->slot = idx;
+    r->tag_base = slot_tag_base(idx);
     r->pidfd = r->fd = -1;
     p->view.playback = playback;
     p->view.queue = share;
     p->view.spectrum = spectrum;
-    if (!launch(r) || !ring_recv(a->ring, r->fd, CHANNEL) ||
-        !ring_watch(a->ring, r->pidfd, POLLIN, CHILD, false) ||
-        !ring_timeout(a->ring, 3000, DEADLINE, false) || !boot(a)) {
-        fail(a, "Unable to start the offline Wayland worker. Check WebKitGTK and bubblewrap.");
+    if (!launch(r) || !ring_recv(a->ring, r->fd, r->tag_base + OFF_CHANNEL) ||
+        !ring_watch(a->ring, r->pidfd, POLLIN, r->tag_base + OFF_CHILD, false) ||
+        !ring_timeout(a->ring, 3000, r->tag_base + OFF_DEADLINE, false) || !boot_slot(a, p)) {
+        fail_slot(a, idx, "Unable to start the offline Wayland worker. Check WebKitGTK and bubblewrap.");
         return false;
     }
     r->started = r->last_pong = ms();
@@ -407,79 +546,109 @@ bool cider_start_granted(struct app *a, bool playback, bool share, bool spectrum
     status(a, "Starting sandboxed Cider plugin…");
     return true;
 }
+bool cider_start(struct app *a, bool playback, bool share) {
+    return cider_start_granted(a, playback, share, false);
+}
+bool cider_start_granted(struct app *a, bool playback, bool share, bool spectrum) {
+    if (!a || !a->cider) return false;
+    return cider_start_slot(a, a->cider->active, playback, share, spectrum);
+}
 enum cider_request cider_poll(struct app *a) {
-    struct cider_runtime *r = a->cider ? a->cider->live : NULL;
-    if (!r) return CIDER_REQUEST_NONE;
-    enum cider_request request = r->request;
-    r->request = CIDER_REQUEST_NONE;
-    return request;
+    if (!a || !a->cider) return CIDER_REQUEST_NONE;
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++) {
+        struct cider_runtime *r = a->cider->slots[i].live;
+        if (r && r->request != CIDER_REQUEST_NONE) {
+            enum cider_request request = r->request;
+            r->request = CIDER_REQUEST_NONE;
+            return request;
+        }
+    }
+    return CIDER_REQUEST_NONE;
 }
 bool cider_meter(const struct app *a) {
-    const struct cider_view *v = cider_view(a);
-    return v && v->running && v->ready && v->spectrum && a->cider->live && a->cider->live->meter;
+    if (!a || !a->cider) return false;
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++) {
+        const struct cider_slot *s = &a->cider->slots[i];
+        if (s->files && s->view.running && s->view.ready && s->view.spectrum && s->live && s->live->meter)
+            return true;
+    }
+    return false;
 }
 void cider_feed(struct app *a, const uint8_t levels[28]) {
-    if (!cider_meter(a)) return;
-    struct cider_runtime *r = a->cider->live;
+    if (!a || !a->cider) return;
     int64_t now = ms();
-    if (!levels && !r->had_signal) return;
-    if (levels && (now < r->next_spectrum || r->count > 1)) return;
-    // A frame contains only bounded energy levels. No waveform samples,
-    // microphone data or device names cross the process boundary.
-    char line[160] = "{\"type\":\"spectrum\",\"bins\":[";
-    size_t used = strlen(line);
-    for (unsigned i = 0; i < 28; i++) {
-        unsigned n = levels ? levels[i] : 0;
-        n = n >= 100 ? 255 : (n * 255 + 50) / 100;
-        used += (size_t)snprintf(line + used, sizeof line - used, "%u%s", n, i == 27 ? "]}" : ",");
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++) {
+        struct cider_slot *s = &a->cider->slots[i];
+        if (!s->files || !s->view.running || !s->view.ready || !s->view.spectrum || !s->live || !s->live->meter)
+            continue;
+        struct cider_runtime *r = s->live;
+        if (!levels && !r->had_signal) continue;
+        if (levels && (now < r->next_spectrum || r->count > 1)) continue;
+        // A frame contains only bounded energy levels. No waveform samples,
+        // microphone data or device names cross the process boundary.
+        char line[160] = "{\"type\":\"spectrum\",\"bins\":[";
+        size_t used = strlen(line);
+        for (unsigned j = 0; j < 28; j++) {
+            unsigned n = levels ? levels[j] : 0;
+            n = n >= 100 ? 255 : (n * 255 + 50) / 100;
+            used += (size_t)snprintf(line + used, sizeof line - used, "%u%s", n, j == 27 ? "]}" : ",");
+        }
+        r->next_spectrum = now + 75;
+        r->had_signal = levels != NULL;
+        if (!transmit_slot(a, s, NULL, line)) fail_slot(a, i, "Plugin meter unavailable");
     }
-    r->next_spectrum = now + 75;
-    r->had_signal = levels != NULL;
-    if (!transmit(a, NULL, line)) fail(a, "Plugin meter unavailable");
 }
 void cider_show(struct app *a) {
-    const struct cider_view *v = cider_view(a);
-    if (v && v->ready && !transmit(a, NULL, "show")) fail(a, "Plugin unavailable");
+    if (!a || !a->cider) return;
+    int idx = a->cider->active;
+    struct cider_slot *s = &a->cider->slots[idx];
+    if (s->files && s->view.ready && s->live && !transmit_slot(a, s, NULL, "show"))
+        fail_slot(a, idx, "Plugin unavailable");
 }
 void cider_clear_copy(struct app *a) {
-    if (a->cider) memset(a->cider->view.copy, 0, sizeof a->cider->view.copy);
+    if (a && a->cider) memset(a->cider->slots[a->cider->active].view.copy, 0, sizeof a->cider->slots[0].view.copy);
 }
 void cider_run(struct app *a, int index) {
-    const struct cider_view *v = cider_view(a);
-    if (!v || !v->ready || index < 0 || index >= v->count) return;
-    a->cider->live->allow_show = ms() + 4000;
-    a->cider->live->allow_panel = ms() + 1500;
-    if (!transmit(a, json_pack("{s:s,s:i}", "type", "run", "index", index), NULL))
-        fail(a, "Plugin unavailable");
+    if (!a || !a->cider) return;
+    int idx = a->cider->active;
+    struct cider_slot *s = &a->cider->slots[idx];
+    if (!s->files || !s->view.ready || !s->live || index < 0 || index >= s->view.count) return;
+    s->live->allow_show = ms() + 4000;
+    s->live->allow_panel = ms() + 1500;
+    if (!transmit_slot(a, s, json_pack("{s:s,s:i}", "type", "run", "index", index), NULL))
+        fail_slot(a, idx, "Plugin unavailable");
 }
 void cider_update(struct app *a) {
-    const struct cider_view *v = cider_view(a);
-    if (!v || !v->ready) return;
-    struct cider_runtime *r = a->cider->live;
+    if (!a || !a->cider) return;
     int64_t now = ms();
-    if (r->frame > now || r->count > 2) return;
-    r->frame = now + 200;
-    if (v->queue && !same_queue(a) &&
-        !transmit(a, json_pack("{s:s,s:o}", "type", "queue", "songs", queue(a)), NULL)) {
-        fail(a, "Plugin queue unavailable");
-        return;
+    for (int i = 0; i < CIDER_MAX_SLOTS; i++) {
+        struct cider_slot *slot = &a->cider->slots[i];
+        if (!slot->files || !slot->view.ready || !slot->live) continue;
+        struct cider_runtime *r = slot->live;
+        if (r->frame > now || r->count > 2) continue;
+        r->frame = now + 200;
+        if (slot->view.queue && !same_queue(a, r) &&
+            !transmit_slot(a, slot, json_pack("{s:s,s:o}", "type", "queue", "songs", queue(a, r)), NULL)) {
+            fail_slot(a, i, "Plugin queue unavailable");
+            continue;
+        }
+        json_t *s = state(a);
+        if (!s || json_equal(r->state, s)) {
+            json_decref(s);
+            continue;
+        }
+        json_decref(r->state);
+        r->state = s;
+        if (!transmit_slot(a, slot, json_pack("{s:s,s:O}", "type", "state", "state", s), NULL))
+            fail_slot(a, i, "Plugin unavailable");
     }
-    json_t *s = state(a);
-    if (!s || json_equal(r->state, s)) {
-        json_decref(s);
-        return;
-    }
-    json_decref(r->state);
-    r->state = s;
-    if (!transmit(a, json_pack("{s:s,s:O}", "type", "state", "state", s), NULL))
-        fail(a, "Plugin unavailable");
 }
 
 // Permission decisions belong to Pear. The PluginKit shims and even the
 // entire message envelope can be forged by the plugin.
-static void action(struct app *a, json_t *msg, int64_t now) {
-    struct cider_view *v = &a->cider->view;
-    struct cider_runtime *r = a->cider->live;
+static void action(struct app *a, struct cider_slot *slot, json_t *msg, int64_t now) {
+    struct cider_view *v = &slot->view;
+    struct cider_runtime *r = slot->live;
     const char *name = text(msg, "action"), *value = text(msg, "value");
     json_t *arg = json_object_get(msg, "value");
     if (!v->ready) return;
@@ -551,22 +720,22 @@ static void action(struct app *a, json_t *msg, int64_t now) {
                     a->dirty = true;
                 }
         }
-    } else if (v->queue && (!strcmp(name, "queued") || !strcmp(name, "song")) && same_queue(a)) {
+    } else if (v->queue && (!strcmp(name, "queued") || !strcmp(name, "song")) && same_queue(a, r)) {
         // Never open arbitrary URLs, paths or unshared library identifiers.
         for (unsigned i = 0; i < r->total; i++) {
-            const struct keyed *slot = r->queue + i;
-            if (strcmp(value, !strcmp(name, "queued") ? slot->key : slot->id)) continue;
+            const struct keyed *qslot = r->queue + i;
+            if (strcmp(value, !strcmp(name, "queued") ? qslot->key : qslot->id)) continue;
             enum page old = a->page;
             a->page = QUEUE;
-            player_select(a, slot->row);
+            player_select(a, qslot->row);
             a->page = old;
             break;
         }
     }
 }
-static bool receive(struct app *a, json_t *msg, int64_t now) {
-    struct cider_runtime *r = a->cider->live;
-    struct cider_view *v = &a->cider->view;
+static bool receive(struct app *a, struct cider_slot *slot, json_t *msg, int64_t now) {
+    struct cider_runtime *r = slot->live;
+    struct cider_view *v = &slot->view;
     const char *type = text(msg, "type");
     if (!*type || !strcmp(type, "error")) return false;
     if (!strcmp(type, "spectrum")) {
@@ -597,18 +766,19 @@ static bool receive(struct app *a, json_t *msg, int64_t now) {
         json_t *cfg = json_object_get(msg, "value");
         size_t bytes = json_is_object(cfg) ? json_dumpb(cfg, NULL, 0, JSON_COMPACT) : 0;
         if (bytes && bytes <= 32768) {
-            json_decref(a->cider->config);
-            a->cider->config = json_incref(cfg);
+            json_decref(slot->config);
+            slot->config = json_incref(cfg);
+            if (v->id[0]) (void)cider_config_save(a, v->id, cfg);
         }
     } else if (!strcmp(type, "action"))
-        action(a, msg, now);
+        action(a, slot, msg, now);
     else if (!strcmp(type, "show") && v->ready && now <= r->allow_show) {
         r->allow_show = 0;
-        return transmit(a, NULL, "show");
+        return transmit_slot(a, slot, NULL, "show");
     } else if (!strcmp(type, "window") && v->ready) {
         const char *command = text(msg, "action");
         if (!strcmp(command, "hide") || !strcmp(command, "minimize") || !strcmp(command, "maximize"))
-            return transmit(a, NULL, command);
+            return transmit_slot(a, slot, NULL, command);
     } else if (!strcmp(type, "toast") && now >= r->notice) {
         const char *s = text(msg, "text");
         if (cider_valid_text(s, sizeof a->status - 10)) {
@@ -619,12 +789,15 @@ static bool receive(struct app *a, json_t *msg, int64_t now) {
     } else if (!strcmp(type, "catalog")) {
         json_t *key = json_object_get(msg, "key");
         if (json_is_integer(key))
-            return transmit(a, json_pack("{s:s,s:O}", "type", "catalog", "key", key), NULL);
+            return transmit_slot(a, slot, json_pack("{s:s,s:O}", "type", "catalog", "key", key), NULL);
+    } else if (!strcmp(type, "install-request")) {
+        const char *src = text(msg, "source");
+        if (*src) (void)cider_request_install(a, src, NULL, 0);
     }
     return true;
 }
-static bool incoming(struct app *a, const char *data, size_t n) {
-    struct cider_runtime *r = a->cider->live;
+static bool incoming(struct app *a, struct cider_slot *slot, const char *data, size_t n) {
+    struct cider_runtime *r = slot->live;
     if (!data) return false;
     const int64_t now = ms();
     if (now >= r->period) {
@@ -645,7 +818,7 @@ static bool incoming(struct app *a, const char *data, size_t n) {
             r->allow_panel = now + 1500;
         else {
             json_t *m = json_loadb(r->input, r->received, JSON_REJECT_DUPLICATES, NULL);
-            bool ok = json_is_object(m) && receive(a, m, now);
+            bool ok = json_is_object(m) && receive(a, slot, m, now);
             json_decref(m);
             if (!ok) return false;
         }
@@ -654,19 +827,25 @@ static bool incoming(struct app *a, const char *data, size_t n) {
     return true;
 }
 bool cider_live_event(struct app *a, uint64_t tag, int result, bool more) {
-    if (!a->cider || !a->cider->live) return false;
-    struct cider_runtime *r = a->cider->live;
-    if (tag == CHILD) return fail(a, "Plugin worker closed. Check WebKitGTK, Wayland and bubblewrap.");
-    if (tag == DEADLINE) {
+    if (!a || !a->cider) return false;
+    int off = -1;
+    int idx = tag_to_slot(tag, &off);
+    if (idx < 0) return false;
+    struct cider_slot *slot = &a->cider->slots[idx];
+    if (!slot->live) return false;
+    struct cider_runtime *r = slot->live;
+    if (off == OFF_CHILD)
+        return fail_slot(a, idx, "Plugin worker closed. Check WebKitGTK, Wayland and bubblewrap.");
+    if (off == OFF_DEADLINE) {
         int64_t now = ms();
-        if (now - r->last_pong > 18000 || (!a->cider->view.ready && now - r->started > 20000) ||
-            !transmit(a, json_pack("{s:s}", "type", "ping"), NULL) ||
-            !ring_timeout(a->ring, 3000, DEADLINE, false))
-            return fail(a, "Plugin timed out");
-    } else if (tag == SENT) {
+        if (now - r->last_pong > 18000 || (!slot->view.ready && now - r->started > 20000) ||
+            !transmit_slot(a, slot, json_pack("{s:s}", "type", "ping"), NULL) ||
+            !ring_timeout(a->ring, 3000, r->tag_base + OFF_DEADLINE, false))
+            return fail_slot(a, idx, "Plugin timed out");
+    } else if (off == OFF_SENT) {
         if (!r->sending || !r->count || result < 1 ||
             (size_t)result > strnlen(r->pending[0] + r->sent, 4096))
-            return fail(a, "Plugin worker disconnected");
+            return fail_slot(a, idx, "Plugin worker disconnected");
         r->sent += (size_t)result;
         r->sending = false;
         if (!r->pending[0][r->sent]) {
@@ -675,15 +854,15 @@ bool cider_live_event(struct app *a, uint64_t tag, int result, bool more) {
             memmove(r->pending, r->pending + 1, r->count * sizeof r->pending[0]);
             r->sent = 0;
         }
-        if (!flush(a)) return fail(a, "Plugin connection unavailable");
-    } else if (tag == CHANNEL) {
+        if (!flush_slot(a, slot)) return fail_slot(a, idx, "Plugin connection unavailable");
+    } else if (off == OFF_CHANNEL) {
         if (result > 0) {
-            if (!incoming(a, ring_data(a->ring), (size_t)result))
-                return fail(a, "Plugin failed or used an unsupported message");
+            if (!incoming(a, slot, ring_data(a->ring), (size_t)result))
+                return fail_slot(a, idx, "Plugin failed or used an unsupported message");
         } else if (result != -ENOBUFS)
-            return fail(a, "Plugin worker disconnected");
-        if (!more && !ring_recv(a->ring, r->fd, CHANNEL))
-            return fail(a, "Plugin connection unavailable");
+            return fail_slot(a, idx, "Plugin worker disconnected");
+        if (!more && !ring_recv(a->ring, r->fd, r->tag_base + OFF_CHANNEL))
+            return fail_slot(a, idx, "Plugin connection unavailable");
     }
     bool changed = r->changed;
     r->changed = false;
