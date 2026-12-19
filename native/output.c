@@ -256,9 +256,10 @@ bool output_override(struct app *a, const char *name, pid_t firefox_child) {
         o->overridden = false;
         return move_player(a, firefox_child);
     }
-    const char *id = !strncmp(name, "pearcast-", 9)       ? name + 9
-                     : !strncmp(name, "pear-studio-", 12) ? name + 12
-                                                          : "";
+    const char *id = !strncmp(name, "pearcast-", 9)        ? name + 9
+                     : !strncmp(name, "pear-studio-", 12)  ? name + 12
+                     : !strncmp(name, "pear-airplay2-", 14) ? name + 14
+                                                           : "";
     if (!*id || strlen(id) > 64 || id[strspn(id, "abcdef0123456789ABCDEF")] || output_overridden(a) ||
         !ensure(a))
         return false;

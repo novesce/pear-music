@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panels.h"
+#include "airplay2.h"
 #include "cast.h"
+#include "cast_wire.h"
 #include "cider.h"
 #include "deeplink.h"
 #include "desktop.h"
@@ -134,13 +136,62 @@ void panel_menu(struct app *a, enum sheet page) {
         COPY(c->hint, *cast_status(a) ? cast_status(a) : "Choose a receiver on your trusted network.");
         if (cast_busy(a)) {
             button(a, ICON_CLOSE, cast_live(a) ? "Stop casting" : "Cancel", CAST_DISCONNECT, 0);
+            option(a, ICON_MUSIC, "Synced receiver lyrics", toggle(cast_lyrics_visible(a)),
+                   CAST_TOGGLE_LYRICS, 0);
         } else {
             button(a, ICON_RADIO, "Find receivers", CAST_SEARCH, 0);
             button(a, ICON_LINK, "Connect by address", OPEN, CAST_ADDRESS);
+            option(a, ICON_MUSIC, "Synced receiver lyrics", toggle(cast_lyrics_visible(a)),
+                   CAST_TOGGLE_LYRICS, 0);
+            option(a, ICON_GLOBE, "Direct HTTPS/HLS pass-through", toggle(cast_direct_mode(a)),
+                   CAST_TOGGLE_DIRECT, 0);
+            option(a, ICON_SETTINGS, "Receiver App ID", cast_app_id(a), OPEN, CAST_APP_ID);
             for (int i = 0; i < cast_count(a); i++)
                 option(a, ICON_SOUND, cast_name(a, i), cast_address(a, i), CAST_CHOOSE, i);
         }
         if (a->studio) button(a, ICON_CLOSE, "Stop Audio Studio and stream effects", STUDIO_OFF, 0);
+        break;
+    case CAST_APP_ID:
+        text_entry(a, "Cast Receiver App ID",
+                   "8-hex App ID (CC1AD845 default, 5D5BBED7 Cider; empty resets)");
+        break;
+    case AIRPLAY2_PANEL: {
+        char info[160];
+        COPY(c->title, "AirPlay 2 (Native HAP/PTP)");
+        COPY(c->hint, *airplay2_status(a) ? airplay2_status(a)
+                                          : "Discover _airplay._tcp speakers with PIN pairing & PTP.");
+        if (airplay2_busy(a)) {
+            button(a, ICON_CLOSE, airplay2_live(a) ? "Disconnect AirPlay 2" : "Cancel",
+                   AP2_DISCONNECT, 0);
+            if (airplay2_live(a)) {
+                airplay2_status_summary(a, info, sizeof info);
+                option(a, ICON_CHART, "Telemetry", info, TEXT_ONLY, 0);
+            }
+            if (airplay2_pairing(a))
+                button(a, ICON_LINK, "Enter 4-digit PIN", OPEN, AIRPLAY2_PIN);
+        } else {
+            button(a, ICON_RADIO, "Scan AirPlay 2 speakers", AP2_SCAN, 0);
+            button(a, ICON_LINK, "Connect by address", OPEN, AIRPLAY2_ADDRESS);
+            option(a, ICON_TIMER, "Clock timing mode",
+                   airplay2_timing_name(airplay2_timing_pref(a)), AP2_TIMING, 0);
+            for (int i = 0; i < airplay2_count(a); i++) {
+                const struct ap2_device *d = airplay2_device(a, i);
+                if (!d) continue;
+                snprintf(info, sizeof info, "%s · %s", d->address,
+                         d->paired ? "Paired" : d->requires_pin ? "PIN" : "Open");
+                option(a, ICON_SOUND, d->name, info, AP2_CONNECT, i);
+                if (!d->paired)
+                    option(a, ICON_LINK, "Pair with PIN", d->name, AP2_PAIR, i);
+            }
+        }
+        button(a, ICON_LEFT, "Back to Audio output", OPEN, AUDIO_OUTPUTS);
+        break;
+    }
+    case AIRPLAY2_PIN:
+        text_entry(a, "AirPlay 2 Pairing PIN", "Enter the 4-digit code shown on the speaker");
+        break;
+    case AIRPLAY2_ADDRESS:
+        text_entry(a, "AirPlay 2 Speaker Address", "Private IPv4 address, optionally followed by :7000");
         break;
     case CAST_ADDRESS:
         text_entry(a, "Receiver address", "IPv4 address, optionally followed by :8009");
@@ -278,8 +329,16 @@ void panel_menu(struct app *a, enum sheet page) {
         option(a, ICON_SETTINGS, "Renderer", a->legacy ? "Legacy CPU" : "Vulkan GPU", TEXT_ONLY, 0);
         option(a, ICON_SETTINGS, "Vulkan GPU", a->gpu_summary[0] ? a->gpu_summary : "Unknown", TEXT_ONLY, 0);
         option(a, ICON_SOUND, "Audio backend",
-               a->studio ? "Audio Studio (PipeWire)" : cast_live(a) ? "Google Cast" : "PipeWire / mpv",
+               a->studio         ? "Audio Studio (PipeWire)"
+               : airplay2_live(a) ? "AirPlay 2 (Native HAP/PTP)"
+               : cast_live(a)     ? "Google Cast"
+                                  : "PipeWire / mpv",
                TEXT_ONLY, 0);
+        airplay2_status_summary(a, buf, sizeof buf);
+        option(a, ICON_RADIO, "AirPlay 2 (HAP/PTP)", buf, TEXT_ONLY, 0);
+        snprintf(buf, sizeof buf, "%s · App %s · Lyrics %s",
+                 cast_live(a) ? "Live" : "Idle", cast_app_id(a), toggle(cast_lyrics_visible(a)));
+        option(a, ICON_RADIO, "Google Cast", buf, TEXT_ONLY, 0);
         snprintf(buf, sizeof buf, "HarfBuzz %s · Fontconfig %d.%d.%d · FriBidi %s",
                  hb_version_string(), FC_MAJOR, FC_MINOR, FC_REVISION, fribidi_version_info);
         option(a, ICON_LIST, "Text shaping", buf, TEXT_ONLY, 0);
@@ -366,6 +425,43 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         cast_stop(a);
         open_menu(a, CAST_PANEL);
         break;
+    case CAST_TOGGLE_LYRICS:
+        cast_set_lyrics_visible(a, !cast_lyrics_visible(a));
+        open_menu(a, CAST_PANEL);
+        break;
+    case CAST_TOGGLE_DIRECT:
+        cast_set_direct_mode(a, !cast_direct_mode(a));
+        open_menu(a, CAST_PANEL);
+        break;
+    case AP2_SCAN:
+        airplay2_scan(a);
+        open_menu(a, AIRPLAY2_PANEL);
+        break;
+    case AP2_CONNECT:
+        if (a->studio) {
+            COPY(a->status, "Stop Audio Studio before connecting AirPlay 2");
+            break;
+        }
+        airplay2_connect(a, x, airplay2_timing_pref(a));
+        open_menu(a, AIRPLAY2_PANEL);
+        break;
+    case AP2_PAIR:
+        airplay2_pair_begin(a, x);
+        open_menu(a, AIRPLAY2_PANEL);
+        break;
+    case AP2_DISCONNECT:
+        if (airplay2_pairing(a))
+            airplay2_pair_abort(a);
+        else
+            airplay2_disconnect(a);
+        open_menu(a, AIRPLAY2_PANEL);
+        break;
+    case AP2_TIMING: {
+        enum ap2_timing_mode next = (enum ap2_timing_mode)((airplay2_timing_pref(a) + 1) % 4);
+        airplay2_set_timing_pref(a, next);
+        open_menu(a, AIRPLAY2_PANEL);
+        break;
+    }
     case CIDER_PERMISSIONS:
         c->playback_access = c->queue_access = c->meter_access = false;
         open_menu(a, CIDER_REVIEW);
