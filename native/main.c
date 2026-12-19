@@ -10,6 +10,7 @@
 #include <time.h>
 #include "library.h"
 #include "lyrics.h"
+#include "spicy_lyrics.h"
 #include "queue.h"
 #include "shm.h"
 #include "discord.h"
@@ -279,6 +280,11 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
         break;
     case LYRICS_LINE:
+        if (h.data == -1) {
+            lyrics_ui_scroll_active();
+            a->dirty = true;
+            break;
+        }
         // Seek Fade-in Compensation: 0.3 s early, so the fade-in after a
         // seek does not swallow the line's first syllable.
         if (a->duration > 0)
@@ -549,7 +555,12 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         if (steps) {
             if (v->stats && !v->input_ns) v->input_ns = monotonic_ns();
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
-            if (menu)
+            struct hit under = hit_at(v);
+            if ((under.action == LYRICS_LINE && lyrics_ui_visible(a)) ||
+                (c->sheet == IMMERSIVE && ui_coord(a, v->x) >= ui_coord(a, a->width / a->scale) * 42 / 100)) {
+                lyrics_ui_wheel((double)by);
+                a->dirty = true;
+            } else if (menu)
                 sheet_scroll(a, by, wheel, motion_ms());
             else
                 scroll_pixels(a, by, wheel, motion_ms());
@@ -1025,6 +1036,7 @@ static bool present(struct view *v) {
     // The compositor throttles animation via wl_surface_frame. A visual-only
     // redraw must not publish media state or invalidate the audio timeline.
     bool animate = a->motion && a->motion->next;
+    firefox_fast_poll(a->ff, a->remote && a->playing && lyrics_ui_visible(a));
     if ((!a->dirty && !a->progress_dirty && !animate) || !v->configured || v->frame ||
         v->sync_file >= 0 || v->retry)
         return true;

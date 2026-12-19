@@ -37,6 +37,12 @@ struct cue {
     unsigned first, count;      // word marks of the line
     unsigned bg;                // offset + 1 of background vocals, 0 if none
     unsigned bg_first, bg_count;
+    unsigned roman;             // offset + 1 of romanized lead text, 0 if none
+    unsigned roman_first, roman_count;
+    unsigned roman_bg;          // offset + 1 of romanized background text, 0 if none
+    unsigned roman_bg_first, roman_bg_count;
+    unsigned trans;             // offset + 1 of translation text, 0 if none
+    char key[16];               // itunes:key attribute for head transliteration/translation matching
     bool opposite;
 };
 static const char join[] = "  ·  ";
@@ -45,6 +51,7 @@ struct sheet {
     unsigned used, marked;
     int n;
     bool untimed; // static lyrics, shown without times
+    enum lyric_mode mode;
     char credit[200];
     char words[MAX_BYTES + 1];
     struct lyric_word marks[MAX_MARKS];
@@ -146,6 +153,7 @@ static bool store_words(struct sheet *d, const char *text);
 static void clear(struct sheet *d) {
     d->n = d->used = d->marked = 0;
     d->untimed = false;
+    d->mode = LYRIC_STATIC;
     d->credit[0] = 0;
 }
 // Ends a word mark at the text written so far: spaces around it are not
@@ -393,14 +401,32 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
     if (!bytes || bytes > MAX_BYTES || !utf8(in, bytes)) return false;
     in[bytes] = 0;
     clear(d);
-    static struct voice voice[2]; // main and background vocals of one line
-    char lead[16] = "", writers[160] = "";
+    enum { ROLE_NONE = 0, ROLE_BG = 1, ROLE_ROMAN = 2, ROLE_TRANS = 3 };
+    enum { HEAD_TEXT_MAX = 256 };
+    struct head_entry {
+        char for_key[16];
+        bool is_trans;
+        char text[LINE_BYTES / 2];
+        size_t len;
+        struct lyric_word w[64];
+        unsigned count;
+    };
+    static struct head_entry head_entries[HEAD_TEXT_MAX];
+    int head_n = 0;
+
+    static struct voice voice[2], roman_v[2], trans_v;
+    char lead[16] = "", writers[160] = "", p_key[16] = "";
+    char timing_attr[16] = "";
     size_t written = 0;
     bool in_p = false, in_head = false, writer = false, timed_doc = true;
+    bool in_translits = false, in_trans_block = false;
+    int cur_head = -1, head_mark = -1;
+    bool head_bg = false;
     int p_begin = -1, p_end = -1;
     bool opposite = false;
-    // Open spans: whether each is background vocals and which mark it times.
-    struct { bool bg; int mark; } stack[16];
+    bool any_word_marks = false;
+    // Open spans: role (lead/bg/roman/trans), bg context, and mark index.
+    struct { unsigned char role; bool bg; int mark; } stack[16];
     int depth = 0;
     const char *s = in;
     while (*s) {
@@ -408,12 +434,37 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
             const char *e = strchr(s, '<');
             if (!e) e = s + strlen(s);
             if (in_p) {
-                struct voice *v = &voice[depth && stack[depth - 1].bg];
-                size_t before = v->n;
-                append_text(v->text, &v->n, s, e);
-                // A space between timed spans ends the word before it.
-                if (v->n == before + 1 && v->text[before] == ' ' && v->count && (!depth || stack[depth - 1].mark < 0))
-                    v->w[v->count - 1].space = true;
+                unsigned char role = depth ? stack[depth - 1].role : ROLE_NONE;
+                bool bg = depth ? stack[depth - 1].bg : false;
+                if (role == ROLE_ROMAN) {
+                    struct voice *v = &roman_v[bg];
+                    size_t before = v->n;
+                    append_text(v->text, &v->n, s, e);
+                    if (v->n == before + 1 && v->text[before] == ' ' && v->count && stack[depth - 1].mark < 0)
+                        v->w[v->count - 1].space = true;
+                } else if (role == ROLE_TRANS) {
+                    append_text(trans_v.text, &trans_v.n, s, e);
+                } else {
+                    struct voice *v = &voice[bg];
+                    size_t before = v->n;
+                    append_text(v->text, &v->n, s, e);
+                    // A space between timed spans ends the word before it.
+                    if (v->n == before + 1 && v->text[before] == ' ' && v->count && (!depth || stack[depth - 1].mark < 0))
+                        v->w[v->count - 1].space = true;
+                }
+            } else if (cur_head >= 0 && !head_bg) {
+                struct head_entry *he = &head_entries[cur_head];
+                size_t before = he->len;
+                char tmp[LINE_BYTES];
+                size_t tn = 0;
+                append_text(tmp, &tn, s, e);
+                if (he->len + tn < sizeof he->text) {
+                    memcpy(he->text + he->len, tmp, tn);
+                    he->len += tn;
+                    he->text[he->len] = 0;
+                }
+                if (tn == 1 && tmp[0] == ' ' && before > 0 && he->count && head_mark < 0)
+                    he->w[he->count - 1].space = true;
             } else if (writer && written + 3 < sizeof writers) {
                 if (written) written += (size_t)snprintf(writers + written, sizeof writers - written, ", ");
                 size_t at = written;
@@ -433,16 +484,42 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
         if (*tag == '/') {
             tag++;
             if (is_tag(tag, "head"))
-                in_head = false;
-            else if (is_tag(tag, "songwriter"))
+                in_head = in_translits = in_trans_block = false, cur_head = -1;
+            else if (is_tag(tag, "transliterations"))
+                in_translits = false, cur_head = -1;
+            else if (is_tag(tag, "translations"))
+                in_trans_block = false, cur_head = -1;
+            else if (is_tag(tag, "text") && cur_head >= 0) {
+                struct head_entry *he = &head_entries[cur_head];
+                while (he->len && he->text[he->len - 1] == ' ') he->len--;
+                he->text[he->len] = 0;
+                cur_head = -1;
+                head_mark = -1;
+                head_bg = false;
+            } else if (is_tag(tag, "span") && cur_head >= 0) {
+                if (head_mark >= 0 && !head_bg) {
+                    struct head_entry *he = &head_entries[cur_head];
+                    if ((unsigned)head_mark == he->count && he->count < 64) {
+                        if (close_mark(&he->w[head_mark], he->text, he->len)) he->count++;
+                    }
+                    head_mark = -1;
+                }
+                head_bg = false;
+            } else if (is_tag(tag, "songwriter"))
                 writer = false;
             else if (in_p && is_tag(tag, "span") && depth) {
                 depth--;
                 int m = stack[depth].mark;
-                struct voice *v = &voice[stack[depth].bg];
-                if (m >= 0 && (unsigned)m + 1 == v->count + 1) {
-                    if (close_mark(&v->w[m], v->text, v->n)) v->count++;
-                    if (v->count && v->w[v->count - 1].space && v->n && v->text[v->n - 1] != ' ' && false) {}
+                unsigned char role = stack[depth].role;
+                bool bg = stack[depth].bg;
+                if (role == ROLE_ROMAN) {
+                    struct voice *v = &roman_v[bg];
+                    if (m >= 0 && (unsigned)m + 1 == v->count + 1 && close_mark(&v->w[m], v->text, v->n))
+                        v->count++;
+                } else if (role != ROLE_TRANS) {
+                    struct voice *v = &voice[bg];
+                    if (m >= 0 && (unsigned)m + 1 == v->count + 1 && close_mark(&v->w[m], v->text, v->n))
+                        v->count++;
                 }
             } else if (in_p && is_tag(tag, "p")) {
                 in_p = false;
@@ -453,8 +530,13 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                     voice[1].n = voice[1].count = 0;
                     if (!finish_voice(d, &voice[0], &c.offset, &c.first, &c.count)) goto next;
                 }
-                unsigned bg_offset;
-                if (finish_voice(d, &voice[1], &bg_offset, &c.bg_first, &c.bg_count)) c.bg = bg_offset + 1;
+                unsigned off;
+                if (finish_voice(d, &voice[1], &off, &c.bg_first, &c.bg_count)) c.bg = off + 1;
+                if (finish_voice(d, &roman_v[0], &off, &c.roman_first, &c.roman_count)) c.roman = off + 1;
+                if (finish_voice(d, &roman_v[1], &off, &c.roman_bg_first, &c.roman_bg_count)) c.roman_bg = off + 1;
+                if (finish_voice(d, &trans_v, &off, NULL, NULL)) c.trans = off + 1;
+                if (c.count || c.bg_count) any_word_marks = true;
+                COPY(c.key, p_key);
                 if (c.ms < 0 && c.count) c.ms = d->marks[c.first].ms;
                 c.end = p_end > 0 ? p_end : c.count ? d->marks[c.first + c.count - 1].end : 0;
                 c.opposite = opposite;
@@ -462,16 +544,59 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                 if (d->n < MAX_CUES) d->lines[d->n++] = c;
             }
         } else if (*tag == '?' || *tag == '!') {
+        } else if (is_tag(tag, "tt")) {
+            const char *tv;
+            size_t tn = attribute(tag, e, "itunes:timing", &tv);
+            if (tn && tn < sizeof timing_attr) memcpy(timing_attr, tv, tn), timing_attr[tn] = 0;
         } else if (is_tag(tag, "head")) {
             in_head = e[-1] != '/';
+        } else if (in_head && is_tag(tag, "transliterations")) {
+            in_translits = e[-1] != '/';
+        } else if (in_head && is_tag(tag, "translations")) {
+            in_trans_block = e[-1] != '/';
+        } else if (in_head && (in_translits || in_trans_block) && is_tag(tag, "text") && e[-1] != '/' &&
+                   head_n < HEAD_TEXT_MAX) {
+            const char *fk;
+            size_t fn = attribute(tag, e, "for", &fk);
+            if (fn && fn < sizeof head_entries[0].for_key) {
+                struct head_entry *he = &head_entries[head_n];
+                memset(he, 0, sizeof *he);
+                memcpy(he->for_key, fk, fn);
+                he->is_trans = in_trans_block;
+                cur_head = head_n++;
+                head_mark = -1;
+                head_bg = false;
+            }
+        } else if (cur_head >= 0 && is_tag(tag, "span") && e[-1] != '/') {
+            const char *role;
+            size_t rn = attribute(tag, e, "ttm:role", &role);
+            if (rn == 4 && !strncmp(role, "x-bg", 4)) {
+                head_bg = true;
+            } else if (!head_bg && !head_entries[cur_head].is_trans) {
+                int begin = tag_time(tag, e, "begin"), end = tag_time(tag, e, "end");
+                struct head_entry *he = &head_entries[cur_head];
+                if (begin >= 0 && he->count < 64) {
+                    head_mark = (int)he->count;
+                    he->w[head_mark] = (struct lyric_word){begin, end > begin ? end : begin + 300,
+                                                           (unsigned short)he->len, 0, false};
+                }
+            }
         } else if (in_head && is_tag(tag, "songwriter")) {
             writer = e[-1] != '/';
         } else if (is_tag(tag, "p") && !in_head) {
             in_p = e[-1] != '/';
             depth = 0;
             voice[0].n = voice[0].count = voice[1].n = voice[1].count = 0;
+            roman_v[0].n = roman_v[0].count = roman_v[1].n = roman_v[1].count = 0;
+            trans_v.n = trans_v.count = 0;
             p_begin = tag_time(tag, e, "begin");
             p_end = tag_time(tag, e, "end");
+            const char *kv;
+            size_t kn = attribute(tag, e, "itunes:key", &kv);
+            if (kn && kn < sizeof p_key)
+                memcpy(p_key, kv, kn), p_key[kn] = 0;
+            else
+                p_key[0] = 0;
             const char *agent;
             size_t n = attribute(tag, e, "ttm:agent", &agent);
             char who[16] = "";
@@ -481,14 +606,33 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
         } else if (in_p && is_tag(tag, "span") && e[-1] != '/' && depth < 16) {
             const char *role;
             size_t n = attribute(tag, e, "ttm:role", &role);
+            unsigned char parent_role = depth ? stack[depth - 1].role : ROLE_NONE;
             bool bg = (depth && stack[depth - 1].bg) || (n == 4 && !strncmp(role, "x-bg", 4));
-            struct voice *v = &voice[bg];
+            unsigned char r = parent_role;
+            if (n == 7 && !strncmp(role, "x-roman", 7))
+                r = ROLE_ROMAN;
+            else if (n == 13 && !strncmp(role, "x-translation", 13))
+                r = ROLE_TRANS;
+            else if (n == 4 && !strncmp(role, "x-bg", 4))
+                r = ROLE_BG;
             int begin = tag_time(tag, e, "begin"), end = tag_time(tag, e, "end");
             int mark = -1;
-            if (begin >= 0 && v->count < MAX_WORDS) {
-                mark = (int)v->count;
-                v->w[mark] = (struct lyric_word){begin, end > begin ? end : begin + 300, (unsigned short)v->n, 0, false};
+            if (r == ROLE_ROMAN) {
+                struct voice *v = &roman_v[bg];
+                if (begin >= 0 && v->count < MAX_WORDS) {
+                    mark = (int)v->count;
+                    v->w[mark] = (struct lyric_word){begin, end > begin ? end : begin + 300,
+                                                      (unsigned short)v->n, 0, false};
+                }
+            } else if (r != ROLE_TRANS) {
+                struct voice *v = &voice[bg];
+                if (begin >= 0 && v->count < MAX_WORDS) {
+                    mark = (int)v->count;
+                    v->w[mark] = (struct lyric_word){begin, end > begin ? end : begin + 300,
+                                                      (unsigned short)v->n, 0, false};
+                }
             }
+            stack[depth].role = r;
             stack[depth].bg = bg;
             stack[depth++].mark = mark;
         }
@@ -496,12 +640,42 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
         s = e + 1;
     }
     if (!d->n) return false;
-    if (!timed_doc) {
+
+    // Attach <head> transliterations / translations matched by itunes:key.
+    for (int i = 0; i < head_n; i++) {
+        const struct head_entry *he = &head_entries[i];
+        if (!he->len) continue;
+        for (int j = 0; j < d->n; j++) {
+            struct cue *c = &d->lines[j];
+            if (!c->key[0] || strcmp(c->key, he->for_key)) continue;
+            if (he->is_trans && !c->trans) {
+                unsigned off = d->used;
+                if (store_words(d, he->text)) c->trans = off + 1;
+            } else if (!he->is_trans && !c->roman) {
+                unsigned off = d->used;
+                if (store_words(d, he->text)) {
+                    c->roman = off + 1;
+                    if (he->count) keep_marks(d, he->w, he->count, &c->roman_first, &c->roman_count);
+                }
+            }
+            break;
+        }
+    }
+
+    if (!strcasecmp(timing_attr, "None") || !timed_doc) {
         // Untimed documents are static lyrics.
         d->untimed = true;
+        d->mode = LYRIC_STATIC;
         for (int i = 0; i < d->n; i++) d->lines[i].ms = -1;
         d->marked = 0;
-        for (int i = 0; i < d->n; i++) d->lines[i].count = d->lines[i].bg_count = 0;
+        for (int i = 0; i < d->n; i++) {
+            d->lines[i].count = d->lines[i].bg_count = 0;
+            d->lines[i].roman_count = d->lines[i].roman_bg_count = 0;
+        }
+    } else if (!strcasecmp(timing_attr, "Word") || (timing_attr[0] == 0 && any_word_marks)) {
+        d->mode = LYRIC_SYLLABLE;
+    } else {
+        d->mode = LYRIC_LINE;
     }
     if (*writers) snprintf(d->credit, sizeof d->credit, "Written by %s", writers);
     return true;
@@ -553,6 +727,28 @@ int lyrics_words(const struct app *a, int index, bool background, const struct l
 const char *lyrics_background(const struct app *a, int index) {
     const struct cue *c = line_cue(a, index);
     return c && c->bg ? a->lyrics->sheet->words + c->bg - 1 : "";
+}
+const char *lyrics_romanized(const struct app *a, int index, bool background) {
+    const struct cue *c = line_cue(a, index);
+    unsigned off = !c ? 0 : background ? c->roman_bg : c->roman;
+    return off ? a->lyrics->sheet->words + off - 1 : "";
+}
+int lyrics_romanized_words(const struct app *a, int index, bool background, const struct lyric_word **out) {
+    const struct cue *c = line_cue(a, index);
+    unsigned n = !c ? 0 : background ? c->roman_bg_count : c->roman_count;
+    *out = n ? a->lyrics->sheet->marks + (background ? c->roman_bg_first : c->roman_first) : NULL;
+    return (int)n;
+}
+const char *lyrics_translation(const struct app *a, int index) {
+    const struct cue *c = line_cue(a, index);
+    return c && c->trans ? a->lyrics->sheet->words + c->trans - 1 : "";
+}
+enum lyric_mode lyrics_mode(const struct app *a) {
+    if (!a->lyrics || !a->lyrics->groups) return LYRIC_STATIC;
+    const struct sheet *s = a->lyrics->sheet;
+    if (s->untimed) return LYRIC_STATIC;
+    if (s->mode != LYRIC_STATIC) return s->mode;
+    return s->marked ? LYRIC_SYLLABLE : LYRIC_LINE;
 }
 double lyrics_end(const struct app *a, int index) {
     const struct cue *c = line_cue(a, index);
