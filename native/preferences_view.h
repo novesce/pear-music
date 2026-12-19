@@ -126,7 +126,7 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     snprintf(shown, sizeof shown, "%d of 8 shown", on);
     pref_link(a, x + w - cw, y + 400, cw - 6, ICON_LIST, shown, OPEN_PANEL, SIDEBAR_ITEMS);
 }
-enum { LYRICS_CARD = 1104, ACCESS_CARD = 222 };
+enum { LYRICS_CARD = 1104, ACCESS_CARD = 262 };
 static void pref_song_offset(struct app *a, int x, int y, int width) {
     int ms = song_offset_ms(a), end = x + width;
     char value[32] = "Same as global";
@@ -203,6 +203,7 @@ static void pref_access(struct app *a, int x, int y, int w) {
          a->legacy ? "On now. Glass shows as flat panels. Restart to change."
                    : "For older or GPU-less computers. Takes effect after a restart.",
          false);
+    pref_switch(a, x + 21, y + 224, w - 42, "Screen reader bridge (AT-SPI2)", p->a11y_enabled, PR_A11Y_BRIDGE);
 }
 enum { CONNECTIONS_HEIGHT = 268 };
 static void pref_connections(struct app *a, int x, int y, int w) {
@@ -226,7 +227,7 @@ static void pref_connections(struct app *a, int x, int y, int w) {
 }
 static int appearance_height(struct app *a) {
     struct preferences *p = &a->controls->view;
-    return 238 + (a->glass ? 136 + (p->fine ? 117 : 0) : 0) + (p->translucent ? 75 : 0) + 385;
+    return 238 + (a->glass ? 136 + (p->fine ? 117 : 0) : 0) + (p->translucent ? 75 : 0) + 465;
 }
 static void pref_appearance(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
@@ -320,10 +321,13 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     pref_slider(a, x, y + 144, w, "Scroll speed", p->scroll_speed, PR_SCROLL_SPEED);
     y += 40;
     pref_switch(a, x, y + 144, w, "Reduce motion", p->reduce_motion, PR_MOTION);
-    pref_switch(a, x, y + 184, w, "Compact song rows", p->compact, PR_COMPACT);
-    pref_switch(a, x, y + 224, w, "Show featured banner on Discover", !p->hide_hero, PR_HERO);
-    pref_switch(a, x, y + 264, w, "Show sidebar", !a->hide_side, -CMD_SIDE);
-    pref_slider(a, x, y + 304, w, "Sidebar opacity", p->sidebar, PR_SIDEBAR);
+    pref_switch(a, x, y + 184, w, "Animated album artwork (motion covers)",
+                p->motion_covers && !p->reduce_motion, PR_MOTION_COVERS);
+    pref_switch(a, x, y + 224, w, "Follow system accent color", p->follow_system_accent, PR_FOLLOW_ACCENT);
+    pref_switch(a, x, y + 264, w, "Compact song rows", p->compact, PR_COMPACT);
+    pref_switch(a, x, y + 304, w, "Show featured banner on Discover", !p->hide_hero, PR_HERO);
+    pref_switch(a, x, y + 344, w, "Show sidebar", !a->hide_side, -CMD_SIDE);
+    pref_slider(a, x, y + 384, w, "Sidebar opacity", p->sidebar, PR_SIDEBAR);
 }
 enum { SPATIAL_CARD = 348 };
 static void pref_spatial(struct app *a, int x, int y, int w) {
@@ -425,10 +429,12 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
     pref_link(a, x + w - 172, y + 133, 150, ICON_USER, "Welcome guide", PREF_ACTION, PR_GUIDE);
 }
-enum { INTEGRATIONS_CARD = 428 };
+enum { INTEGRATIONS_CARD = 472 };
 static void pref_integrations(struct app *a, int x, int y, int w) {
     struct preferences *p = &a->controls->view;
     static const char *const dmodes[] = {"Track / Artist", "Artist / Track", "Track / Album"};
+    static const char *const tmodes[] = {"Tray: Popover", "Tray: Window", "Tray: Menu"};
+    static const char *const tcorners[] = {"Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left"};
     pref_card(a, x, y, w, INTEGRATIONS_CARD, "Integrations & desktop");
     pref_switch(a, x + 21, y + 70, w - 42, "Close window to system tray", p->close_to_tray, PR_CLOSE_TRAY);
     pref_switch(a, x + 21, y + 110, w - 42, "Track-change OS notifications", p->notify_tracks, PR_NOTIFY_TRACKS);
@@ -444,6 +450,9 @@ static void pref_integrations(struct app *a, int x, int y, int w) {
     pref_switch(a, x + 21, y + 358, w - 42, "Discord RPC buttons", p->discord_buttons, PR_DISCORD_BUTTONS);
     pref_link(a, x + 24, y + 402, 136, ICON_OPEN, "Pick folder", PREF_ACTION, PR_PICK_FOLDER);
     pref_link(a, x + w - 172, y + 402, 150, ICON_SETTINGS, "Diagnostics", PREF_ACTION, PR_DIAGNOSTICS);
+    pref_link(a, x + 24, y + 444, 150, ICON_MINI, tmodes[p->tray_icon_mode % 3], PREF_ACTION, PR_TRAY_MODE);
+    pref_link(a, x + w - 172, y + 444, 150, ICON_COMPASS, tcorners[p->tray_anchor % 4], PREF_ACTION,
+              PR_TRAY_ANCHOR);
 }
 // The page's sections, as a row of chips under the title. Scrolled past,
 // the row pins to the top of the page on glass, and the chip of the section

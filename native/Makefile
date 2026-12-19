@@ -11,6 +11,7 @@ CURSOR_XML ?= $(PROTOCOL_ROOT)/staging/cursor-shape/cursor-shape-v1.xml
 TABLET_XML ?= $(PROTOCOL_ROOT)/stable/tablet/tablet-v2.xml
 PRESENTATION_XML ?= $(PROTOCOL_ROOT)/stable/presentation-time/presentation-time.xml
 GESTURES_XML ?= $(PROTOCOL_ROOT)/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml
+LAYER_SHELL_XML ?= protocols/wlr-layer-shell-unstable-v1.xml
 DEPS := wayland-client vulkan libpng freetype2 harfbuzz fontconfig fribidi libjpeg libcurl jansson xkbcommon openssl zlib
 CPPFLAGS += -D_GNU_SOURCE -I. -I$(BUILD) $(shell pkg-config --cflags $(DEPS))
 CFLAGS += -std=c11 -O3 -march=$(ARCH) -mtune=$(TUNE) -flto=auto -fuse-linker-plugin -fno-plt \
@@ -25,14 +26,14 @@ LDFLAGS += -Wl,--gc-sections,-O1,--as-needed,-z,relro,-z,now,-z,noexecstack
 # different JPEG sonames. Source builds keep the host's default shared library.
 JPEG_LIBS ?= $(shell pkg-config --libs libjpeg)
 LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm
-SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c $(wildcard vk*.c)
+SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c $(wildcard vk*.c)
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
 ifeq ($(DBUS),1)
 DEPS += dbus-1
 CPPFLAGS += -DPEAR_DBUS
 SRC += media.c
 endif
-OBJ = $(patsubst %.c,$(BUILD)/%.o,$(SRC)) $(BUILD)/xdg.o $(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/presentation.o $(BUILD)/gestures.o $(BUILD)/assets.o $(BUILD)/pack.o
+OBJ = $(patsubst %.c,$(BUILD)/%.o,$(SRC)) $(BUILD)/xdg.o $(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/presentation.o $(BUILD)/gestures.o $(BUILD)/wlr-layer-shell.o $(BUILD)/assets.o $(BUILD)/pack.o
 -include vk.mk
 .PHONY: all clean shaders check pgo-generate pgo-use pgo-train
 all: $(BUILD)/pear-native
@@ -75,10 +76,18 @@ $(BUILD)/pointer-gestures.h: $(GESTURES_XML) | $(BUILD)
 	wayland-scanner client-header $< $@
 $(BUILD)/gestures.c: $(GESTURES_XML) | $(BUILD)
 	wayland-scanner private-code $< $@
+# Floating Wayland layer-shell tray mini-player popover (wlr-layer-shell v4).
+$(BUILD)/wlr-layer-shell.h: $(LAYER_SHELL_XML) | $(BUILD)
+	wayland-scanner client-header $< $@
+$(BUILD)/wlr-layer-shell.c: $(LAYER_SHELL_XML) | $(BUILD)
+	wayland-scanner private-code $< $@
+$(BUILD)/wlr-layer-shell.o: $(BUILD)/wlr-layer-shell.c $(BUILD)/xdg-shell-client-protocol.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 $(BUILD)/decoration.o $(BUILD)/cursor.o $(BUILD)/tablet.o $(BUILD)/presentation.o $(BUILD)/gestures.o: $(BUILD)/%.o: $(BUILD)/%.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+$(BUILD)/popover.o: $(BUILD)/wlr-layer-shell.h $(BUILD)/xdg-shell-client-protocol.h
 $(BUILD)/main.o: $(BUILD)/decoration.h $(BUILD)/xdg-shell-client-protocol.h $(BUILD)/cursor-shape.h \
-	$(BUILD)/presentation-time.h $(BUILD)/pointer-gestures.h
+	$(BUILD)/presentation-time.h $(BUILD)/pointer-gestures.h $(BUILD)/wlr-layer-shell.h
 $(patsubst %.c,$(BUILD)/%.o,$(wildcard vk*.c)): $(BUILD)/shaders.h
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -91,7 +100,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics spicy_lyrics discord mix download output plugins room scrobble cider apple_api catalog deeplink rpc
+SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics spicy_lyrics discord mix download output plugins room scrobble cider apple_api catalog deeplink rpc a11y popover
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -115,6 +124,8 @@ $(BUILD)/apple_api-test: LDFLAGS += -Wl,--wrap=execv
 $(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(BUILD)/catalog.o
 $(BUILD)/deeplink-test: tests/deeplink.c $(BASE_TEST) $(BUILD)/deeplink.o
 $(BUILD)/rpc-test: tests/rpc.c $(BASE_TEST) $(BUILD)/rpc.o
+$(BUILD)/a11y-test: tests/a11y.c $(BASE_TEST) $(BUILD)/a11y.o
+$(BUILD)/popover-test: tests/popover.c $(BASE_TEST) $(BUILD)/popover.o $(BUILD)/wlr-layer-shell.o $(BUILD)/xdg.o $(BUILD)/shm.o $(BUILD)/text.o $(BUILD)/assets.o $(BUILD)/desktop.o $(BUILD)/motion_cover.o
 $(BUILD)/apple_api-test: tests/apple_api.c $(BASE_TEST) $(BUILD)/apple_api.o
 $(BUILD)/cider-test: tests/cider.c $(BASE_TEST) $(BUILD)/cider.o $(BUILD)/cider_runtime.o $(BUILD)/lyrics.o
 $(BUILD)/style_import-test: tests/style_import.c style_import.h | $(BUILD)

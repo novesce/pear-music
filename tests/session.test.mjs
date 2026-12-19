@@ -278,3 +278,40 @@ test('artist album lookup returns only one fixed page of public album fields', a
     kit.reply = () => { kit.storefrontId = 'jp'; return {data:{data:[row]}}; };
     assert.deepEqual(await send('GET',path), {ok:false,status:401});
 });
+
+test('cloud playlist rename, remove track, and reorder tracks stay strictly scoped to private playlists', async () => {
+    const {send, calls, kit} = fixture();
+    kit.reply = {response:{status:204}};
+
+    // Rename private playlist (PATCH)
+    const renamed = await send('PATCH', playlists + '/p.my_list', JSON.stringify({attributes:{name:'Late Night'}}));
+    assert.deepEqual(renamed, {ok:true, data:{}});
+    assert.equal(calls.at(-1).route, playlists + '/p.my_list');
+    assert.equal(calls.at(-1).options.method, 'PATCH');
+    assert.deepEqual(JSON.parse(calls.at(-1).options.fetchOptions.body), {attributes:{name:'Late Night'}});
+
+    // Reorder tracks (PUT)
+    const order = {data:[{type:'library-songs',id:'i.a1'},{type:'songs',id:'42'}]};
+    const reordered = await send('PUT', playlists + '/p.my_list/tracks', JSON.stringify(order));
+    assert.deepEqual(reordered, {ok:true, data:{}});
+    assert.equal(calls.at(-1).options.method, 'PUT');
+    assert.deepEqual(JSON.parse(calls.at(-1).options.fetchOptions.body), order);
+
+    // Remove track (DELETE)
+    const removed = await send('DELETE', playlists + '/p.my_list/tracks?ids%5Blibrary-songs%5D=i.a1', null);
+    assert.deepEqual(removed, {ok:true, data:{}});
+    assert.equal(calls.at(-1).options.method, 'DELETE');
+    assert.deepEqual(calls.at(-1).params, {'ids[library-songs]':'i.a1'});
+
+    const before = calls.length;
+    for (const bad of [
+        ['PATCH', playlists + '/pl.catalog', JSON.stringify({attributes:{name:'No'}})],
+        ['PATCH', playlists + '/p.my_list', JSON.stringify({attributes:{name:'   '}})],
+        ['PATCH', playlists + '/p.my_list', JSON.stringify({attributes:{name:'x', isPublic:true}})],
+        ['PUT', playlists + '/pl.catalog/tracks', JSON.stringify(order)],
+        ['PUT', playlists + '/p.my_list/tracks', JSON.stringify({data:[]})],
+        ['DELETE', playlists + '/pl.catalog/tracks?ids%5Bsongs%5D=42', null],
+        ['DELETE', playlists + '/p.my_list/tracks?ids%5Bsongs%5D=42', '{}']
+    ]) assert.deepEqual(await send(...bad), {ok:false, status:400});
+    assert.equal(calls.length, before);
+});

@@ -355,6 +355,51 @@ int main(void) {
     assert(apple_api_collection(&a, "songs", 0, page, &a) && ff_calls == 6);
     assert(!unlink("pear-music/api-keyring") && !rmdir("pear-music"));
     import_tests(temp);
+    // Suggest Less (-1), Love (+1), Clear Rating (0), and private cloud playlist editing builders.
+    {
+        char url[384], method[16], body[2048];
+        assert(apple_api_rating_request("123456789", -1, url, sizeof url, method, sizeof method, body,
+                                        sizeof body));
+        assert(!strcmp(url, "https://api.music.apple.com/v1/me/ratings/songs/123456789"));
+        assert(!strcmp(method, "PUT"));
+        assert(!strcmp(body, "{\"type\":\"rating\",\"attributes\":{\"value\":-1}}"));
+
+        assert(apple_api_rating_request("123456789", 1, url, sizeof url, method, sizeof method, body,
+                                        sizeof body));
+        assert(!strcmp(method, "PUT") && !strcmp(body, "{\"type\":\"rating\",\"attributes\":{\"value\":1}}"));
+
+        assert(apple_api_rating_request("123456789", 0, url, sizeof url, method, sizeof method, body,
+                                        sizeof body));
+        assert(!strcmp(method, "DELETE") && !body[0]);
+
+        assert(!apple_api_rating_request("0123", -1, url, sizeof url, method, sizeof method, body, sizeof body));
+        assert(!apple_api_rating_request("ra.123", -1, url, sizeof url, method, sizeof method, body, sizeof body));
+        assert(!apple_api_rating_request("123", 2, url, sizeof url, method, sizeof method, body, sizeof body));
+
+        assert(apple_api_playlist_rename_request("p.MyList_1", "Late Night Jazz", url, sizeof url, body,
+                                                 sizeof body));
+        assert(!strcmp(url, "https://api.music.apple.com/v1/me/library/playlists/p.MyList_1"));
+        assert(!strcmp(body, "{\"attributes\":{\"name\":\"Late Night Jazz\"}}"));
+        assert(!apple_api_playlist_rename_request("pl.catalog", "No", url, sizeof url, body, sizeof body));
+        assert(!apple_api_playlist_rename_request("p.MyList_1", "   ", url, sizeof url, body, sizeof body));
+        assert(!apple_api_playlist_rename_request("p.MyList_1", "Bad\nName", url, sizeof url, body, sizeof body));
+
+        assert(apple_api_playlist_remove_request("p.MyList_1", "i.abc123", url, sizeof url));
+        assert(!strcmp(url, "https://api.music.apple.com/v1/me/library/playlists/p.MyList_1/tracks?ids%5Blibrary-songs%5D=i.abc123"));
+        assert(apple_api_playlist_remove_request("p.MyList_1", "42", url, sizeof url));
+        assert(!strcmp(url, "https://api.music.apple.com/v1/me/library/playlists/p.MyList_1/tracks?ids%5Bsongs%5D=42"));
+        assert(!apple_api_playlist_remove_request("pl.catalog", "42", url, sizeof url));
+        assert(!apple_api_playlist_remove_request("p.MyList_1", "bad/id", url, sizeof url));
+
+        const char *order[] = {"i.track2", "999", "i.track1"};
+        assert(apple_api_playlist_reorder_request("p.MyList_1", order, 3, url, sizeof url, body, sizeof body));
+        assert(!strcmp(url, "https://api.music.apple.com/v1/me/library/playlists/p.MyList_1/tracks"));
+        assert(!strcmp(body, "{\"data\":[{\"type\":\"library-songs\",\"id\":\"i.track2\"},"
+                             "{\"type\":\"songs\",\"id\":\"999\"},"
+                             "{\"type\":\"library-songs\",\"id\":\"i.track1\"}]}"));
+        assert(!apple_api_playlist_reorder_request("p.MyList_1", order, 0, url, sizeof url, body, sizeof body));
+        assert(!apple_api_playlist_reorder_request("pl.public", order, 3, url, sizeof url, body, sizeof body));
+    }
     apple_api_close(&a);
     json_decref(mapped);
     ring_close(a.ring);

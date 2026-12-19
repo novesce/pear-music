@@ -8,11 +8,27 @@
 #include "app.h"
 #include "controls.h"
 #include "lyrics.h"
+#include "theme.h"
+#include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+
+bool desktop_parse_accent_rgb(double r, double g, double b, uint32_t *out_argb) {
+    if (!out_argb) return false;
+    if (isnan(r) || isnan(g) || isnan(b) || r < 0.0 || r > 1.0 || g < 0.0 || g > 1.0 || b < 0.0 || b > 1.0)
+        return false;
+    long ri = lround(r * 255.0);
+    long gi = lround(g * 255.0);
+    long bi = lround(b * 255.0);
+    if (ri < 0) ri = 0; else if (ri > 255) ri = 255;
+    if (gi < 0) gi = 0; else if (gi > 255) gi = 255;
+    if (bi < 0) bi = 0; else if (bi > 255) bi = 255;
+    *out_argb = 0xff000000u | ((uint32_t)ri << 16) | ((uint32_t)gi << 8) | (uint32_t)bi;
+    return true;
+}
 
 #ifdef PEAR_DBUS
 #include <dbus/dbus.h>
@@ -40,10 +56,11 @@ struct desktop {
     struct app *a;
     DBusConnection *bus;
     struct dt_watch watches[WATCHES];
-    dbus_uint32_t hello, notify_serial, inhibit_serial, uninhibit_serial, scheme_serial, picker_serial;
+    dbus_uint32_t hello, notify_serial, inhibit_serial, uninhibit_serial, scheme_serial, accent_serial, picker_serial;
     dbus_uint32_t notify_id, inhibit_cookie;
-    bool ready, failed, inhibiting, grace_timer, last_playing;
+    bool ready, failed, inhibiting, grace_timer, last_playing, have_accent;
     int color_scheme; // 0=unknown, 1=dark, 2=light
+    uint32_t accent_argb; // 0xAARRGGBB from org.freedesktop.appearance accent-color
     char last_track[256], picker_path[256];
     enum desktop_pick_kind pick_kind;
     unsigned pick_nonce;
@@ -77,6 +94,16 @@ static void query_color_scheme(struct desktop *d) {
     const char *ns = "org.freedesktop.appearance", *key = "color-scheme";
     if (dbus_message_append_args(msg, DBUS_TYPE_STRING, &ns, DBUS_TYPE_STRING, &key, DBUS_TYPE_INVALID))
         send_msg(d, msg, &d->scheme_serial);
+    else
+        dbus_message_unref(msg);
+}
+
+static void query_accent_color(struct desktop *d) {
+    DBusMessage *msg = dbus_message_new_method_call(PORTAL_SVC, PORTAL_PATH, SETTINGS_IFACE, "Read");
+    if (!msg) return;
+    const char *ns = "org.freedesktop.appearance", *key = "accent-color";
+    if (dbus_message_append_args(msg, DBUS_TYPE_STRING, &ns, DBUS_TYPE_STRING, &key, DBUS_TYPE_INVALID))
+        send_msg(d, msg, &d->accent_serial);
     else
         dbus_message_unref(msg);
 }
@@ -262,6 +289,38 @@ static void parse_color_scheme(struct desktop *d, DBusMessageIter *it) {
     }
 }
 
+static void parse_accent_color(struct desktop *d, DBusMessageIter *it) {
+    DBusMessageIter cur = *it;
+    int depth = 0;
+    while (dbus_message_iter_get_arg_type(&cur) == DBUS_TYPE_VARIANT && depth < 4) {
+        DBusMessageIter sub;
+        dbus_message_iter_recurse(&cur, &sub);
+        cur = sub;
+        depth++;
+    }
+    if (dbus_message_iter_get_arg_type(&cur) != DBUS_TYPE_STRUCT) return;
+    DBusMessageIter st;
+    dbus_message_iter_recurse(&cur, &st);
+    double rgb[3] = {-1.0, -1.0, -1.0};
+    for (int i = 0; i < 3; i++) {
+        if (dbus_message_iter_get_arg_type(&st) != DBUS_TYPE_DOUBLE) return;
+        dbus_message_iter_get_basic(&st, &rgb[i]);
+        if (i < 2 && !dbus_message_iter_next(&st)) return;
+    }
+    uint32_t argb = 0;
+    if (desktop_parse_accent_rgb(rgb[0], rgb[1], rgb[2], &argb)) {
+        d->have_accent = true;
+        d->accent_argb = argb;
+    } else {
+        d->have_accent = false;
+        d->accent_argb = 0;
+    }
+    if (d->a && d->a->controls && d->a->controls->view.follow_system_accent)
+        theme_apply(d->a);
+    else if (d->a)
+        d->a->dirty = true;
+}
+
 static void dispatch(struct desktop *d, DBusMessage *msg) {
     dbus_uint32_t rserial = dbus_message_get_reply_serial(msg);
     if (!d->ready) {
@@ -276,6 +335,7 @@ static void dispatch(struct desktop *d, DBusMessage *msg) {
             add_match(d, "type='signal',interface='" SETTINGS_IFACE "',member='SettingChanged'");
             add_match(d, "type='signal',interface='" REQUEST_IFACE "',member='Response'");
             query_color_scheme(d);
+            query_accent_color(d);
         }
         return;
     }
@@ -302,6 +362,12 @@ static void dispatch(struct desktop *d, DBusMessage *msg) {
             if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_METHOD_RETURN &&
                 dbus_message_iter_init(msg, &it))
                 parse_color_scheme(d, &it);
+        } else if (rserial == d->accent_serial) {
+            d->accent_serial = 0;
+            DBusMessageIter it;
+            if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_METHOD_RETURN &&
+                dbus_message_iter_init(msg, &it))
+                parse_accent_color(d, &it);
         } else if (rserial == d->picker_serial) {
             d->picker_serial = 0;
             const char *path = NULL;
@@ -321,8 +387,10 @@ static void dispatch(struct desktop *d, DBusMessage *msg) {
             if (dbus_message_iter_next(&it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
                 dbus_message_iter_get_basic(&it, &key);
                 if (ns && key && !strcmp(ns, "org.freedesktop.appearance") &&
-                    !strcmp(key, "color-scheme") && dbus_message_iter_next(&it))
-                    parse_color_scheme(d, &it);
+                    dbus_message_iter_next(&it)) {
+                    if (!strcmp(key, "color-scheme")) parse_color_scheme(d, &it);
+                    else if (!strcmp(key, "accent-color")) parse_accent_color(d, &it);
+                }
             }
         }
     } else if (dbus_message_is_signal(msg, REQUEST_IFACE, "Response") && d->pick_kind != PICK_NONE) {
@@ -478,6 +546,12 @@ int desktop_color_scheme(const struct desktop *d) {
     return d ? d->color_scheme : 0;
 }
 
+bool desktop_accent_color(const struct desktop *d, uint32_t *out_argb) {
+    if (!d || !d->have_accent) return false;
+    if (out_argb) *out_argb = d->accent_argb;
+    return true;
+}
+
 bool desktop_inhibiting(const struct desktop *d) {
     return d && d->inhibiting;
 }
@@ -509,6 +583,9 @@ bool desktop_pick_file(struct desktop *d, enum desktop_pick_kind kind) {
     (void)d; (void)kind; return false;
 }
 int desktop_color_scheme(const struct desktop *d) { (void)d; return 0; }
+bool desktop_accent_color(const struct desktop *d, uint32_t *out_argb) {
+    (void)d; (void)out_argb; return false;
+}
 bool desktop_inhibiting(const struct desktop *d) { (void)d; return false; }
 const char *desktop_status(const struct desktop *d) { (void)d; return "Unavailable (no D-Bus)"; }
 #endif

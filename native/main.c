@@ -26,6 +26,9 @@
 #include "scrobble.h"
 #include "deeplink.h"
 #include "desktop.h"
+#include "popover.h"
+#include "a11y.h"
+#include "motion_cover.h"
 #include "rpc.h"
 #include "tray.h"
 #ifdef PEAR_DBUS
@@ -85,7 +88,7 @@ struct view {
     struct zwp_pointer_gesture_hold_v1 *hold;
     uint32_t enter_serial, cursor_shape, manager_name, gestures_name;
     struct hit pressed; // acts on release over the same control
-    bool inside, legacy_axis;
+    bool inside, legacy_axis, pointer_in_popover, keyboard_in_popover;
     struct scroll_input scroll;
     struct scroll_motion scroller, sheet_scroller;
     struct frame_clock frame_time;
@@ -404,6 +407,10 @@ static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fi
     (void)p;
     (void)t;
     struct view *v = d;
+    if (v->pointer_in_popover) {
+        popover_pointer_motion(v->a->popover, wl_fixed_to_int(x), wl_fixed_to_int(y));
+        return;
+    }
     v->x = wl_fixed_to_int(x);
     v->y = wl_fixed_to_int(y);
     adjust_fader(v);
@@ -413,7 +420,14 @@ static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fi
 static void enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
                   wl_fixed_t y) {
     struct view *v = d;
+    if (v->a->popover && s && s == popover_surface(v->a->popover)) {
+        v->pointer_in_popover = true;
+        v->inside = false;
+        popover_pointer_enter(v->a->popover, wl_fixed_to_int(x), wl_fixed_to_int(y));
+        return;
+    }
     if (s != v->surface) return;
+    v->pointer_in_popover = false;
     v->inside = true;
     v->enter_serial = serial;
     v->cursor_shape = 0;
@@ -436,8 +450,12 @@ static void release_fader(struct view *v, bool commit) {
 static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
     (void)p;
     (void)serial;
-    (void)s;
     struct view *v = d;
+    if (v->pointer_in_popover || (v->a->popover && s && s == popover_surface(v->a->popover))) {
+        v->pointer_in_popover = false;
+        popover_pointer_leave(v->a->popover);
+        return;
+    }
     v->inside = false;
     v->scroll = (struct scroll_input){0};
     v->pressed = (struct hit){0};
@@ -468,6 +486,10 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     (void)p;
     (void)time;
     struct view *v = d;
+    if (v->pointer_in_popover) {
+        popover_pointer_button(v->a->popover, button, state == WL_POINTER_BUTTON_STATE_PRESSED);
+        return;
+    }
     if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_RELEASED) {
         release_fader(v, true);
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
@@ -581,6 +603,10 @@ static void axis_frame(void *d, struct wl_pointer *p) {
 static void axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t which, wl_fixed_t value) {
     if (which != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
     struct view *v = d;
+    if (v->pointer_in_popover) {
+        popover_pointer_scroll(v->a->popover, wl_fixed_to_double(value));
+        return;
+    }
     v->scroll.frame.distance += value;
     v->scroll.frame.time = t;
     if (v->legacy_axis) axis_frame(d, p);
@@ -666,17 +692,27 @@ static void keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int fd, uint32_
 }
 static void focus(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *surface,
                   struct wl_array *keys) {
-    (void)d;
     (void)k;
     (void)s;
-    (void)surface;
     (void)keys;
+    struct view *v = d;
+    if (v->a->popover && surface && surface == popover_surface(v->a->popover)) {
+        v->keyboard_in_popover = true;
+    } else {
+        v->keyboard_in_popover = false;
+        v->a->focused = (surface == v->surface);
+    }
 }
 static void blur(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *surface) {
-    (void)d;
     (void)k;
     (void)s;
-    (void)surface;
+    struct view *v = d;
+    if (v->keyboard_in_popover || (v->a->popover && surface && surface == popover_surface(v->a->popover))) {
+        v->keyboard_in_popover = false;
+        popover_keyboard_leave(v->a->popover);
+    } else if (surface == v->surface) {
+        v->a->focused = false;
+    }
 }
 static void modifiers(void *d, struct wl_keyboard *k, uint32_t s, uint32_t dep, uint32_t latch,
                       uint32_t lock, uint32_t group) {
@@ -696,6 +732,10 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     plugins_serial(a, v->seat, serial);
     code += 8;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(v->state, code);
+    if (v->keyboard_in_popover) {
+        popover_key(a->popover, sym);
+        return;
+    }
     bool ctrl = xkb_state_mod_name_is_active(v->state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
     struct list *l = a->tabs + a->page;
     a->dirty = true;
@@ -865,11 +905,13 @@ static double animation_time(struct view *v) {
 }
 static void global(void *d, struct wl_registry *r, uint32_t name, const char *type, uint32_t version) {
     struct view *v = d;
-    if (!strcmp(type, "wl_compositor") && version >= 4 && !v->compositor)
+    if (!strcmp(type, "wl_compositor") && version >= 4 && !v->compositor) {
         v->compositor = wl_registry_bind(r, name, &wl_compositor_interface, version >= 6 ? 6 : 4);
-    else if (!strcmp(type, "wl_shm") && !v->shm)
+        popover_set_wayland(v->a->popover, v->compositor, v->shm);
+    } else if (!strcmp(type, "wl_shm") && !v->shm) {
         v->shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
-    else if (!strcmp(type, "xdg_wm_base") && !v->wm) {
+        popover_set_wayland(v->a->popover, v->compositor, v->shm);
+    } else if (!strcmp(type, "xdg_wm_base") && !v->wm) {
         v->wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(v->wm, &wm_listen, v);
     } else if (!strcmp(type, zxdg_decoration_manager_v1_interface.name) && !v->decorations) {
@@ -891,11 +933,13 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
         wl_seat_add_listener(v->seat, &seat_listen, v);
     }
     plugins_global(v->a, r, name, type, version);
+    popover_global(v->a->popover, r, name, type, version);
     if (v->direct) gpu_global(r, name, type, version);
 }
 static void unglobal(void *d, struct wl_registry *r, uint32_t n) {
     (void)r;
     struct view *v = d;
+    popover_global_remove(v->a->popover, n);
     if (v->cursor_manager && n == v->manager_name) {
         clear_cursor(v);
         wp_cursor_shape_manager_v1_destroy(v->cursor_manager);
@@ -1219,6 +1263,10 @@ static bool present(struct view *v) {
     return true;
 }
 static void dispose(struct view *v) {
+    if (v->a->popover) {
+        popover_close(v->a->popover);
+        v->a->popover = NULL;
+    }
     if (v->a->plugins) plugins_wayland_close(v->a);
     if (v->sync_file >= 0) close(v->sync_file);
     if (v->frame) wl_callback_destroy(v->frame);
@@ -1300,6 +1348,12 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         tray_event(a->tray, tag, res, more);
     else if (tag >= DESKTOP_START && tag < DESKTOP_END)
         desktop_event(a->desktop, tag, res, more);
+    else if (tag >= A11Y_START && tag < A11Y_END)
+        a11y_event(a->a11y, tag, res, more);
+    else if (tag >= POPOVER_START && tag < POPOVER_END)
+        popover_event(a->popover, tag, res);
+    else if (tag >= MOTION_COVER_START && tag < MOTION_COVER_END)
+        motion_cover_event(a->motion_cover, tag, res, more);
     else if (tag >= DEEPLINK_TAG_BASE && tag < DEEPLINK_TAG_BASE + DEEPLINK_TAG_COUNT)
         deeplink_bus_event(a->deeplink_bus, tag, res, more);
     else if (tag >= RPC_START && tag < RPC_END)
@@ -1350,9 +1404,14 @@ static bool run(struct view *v) {
         v->media = media_open(a);
         a->tray = tray_open(a);
         a->desktop = desktop_open(a);
+        a->a11y = a11y_open(a);
         a->deeplink_bus = deeplink_bus_open(a);
     }
 #endif
+    if (!a->guest) {
+        a->popover = popover_open(a);
+        a->motion_cover = motion_cover_open(a);
+    }
     if (!a->guest && !a->native_test && a->controls && a->controls->view.rpc_enabled)
         a->rpc = rpc_open(a, RPC_DEFAULT_PORT, a->controls->view.rpc_token);
     v->registry = wl_display_get_registry(v->display);
@@ -1368,6 +1427,9 @@ static bool run(struct view *v) {
         if (!a->guest) scrobble_update(a);
         if (a->tray) tray_update(a->tray);
         if (a->desktop) desktop_update(a->desktop);
+        if (a->popover) popover_update(a->popover);
+        if (a->a11y) a11y_update(a->a11y);
+        if (a->motion_cover) motion_cover_update(a->motion_cover);
         if (a->rpc) rpc_update(a->rpc);
         if (a->cast) cast_update_metadata(a);
 #ifdef PEAR_DBUS
@@ -2200,8 +2262,10 @@ out:
     if (v.media) media_free(v.media);
     if (a->tray) tray_close(a->tray);
     if (a->desktop) desktop_close(a->desktop);
+    if (a->a11y) a11y_close(a->a11y);
     if (a->deeplink_bus) deeplink_bus_free(a->deeplink_bus);
 #endif
+    if (a->motion_cover) motion_cover_close(a->motion_cover);
     if (a->rpc) rpc_close(a->rpc);
     active_view = NULL;
     dispose(&v);

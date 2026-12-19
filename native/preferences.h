@@ -39,6 +39,12 @@ struct preferences {
     char discord_client_id[32];
     int discord_mode; // 0=Track/Artist, 1=Artist/Track, 2=Track/Album
     bool discord_no_timestamps, discord_buttons;
+    // Desktop & UI Polish preferences.
+    bool follow_system_accent;
+    int tray_icon_mode;  // 0=popover, 1=window, 2=menu
+    int tray_anchor;     // 0=top-right, 1=top-left, 2=bottom-right, 3=bottom-left
+    bool motion_covers;  // Animated album artwork / motion covers
+    bool a11y_enabled;   // Force-enable AT-SPI2 accessibility bridge
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -185,6 +191,11 @@ enum {
     PR_PICK_FOLDER,
     PR_PICK_LYRICS,
     PR_DIAGNOSTICS,
+    PR_FOLLOW_ACCENT,
+    PR_TRAY_MODE,
+    PR_TRAY_ANCHOR,
+    PR_MOTION_COVERS,
+    PR_A11Y_BRIDGE,
     PR_CIDER_END = 1100
 };
 bool pear_proxy_valid(const char *url);

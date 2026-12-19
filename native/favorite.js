@@ -5,7 +5,8 @@
     const fail = (status, reason) => ({ok:false, status, reason});
     if (location.origin !== 'https://music.apple.com' || window !== window.top || window.opener ||
         typeof id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(id) ||
-        !(desired === null || typeof desired === 'boolean')) return fail(400, 'input');
+        !(desired === null || typeof desired === 'boolean' || desired === -1 || desired === 0))
+        return fail(400, 'input');
     const kit = globalThis.MusicKit?.getInstance?.();
     const pageRegion = kit?.storefrontId;
     const current = () => kit?.isAuthorized === true && kit === globalThis.MusicKit?.getInstance?.() &&
@@ -50,12 +51,34 @@
         if (typeof value !== 'boolean') throw {status:row ? 502 : 404};
         return value;
     };
-    const confirmed = on => ({ok:true, id, on});
+    const confirmed = (on, ratingVal) => ratingVal === undefined ? ({ok:true, id, on}) : ({ok:true, id, on, rating:ratingVal});
+    const readRating = async () => {
+        const ratings = await read('/v1/me/ratings/songs', {ids:id});
+        if (!Array.isArray(ratings) || !ratings.length) return 0;
+        const val = ratings[0]?.attributes?.value;
+        return val === 1 || val === -1 ? val : 0;
+    };
     const started = Date.now();
     let sent = false;
     try {
         if (!/^[a-z]{2}$/.test(region)) region = (await read('/v1/me/storefront'))?.[0]?.id;
         if (!/^[a-z]{2}$/.test(region)) return fail(400, 'region');
+        if (desired === -1 || desired === 0) {
+            if (!current() || Date.now() - started > 8000) return fail(408, 'stale');
+            sent = true;
+            const options = {method:desired === -1 ? 'PUT' : 'DELETE', cache:'no-store'};
+            if (desired === -1) {
+                options.headers = {'Content-Type':'application/json'};
+                options.body = JSON.stringify({type:'rating', attributes:{value:-1}});
+            }
+            const result = await music(rating, {}, options);
+            if (!valid(result)) throw result;
+            for (const ms of [0, 350, 900, 1800]) {
+                if (ms) await new Promise(resolve => setTimeout(resolve, ms));
+                if (await readRating() === desired) return confirmed(false, desired);
+            }
+            return fail(409, 'unconfirmed');
+        }
         const before = await flag();
         if (desired === null && checkRating) {
             // The optional reversible test must skip songs that already have

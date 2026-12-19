@@ -114,7 +114,8 @@ enum sheet {
     DIAGNOSTICS,
     RPC_TOKEN_EDIT,
     PROXY_URL_EDIT,
-    DISCORD_CID_EDIT
+    DISCORD_CID_EDIT,
+    CLOUD_RENAME_LIST
 };
 struct choice {
     char title[132], detail[128];

@@ -2,7 +2,9 @@
 // StatusNotifierItem + com.canonical.dbusmenu tray icon dispatched on io_uring.
 #include "tray.h"
 #include "app.h"
+#include "controls.h"
 #include "media.h"
+#include "popover.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +28,7 @@ extern const unsigned char pear_logo[], pear_logo_end[];
 #define INTRO "org.freedesktop.DBus.Introspectable"
 
 enum { WATCHES = 8, ICON_DIM = 32 };
-enum { MENU_ROOT = 0, MENU_PLAY = 1, MENU_NEXT = 2, MENU_PREV = 3, MENU_SHOW = 4, MENU_QUIT = 5 };
+enum { MENU_ROOT = 0, MENU_PLAY = 1, MENU_NEXT = 2, MENU_PREV = 3, MENU_POPOVER = 4, MENU_SHOW = 5, MENU_QUIT = 6 };
 
 static const char sni_xml[] =
     "<node><interface name='" INTRO "'><method name='Introspect'><arg type='s' direction='out'/></method></interface>"
@@ -222,7 +224,8 @@ static bool sni_prop(struct tray *t, DBusMessageIter *it, const char *name) {
     if (!strcmp(name, "IconName")) return app_str(it, "pear-music");
     if (!strcmp(name, "IconPixmap")) return append_pixmap(t, it);
     if (!strcmp(name, "ItemIsMenu")) {
-        dbus_bool_t b = FALSE;
+        int mode = (t->a && t->a->controls) ? t->a->controls->view.tray_icon_mode : 0;
+        dbus_bool_t b = (mode == 2) ? TRUE : FALSE;
         return dbus_message_iter_append_basic(it, DBUS_TYPE_BOOLEAN, &b);
     }
     if (!strcmp(name, "Menu")) {
@@ -236,12 +239,13 @@ static bool sni_prop(struct tray *t, DBusMessageIter *it, const char *name) {
 static bool append_sni_all(struct tray *t, DBusMessageIter *it) {
     DBusMessageIter dict;
     if (!dbus_message_iter_open_container(it, DBUS_TYPE_ARRAY, "{sv}", &dict)) return false;
+    int mode = (t->a && t->a->controls) ? t->a->controls->view.tray_icon_mode : 0;
     bool ok = dict_str(&dict, "Category", "ApplicationStatus") &&
               dict_str(&dict, "Id", "pear-music") &&
               dict_str(&dict, "Title", t->a->have_song && t->a->current.name[0] ? t->a->current.name : "Pear Music") &&
               dict_str(&dict, "Status", "Active") &&
               dict_str(&dict, "IconName", "pear-music") &&
-              dict_bool(&dict, "ItemIsMenu", FALSE) &&
+              dict_bool(&dict, "ItemIsMenu", mode == 2 ? TRUE : FALSE) &&
               dict_obj(&dict, "Menu", MENU_PATH);
     if (ok) {
         DBusMessageIter entry, var;
@@ -276,6 +280,9 @@ static bool menu_item_props(struct tray *t, DBusMessageIter *dict, int id) {
         return dict_str(dict, "label", "Next Track") && dict_bool(dict, "enabled", TRUE);
     case MENU_PREV:
         return dict_str(dict, "label", "Previous Track") && dict_bool(dict, "enabled", TRUE);
+    case MENU_POPOVER:
+        return dict_str(dict, "label", popover_visible(t->a->popover) ? "Hide Mini Popover" : "Show Mini Popover") &&
+               dict_bool(dict, "enabled", TRUE);
     case MENU_SHOW:
         return dict_str(dict, "label", hidden ? "Show Pear Music" : "Hide to Tray") &&
                dict_bool(dict, "enabled", TRUE);
@@ -297,7 +304,7 @@ static bool append_menu_node(struct tray *t, DBusMessageIter *it, int id, int de
         !dbus_message_iter_open_container(&st, DBUS_TYPE_ARRAY, "v", &children))
         return false;
     if (id == MENU_ROOT && depth != 0) {
-        static const int ids[] = {MENU_PLAY, MENU_NEXT, MENU_PREV, MENU_SHOW, MENU_QUIT};
+        static const int ids[] = {MENU_PLAY, MENU_NEXT, MENU_PREV, MENU_POPOVER, MENU_SHOW, MENU_QUIT};
         for (size_t i = 0; i < LEN(ids); i++) {
             DBusMessageIter var;
             if (!dbus_message_iter_open_container(&children, DBUS_TYPE_VARIANT, "(ia{sv}av)", &var) ||
@@ -391,9 +398,13 @@ static void dispatch(struct tray *t, DBusMessage *msg) {
                     err = DBUS_ERROR_UNKNOWN_PROPERTY;
             }
         } else if (dbus_message_is_method_call(msg, SNI_IFACE, "Activate")) {
-            pear_window_toggle(t->a);
+            int mode = (t->a && t->a->controls) ? t->a->controls->view.tray_icon_mode : 0;
+            if (mode == 0 && t->a->popover) popover_toggle(t->a->popover);
+            else pear_window_toggle(t->a);
         } else if (dbus_message_is_method_call(msg, SNI_IFACE, "SecondaryActivate")) {
-            player_action(t->a, PLAY, 0);
+            int mode = (t->a && t->a->controls) ? t->a->controls->view.tray_icon_mode : 0;
+            if (mode == 1 && t->a->popover) popover_toggle(t->a->popover);
+            else player_action(t->a, PLAY, 0);
         } else if (dbus_message_is_method_call(msg, SNI_IFACE, "Scroll")) {
             dbus_int32_t delta = 0;
             const char *orient = "";
@@ -451,7 +462,7 @@ static void dispatch(struct tray *t, DBusMessage *msg) {
             if (!dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(ia{sv})", &arr))
                 err = DBUS_ERROR_NO_MEMORY;
             else {
-                static const int all[] = {MENU_ROOT, MENU_PLAY, MENU_NEXT, MENU_PREV, MENU_SHOW, MENU_QUIT};
+                static const int all[] = {MENU_ROOT, MENU_PLAY, MENU_NEXT, MENU_PREV, MENU_POPOVER, MENU_SHOW, MENU_QUIT};
                 for (size_t i = 0; i < LEN(all); i++) {
                     DBusMessageIter st, props;
                     dbus_int32_t id = all[i];
@@ -483,6 +494,7 @@ static void dispatch(struct tray *t, DBusMessage *msg) {
                 if (id == MENU_PLAY) player_action(t->a, PLAY, 0);
                 else if (id == MENU_NEXT) player_action(t->a, NEXT, 0);
                 else if (id == MENU_PREV) player_action(t->a, PREV, 0);
+                else if (id == MENU_POPOVER) popover_toggle(t->a->popover);
                 else if (id == MENU_SHOW) pear_window_toggle(t->a);
                 else if (id == MENU_QUIT) t->a->finished = true;
             }
