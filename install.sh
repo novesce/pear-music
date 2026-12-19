@@ -59,7 +59,7 @@ launcher=${launcher//\\/\\\\}
 launcher=${launcher//\"/\\\"}
 tmp=$(mktemp "$app.XXXXXXXX")
 while IFS= read -r line; do
-    if [[ $line == Exec=* ]]; then printf 'Exec="%s"\n' "$launcher"
+    if [[ $line == Exec=* ]]; then printf 'Exec="%s" %%U\n' "$launcher"
     else printf '%s\n' "$line"
     fi
 done < desktop/pear-music.desktop > "$tmp"
