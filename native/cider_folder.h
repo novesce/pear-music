@@ -148,7 +148,7 @@ static bool finish_scan(struct cider *p, bool cancel) {
             }
             f->crc = crc32(0, f->data, f->size);
         }
-        if (ok) ok = package(p, &p->input, s->files, s->count, meta, 0, sizeof s->bytes - s->used);
+        if (ok) ok = package(&p->slots[p->loading_slot], &p->input, s->files, s->count, meta, 0, sizeof s->bytes - s->used);
     }
     munmap(s, sizeof *s);
     p->snapshot = NULL;

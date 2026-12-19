@@ -62,7 +62,12 @@ enum panel_op {
     CLEAR_RATING,
     ADD_APPLE_LIB,
     CREATE_STATION,
-    SC_OAUTH_LOGIN
+    SC_OAUTH_LOGIN,
+    CIDER_SLOT_SELECT,
+    UPDATER_CHECK,
+    UPDATER_DOWNLOAD,
+    UPDATER_CHANNEL,
+    UPDATER_CANCEL
 };
 void option(struct app *, enum icon_id, const char *, const char *, int, int);
 void button(struct app *, enum icon_id, const char *, int, int);

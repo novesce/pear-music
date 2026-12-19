@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "deeplink.h"
 #include "app.h"
+#include "cider.h"
 #include "controls.h"
+#include "theme.h"
 #include <ctype.h>
 #include <poll.h>
 #include <stdio.h>
@@ -78,6 +80,7 @@ bool deeplink_scheme_supported(const char *url) {
     if (!url || !*url) return false;
     static const char *const prefixes[] = {
         "pear://", "cider://", "music://", "itms://", "itmss://", "itunes://",
+        "cider-plugin://", "plugin://", "cider-theme://", "theme://",
         "https://music.apple.com/", "http://music.apple.com/",
     };
     for (size_t i = 0; i < LEN(prefixes); i++)
@@ -278,6 +281,28 @@ bool deeplink_parse(const char *url, struct deeplink *out) {
     if (query) *query++ = 0;
     else query = "";
 
+    if (!strcmp(scheme, "cider-plugin") || !strcmp(scheme, "plugin") ||
+        !strcmp(scheme, "cider-theme") || !strcmp(scheme, "theme")) {
+        // Strict safety validation: no path traversal, backslashes, or control characters.
+        if (!body[0] || strstr(body, "..") || strchr(body, '\\')) return false;
+        for (const unsigned char *q = (const unsigned char *)body; *q; q++)
+            if (*q < 32 || *q == 127) return false;
+        char decoded[512];
+        url_decode(body, strlen(body), decoded, sizeof decoded);
+        if (!decoded[0] || strstr(decoded, "..") || strchr(decoded, '\\')) return false;
+        const char *seg = decoded;
+        while (*seg == '/') seg++;
+        size_t idlen = strcspn(seg, "/");
+        if (!idlen || idlen >= sizeof out->id) return false;
+        memcpy(out->id, seg, idlen);
+        out->id[idlen] = 0;
+        if (!valid_id(out->id, false) || out->id[0] == '.' || out->id[idlen - 1] == '.') return false;
+        COPY(out->target, seg);
+        if (*query) url_decode(query, strlen(query), out->query, sizeof out->query);
+        out->kind = (!strcmp(scheme, "cider-plugin") || !strcmp(scheme, "plugin")) ? DL_PLUGIN : DL_THEME;
+        return true;
+    }
+
     const char *path = body;
     if (!strcmp(scheme, "https") || !strcmp(scheme, "http")) {
         char *slash = strchr(body, '/');
@@ -381,6 +406,11 @@ bool deeplink_open(struct app *a, const char *url) {
     case DL_PREV:
         player_action(a, PREV, 0);
         return true;
+    case DL_PLUGIN:
+        return cider_request_install(a, url, NULL, 0);
+    case DL_THEME:
+        if (theme_select_name(a, dl.id)) return true;
+        return theme_request_install_url(a, url, NULL, 0);
     default:
         return false;
     }

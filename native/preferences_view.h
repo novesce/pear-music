@@ -425,7 +425,7 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
     pref_link(a, x + w - 172, y + 133, 150, ICON_USER, "Welcome guide", PREF_ACTION, PR_GUIDE);
 }
-enum { INTEGRATIONS_CARD = 428 };
+enum { INTEGRATIONS_CARD = 472 };
 static void pref_integrations(struct app *a, int x, int y, int w) {
     struct preferences *p = &a->controls->view;
     static const char *const dmodes[] = {"Track / Artist", "Artist / Track", "Track / Album"};
@@ -444,6 +444,9 @@ static void pref_integrations(struct app *a, int x, int y, int w) {
     pref_switch(a, x + 21, y + 358, w - 42, "Discord RPC buttons", p->discord_buttons, PR_DISCORD_BUTTONS);
     pref_link(a, x + 24, y + 402, 136, ICON_OPEN, "Pick folder", PREF_ACTION, PR_PICK_FOLDER);
     pref_link(a, x + w - 172, y + 402, 150, ICON_SETTINGS, "Diagnostics", PREF_ACTION, PR_DIAGNOSTICS);
+    pref_link(a, x + 24, y + 444, 168, ICON_DOWNLOAD, "Check for updates", PREF_ACTION, PR_CHECK_UPDATES);
+    pref_link(a, x + w - 172, y + 444, 150, ICON_TIMER,
+              p->update_channel ? "Channel: Nightly" : "Channel: Stable", PREF_ACTION, PR_UPDATE_CHANNEL);
 }
 // The page's sections, as a row of chips under the title. Scrolled past,
 // the row pins to the top of the page on glass, and the chip of the section

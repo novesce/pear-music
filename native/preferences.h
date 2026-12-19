@@ -39,6 +39,7 @@ struct preferences {
     char discord_client_id[32];
     int discord_mode; // 0=Track/Artist, 1=Artist/Track, 2=Track/Album
     bool discord_no_timestamps, discord_buttons;
+    int update_channel; // 0=Stable, 1=Nightly
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -185,6 +186,8 @@ enum {
     PR_PICK_FOLDER,
     PR_PICK_LYRICS,
     PR_DIAGNOSTICS,
+    PR_CHECK_UPDATES,
+    PR_UPDATE_CHANNEL,
     PR_CIDER_END = 1100
 };
 bool pear_proxy_valid(const char *url);

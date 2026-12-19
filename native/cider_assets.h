@@ -44,7 +44,7 @@ static int resolve(const char *key, struct token t, const struct entry *files, u
         if (!strcmp(files[i].name + prefix, path)) return (int)i;
     return -1;
 }
-static bool asset(struct cider *p, const char *key, const char *data, size_t size, const char *mime,
+static bool asset(struct cider_slot *p, const char *key, const char *data, size_t size, const char *mime,
                   const struct entry *files, unsigned count, size_t prefix) {
     struct area linked = {0};
     if (script(key)) {
@@ -112,7 +112,7 @@ static bool asset(struct cider *p, const char *key, const char *data, size_t siz
     area_free(&linked);
     return ok;
 }
-static bool standalone(struct cider *p, const char *data, size_t n) {
+static bool standalone(struct cider_slot *p, const char *data, size_t n) {
     bool ok = translate(&p->pack, data, n);
     if (n > MAX_JS || memchr(data, 0, n)) return false;
     struct lexer l = {.p = data};

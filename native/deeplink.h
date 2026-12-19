@@ -23,7 +23,9 @@ enum deeplink_kind {
     DL_PLAY,
     DL_PAUSE,
     DL_NEXT,
-    DL_PREV
+    DL_PREV,
+    DL_PLUGIN,
+    DL_THEME
 };
 
 struct deeplink {
@@ -31,6 +33,7 @@ struct deeplink {
     char market[3];
     char id[128];
     char query[256];
+    char target[512];
 };
 
 bool deeplink_scheme_supported(const char *url);

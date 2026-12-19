@@ -5,16 +5,22 @@
 #include "cider.h"
 #include <jansson.h>
 bool cider_valid_text(const char *, size_t capacity);
-struct cider {
-    struct area storage, input;
+struct cider_slot {
     struct plugin_pack pack;
-    int fd;
-    bool zip, folder;
-    int scan_pid, scan_handle;
-    struct cider_snapshot *snapshot;
     struct cider_view view;
     json_t *files, *modules, *config;
     char main[513];
     struct cider_runtime *live;
+};
+struct cider {
+    struct area storage, input;
+    int fd;
+    bool zip, folder;
+    int scan_pid, scan_handle;
+    struct cider_snapshot *snapshot;
+    int active;
+    int loading_slot;
+    struct cider_slot slots[CIDER_MAX_SLOTS];
+    char pending_install[512];
 };
 #endif

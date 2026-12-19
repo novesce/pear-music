@@ -635,6 +635,14 @@
             filter:blur(28px) saturate(1.6);animation:pear-drift 15s ease-in-out infinite alternate}
         @keyframes pear-drift{to{transform:rotate(12deg) scale(1.15)}}
         @media(prefers-reduced-motion:reduce){.pear-blur img{animation:none}}
+        .pear-hls{display:grid;gap:10px;padding:14px;border-radius:10px;background:#111018;border:1px solid #353042}
+        .pear-hls video{width:100%;aspect-ratio:16/9;background:#08080c;border-radius:6px}
+        .pear-editor,.pear-station{display:grid;gap:10px;padding:14px;border-radius:10px;background:#22202b}
+        .pear-editor input,.pear-station input{padding:9px;color:inherit;border-radius:6px;background:#19181f;border:1px solid #4c4355}
+        .pear-queue3d{display:grid;gap:12px;padding:14px;perspective:900px}
+        .pear-queue3d-stage{display:flex;gap:12px;overflow:hidden;justify-content:center;align-items:center;min-height:150px;transform-style:preserve-3d}
+        .pear-queue3d-card{min-width:150px;max-width:210px;padding:12px;border-radius:10px;background:#2b2736;border:1px solid #4b4159;transition:transform .22s ease,opacity .22s ease;text-align:left;color:inherit;cursor:pointer}
+        .pear-queue3d-card.active{border-color:var(--keyColor);background:#3a3247}
     `;
     const iconGlyphs = new Map(Object.entries({
         play:'▶',play_arrow:'▶',pause:'Ⅱ',stop:'■',skip_next:'▶|',skip_previous:'|◀',back:'‹',arrow_back:'←',
@@ -1143,6 +1151,141 @@
                 String(Math.floor(state.position % 60)).padStart(2, '0'); });
         } else if (component === 'AMPMetadataMojave' || component === 'ImmersiveMetadata') {
             renderers.set(root, () => { root.textContent = [state.title, state.artist].filter(Boolean).join(' · '); });
+        } else if (component === 'HLSVideo') {
+            root.classList.add('pear-hls');
+            const video = create('video');
+            video.controls = false;
+            video.muted = !!props.muted;
+            video.setAttribute?.('playsinline', '');
+            video.setAttribute?.('aria-label', props.title || state.title || 'HLS Video');
+            const meta = create('div');
+            const bar = create('div');
+            bar.classList.add('pear-transport', 'pear-toolbar');
+            const playBtn = button('Play / pause', () => store.playpause());
+            const timeEl = create('span');
+            bar.append(playBtn, timeEl);
+            const note = create('small', props.src ? 'External HLS playback is isolated in Pear; audio stays on the native player.' : 'Sandboxed video surface');
+            root.replaceChildren(video, meta, bar, note);
+            renderers.set(root, () => {
+                meta.textContent = [props.title || state.title || 'No video playing', state.artist].filter(Boolean).join(' · ');
+                timeEl.textContent = Math.floor((state.position || 0) / 60) + ':' +
+                    String(Math.floor((state.position || 0) % 60)).padStart(2, '0');
+                playBtn.textContent = state.playing ? 'Pause' : 'Play';
+            });
+        } else if (component === 'PlaylistEditor') {
+            root.classList.add('pear-editor');
+            const heading = create('h3', props.title || 'Edit Playlist');
+            const nameInput = create('input');
+            nameInput.placeholder = 'Playlist name';
+            nameInput.value = props.playlist?.name || props.name || '';
+            nameInput.setAttribute?.('aria-label', 'Playlist name');
+            const descInput = create('input');
+            descInput.placeholder = 'Description';
+            descInput.value = props.playlist?.description || props.description || '';
+            descInput.setAttribute?.('aria-label', 'Playlist description');
+            const listEl = create('div');
+            const initialTracks = Array.isArray(props.playlist?.tracks) ? props.playlist.tracks
+                : Array.isArray(props.items) ? props.items : [...queued];
+            let tracks = initialTracks.slice(0, 200);
+            const drawTracks = () => {
+                listEl.replaceChildren();
+                if (!tracks.length) {
+                    listEl.append(create('p', 'No tracks in playlist draft.'));
+                    return;
+                }
+                tracks.forEach((tr, idx) => {
+                    const row = create('div');
+                    row.classList.add('pear-transport', 'pear-toolbar');
+                    const title = tr?.attributes?.name || tr?.name || tr?.title || 'Track ' + (idx + 1);
+                    row.append(create('strong', title));
+                    if (idx > 0) row.append(button('↑', () => {
+                        [tracks[idx - 1], tracks[idx]] = [tracks[idx], tracks[idx - 1]];
+                        drawTracks();
+                    }));
+                    row.append(button('Remove', () => {
+                        tracks = tracks.filter((_, i) => i !== idx);
+                        drawTracks();
+                    }));
+                    listEl.append(row);
+                });
+            };
+            const saveBtn = button('Save playlist', () => {
+                const payload = {name: nameInput.value.trim(), description: descInput.value.trim(), items: [...tracks]};
+                emit(root, 'save', payload);
+                emit(root, 'update:playlist', payload);
+                props.onSave?.(payload);
+                notice('Playlist draft saved: ' + (payload.name || 'Untitled'));
+            });
+            root.replaceChildren(heading, nameInput, descInput, listEl, saveBtn);
+            drawTracks();
+            return;
+        } else if (component === 'CreateStation') {
+            root.classList.add('pear-station');
+            const seedEl = create('strong');
+            const nameInput = create('input');
+            nameInput.placeholder = 'Station seed artist or song';
+            nameInput.setAttribute?.('aria-label', 'Station seed');
+            const createBtn = button(props.label || 'Create Station', () => {
+                const seed = props.item ?? props.resource ?? current;
+                const payload = {
+                    id: seed?.id || '',
+                    name: nameInput.value.trim() || seed?.attributes?.name || seed?.name || state.title || '',
+                    artist: seed?.attributes?.artistName || state.artist || ''
+                };
+                emit(root, 'create-station', payload);
+                props.onCreate?.(payload);
+                notice('Station requested: ' + (payload.artist || payload.name || 'Mix'));
+            });
+            root.replaceChildren(seedEl, nameInput, createBtn);
+            renderers.set(root, () => {
+                const seed = props.item ?? props.resource ?? current;
+                const label = seed?.attributes?.artistName || seed?.attributes?.name || state.artist || state.title || 'Personal Station';
+                seedEl.textContent = 'Station seed: ' + label;
+                if (!nameInput.value && label) nameInput.value = label;
+            });
+        } else if (component === 'Queue3D') {
+            root.classList.add('pear-queue3d');
+            const header = create('div');
+            header.classList.add('pear-transport', 'pear-toolbar');
+            const stage = create('div');
+            stage.classList.add('pear-queue3d-stage');
+            let focus = 0;
+            const prevBtn = button('‹ Prev', () => { if (focus > 0) { focus--; draw(); } });
+            const nextBtn = button('Next ›', () => { if (focus + 1 < queued.length) { focus++; draw(); } });
+            header.append(create('strong', '3D Queue'), prevBtn, nextBtn);
+            root.replaceChildren(header, stage);
+            const draw = () => {
+                const list = Array.isArray(props.items) ? props.items : queued;
+                if (focus >= list.length) focus = Math.max(0, list.length - 1);
+                stage.replaceChildren();
+                if (!list.length) {
+                    stage.append(create('p', upcoming ? 'No catalog songs queued.' : 'Enable queue sharing to view 3D queue.'));
+                    return;
+                }
+                const start = Math.max(0, focus - 2), end = Math.min(list.length, focus + 3);
+                for (let i = start; i < end; i++) {
+                    const item = list[i];
+                    const delta = i - focus;
+                    const attrs = item?.attributes || item || {};
+                    const card = button(attrs.name || 'Track ' + (i + 1), () => {
+                        focus = i;
+                        if (choices.has(item)) selectQueued(item);
+                        else if (/^[1-9]\d{0,19}$/.test(String(item?.id || ''))) playId(item.id);
+                        draw();
+                    });
+                    card.classList.add('pear-queue3d-card');
+                    if (delta === 0) card.classList.add('active');
+                    card.style.transform = `perspective(800px) rotateY(${delta * -18}deg) translateZ(${delta === 0 ? 32 : -24}px)`;
+                    card.style.opacity = String(Math.max(0.45, 1 - Math.abs(delta) * 0.22));
+                    if (attrs.artistName) card.append(create('small', attrs.artistName));
+                    stage.append(card);
+                }
+            };
+            renderers.set(root, draw);
+        } else if (component === 'AppShell') {
+            root.classList.add('pear-drawer');
+            root.replaceChildren(create('cider-chrome-top'), create('cider-sidebar'), create('cider-amplayback-actions'));
+            return;
         } else {
             root.replaceChildren(create('p','This Cider component is unavailable in Pear.'));
             return;
@@ -1193,12 +1336,17 @@
         'immersive-artwork':'ImmersiveArtwork', 'media-item-artwork':'MediaItemArtwork',
         'lcdplayer-glass':'LCDPlayerGlass', 'amp-metadata-mojave':'AMPMetadataMojave',
         'am-playback-actions':'AMPlaybackActions', 'am-volume-slider':'AMVolumeSlider',
-        'am-progress-bar':'AMProgressBar', 'am-time':'AMTime'
+        'am-progress-bar':'AMProgressBar', 'am-time':'AMTime',
+        'hls-video':'HLSVideo',
+        'playlist-editor':'PlaylistEditor', 'am-playlist-editor':'PlaylistEditor', 'edit-playlist-modal':'PlaylistEditor',
+        'create-station':'CreateStation', 'station-creator':'CreateStation', 'create-station-button':'CreateStation',
+        'queue-3d':'Queue3D', 'am-queue-3d':'Queue3D', 'amqueue-3d':'Queue3D', 'queue-3d-view':'Queue3D',
+        'app-shell':'AppShell', 'cider-shell':'AppShell'
     };
-    const booleanProps = ['active','noDefaultInteract','hideLabel','backBtn','live','noAnimation','disabled','enabled','checked'];
+    const booleanProps = ['active','noDefaultInteract','hideLabel','backBtn','live','noAnimation','disabled','enabled','checked','muted','autoplay'];
     const propNames = [...booleanProps,'item','items','resource','artist','index','title','subtitle','label','path','lyricsXml',
         'name','icon','size','type','image','bpm','chunkSize','selectTab','options','value','modelValue','placeholder','to',
-        'tabs','line','text','word','begin','end'];
+        'tabs','line','text','word','begin','end','src','playlist','description','poster'];
     const attrNames = propNames.map(name => name.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()));
     for (const [tag, component] of Object.entries(elements)) {
         // Vue checks whether a property exists on the element before
@@ -1570,8 +1718,32 @@
             v4Hooks.emit('rpc:request', {type: 'protocol-url', url: String(url || '')});
         },
         dialogs: Object.assign(window.CiderApp?.dialogs || {}, {
-            pluginInstall: async payload => ({approved: false, reason: 'sandbox', payload})
+            pluginInstall: async payload => {
+                const source = String(payload?.url || payload?.identifier || payload?.id || '');
+                const identifier = String(payload?.identifier || payload?.id || source.replace(/^(?:cider-plugin|plugin):\/\//i, '').split('/')[0] || '');
+                if (source) send({type: 'install-request', source});
+                v4Hooks.emit('rpc:request', {type: 'plugin-install', identifier, payload});
+                return {approved: false, requiresHostConsent: true, reason: 'sandbox', identifier, payload};
+            }
         }),
+        RPC: {
+            play: () => store.play(),
+            pause: () => store.pause(),
+            toggleRepeat: () => appleMusic.setRepeatState(),
+            get repeatMode() { return appleMusic.repeatMode; },
+            get shuffleMode() { return store.shuffleMode; },
+            toggleLoved: () => action('love', current?.id || ''),
+            toggleAdd: () => saveSong(current)
+        },
+        nativeBridgeActions: {
+            togglePlayPause: () => store.playpause(),
+            previous: () => store.skipToPrevious(),
+            next: () => store.skipToNext(),
+            stop: () => store.stop(),
+            toggleShuffle: () => appleMusic.setShuffleState(),
+            seekTo: t => store.seekToTime(Number(t)),
+            setVolume: v => store.setVolume(Number(v))
+        },
         hooks: sdk.hooks
     });
     window.addEventListener('message', event => {

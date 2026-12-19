@@ -13,6 +13,7 @@
 #include "room.h"
 #include "firefox.h"
 #include "tray.h"
+#include "updater.h"
 #include <fontconfig/fontconfig.h>
 #include <fribidi.h>
 #include <hb.h>
@@ -154,7 +155,18 @@ void panel_menu(struct app *a, enum sheet page) {
         button(a, ICON_PLAY, "Cast Pear audio", CAST_CONNECT, 0);
         break;
     case CIDER_COMMANDS:
-        if (!v || !v->running) button(a, ICON_OPEN, "Import plugin or commands", OPEN, CIDER_PATH);
+        button(a, ICON_OPEN, "Import plugin or commands", OPEN, CIDER_PATH);
+        if (cider_slot_count(a) > 1) {
+            int active = cider_active_slot(a);
+            for (int s = 0; s < CIDER_MAX_SLOTS; s++) {
+                const struct cider_view *sv = cider_slot_view(a, s);
+                if (!sv) continue;
+                char sdetail[64];
+                snprintf(sdetail, sizeof sdetail, "Slot %d · %s%s", s + 1,
+                         sv->running ? "Running" : "Stopped", s == active ? " · Active" : "");
+                option(a, ICON_COMMAND, sv->name[0] ? sv->name : sv->id, sdetail, CIDER_SLOT_SELECT, s);
+            }
+        }
         if (v) {
             COPY(c->hint, v->name);
             option(a, ICON_LINK, v->id, v->version, TEXT_ONLY, 0);
@@ -291,6 +303,18 @@ void panel_menu(struct app *a, enum sheet page) {
         option(a, ICON_LINK, "Local RPC (127.0.0.1:10767)", rpc_status(a->rpc), TEXT_ONLY, 0);
         option(a, ICON_LINK, "Discord RPC", discord_status(a), TEXT_ONLY, 0);
         option(a, ICON_LINK, "Proxy", c->view.proxy_url[0] ? c->view.proxy_url : "None (direct)", TEXT_ONLY, 0);
+        option(a, ICON_DOWNLOAD, "App updates", updater_status(a), TEXT_ONLY, 0);
+        option(a, ICON_TIMER, "Update channel",
+               c->view.update_channel ? "Nightly (GitHub Releases)" : "Stable (GitHub Releases)",
+               UPDATER_CHANNEL, 0);
+        if (updater_busy(a))
+            button(a, ICON_CLOSE, "Cancel update check", UPDATER_CANCEL, 0);
+        else {
+            button(a, ICON_DOWNLOAD, "Check for updates", UPDATER_CHECK, 0);
+            if (updater_available(a))
+                option(a, ICON_DOWNLOAD, "Download & verify update", updater_latest_version(a),
+                       UPDATER_DOWNLOAD, 0);
+        }
         button(a, ICON_LEFT, "Back to Preferences", GO, PREFS_PAGE);
         break;
     }
@@ -561,6 +585,27 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         else
             COPY(a->status, "Browser OAuth unavailable for this service");
         open_menu(a, origin);
+        break;
+    case CIDER_SLOT_SELECT:
+        cider_select_slot(a, x);
+        open_menu(a, CIDER_COMMANDS);
+        break;
+    case UPDATER_CHECK:
+        updater_check(a, c->view.update_channel ? UPDATER_NIGHTLY : UPDATER_STABLE);
+        open_menu(a, DIAGNOSTICS);
+        break;
+    case UPDATER_DOWNLOAD:
+        updater_download(a);
+        open_menu(a, DIAGNOSTICS);
+        break;
+    case UPDATER_CHANNEL:
+        c->view.update_channel = c->view.update_channel ? 0 : 1;
+        c->changed = true;
+        open_menu(a, DIAGNOSTICS);
+        break;
+    case UPDATER_CANCEL:
+        updater_cancel(a);
+        open_menu(a, DIAGNOSTICS);
         break;
     }
 }

@@ -24,7 +24,7 @@ static void (*evaluate)(void *, const char *, long, void *, void *, void *, void
 static char *(*as_text)(void *);
 static void (*release)(void *), (*deny)(void *), (*cancel)(void *);
 static void (*present)(void *), (*visible)(void *, int), (*minimize)(void *), (*maximize)(void *),
-    (*restore)(void *);
+    (*restore)(void *), (*set_title)(void *, const char *);
 static int (*maximized)(void *);
 static unsigned (*watch)(int, unsigned, int (*)(int, unsigned, void *), void *);
 static int read_line(int, unsigned, void *);
@@ -157,6 +157,8 @@ static void deliver(const char *line) {
         minimize(window);
     else if (!strcmp(line, "maximize"))
         (maximized(window) ? restore : maximize)(window);
+    else if (!strncmp(line, "title:", 6) && set_title && line[6])
+        set_title(window, line + 6);
     else if (*line == '{') {
         char *s = quoted(line), *js;
         if (asprintf(&js, "window.deliver(JSON.parse(%s))", s) < 0) _exit(5);
@@ -224,6 +226,7 @@ int main(void) {
     RESOLVE(gtk_window_maximize, maximize);
     RESOLVE(gtk_window_unmaximize, restore);
     RESOLVE(gtk_window_is_maximized, maximized);
+    RESOLVE(gtk_window_set_title, set_title);
     RESOLVE(webkit_permission_request_deny, deny);
     RESOLVE(webkit_file_chooser_request_cancel, cancel);
     RESOLVE(webkit_web_view_evaluate_javascript, evaluate);

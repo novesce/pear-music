@@ -10,6 +10,13 @@ void catalog_show(struct app *a, const char *id, int how) { (void)a; (void)id; (
 void catalog_open(struct app *a, const char *route, const char *title) { (void)a; (void)route; (void)title; }
 void navigate(struct app *a, enum page page) { a->page = page; }
 void player_action(struct app *a, enum action act, double val) { (void)a; (void)act; (void)val; }
+bool cider_request_install(struct app *a, const char *s, char *o, size_t c) {
+    (void)a; (void)s; (void)o; (void)c; return true;
+}
+bool theme_select_name(struct app *a, const char *n) { (void)a; (void)n; return false; }
+bool theme_request_install_url(struct app *a, const char *u, char *o, size_t c) {
+    (void)a; (void)u; (void)o; (void)c; return true;
+}
 
 int main(void) {
     struct deeplink dl;
@@ -59,6 +66,22 @@ int main(void) {
     assert(deeplink_parse("pear://previous", &dl) && dl.kind == DL_PREV);
     assert(deeplink_parse("pear://settings", &dl) && dl.kind == DL_SETTINGS);
     assert(deeplink_parse("pear://lyrics", &dl) && dl.kind == DL_LYRICS);
+
+    // Custom plugin & theme protocols.
+    assert(deeplink_parse("cider-plugin://music.pear.demo/plugin.js", &dl));
+    assert(dl.kind == DL_PLUGIN && !strcmp(dl.id, "music.pear.demo"));
+    assert(deeplink_parse("plugin://my-plugin", &dl));
+    assert(dl.kind == DL_PLUGIN && !strcmp(dl.id, "my-plugin"));
+    assert(deeplink_parse("cider-theme://neon-glass/theme.css", &dl));
+    assert(dl.kind == DL_THEME && !strcmp(dl.id, "neon-glass"));
+    assert(deeplink_parse("theme://Sumi", &dl));
+    assert(dl.kind == DL_THEME && !strcmp(dl.id, "Sumi"));
+
+    // Reject path traversal & control chars in plugin/theme URLs.
+    assert(!deeplink_parse("cider-plugin://../etc/passwd", &dl));
+    assert(!deeplink_parse("plugin://demo/../../secret", &dl));
+    assert(!deeplink_parse("cider-theme://%2e%2e/shadow", &dl));
+    assert(!deeplink_parse("theme://bad\\path", &dl));
 
     // Reject unsupported schemes and bad IDs.
     assert(!deeplink_parse("javascript:alert(1)", &dl));
