@@ -834,7 +834,7 @@ static bool check_session(struct firefox *f, json_t *status) {
     double remaining = f->state.duration - f->state.position;
     if (f->audio && !f->station && f->state.duration > 0 && remaining >= 0 && remaining < 1.2)
         return timeout_ms(f, 80);
-    return timeout_ms(f, f->audio ? (f->fast_poll ? 60 : 500) : 5000);
+    return timeout_ms(f, f->audio ? (f->fast_poll ? 16 : 500) : 5000);
 }
 
 static bool evaluated(struct firefox *f, json_t *value) {
@@ -875,7 +875,12 @@ static bool evaluated(struct firefox *f, json_t *value) {
         f->duration = json_number_value(json_object_get(value, "duration"));
         f->position = json_number_value(json_object_get(value, "position"));
         f->sampled = json_number_value(json_object_get(value, "sampled"));
-        f->sampled_wall_ms = sl_midpoint_ms(f->media_sent_ms, sl_now_ms());
+        double now_ms = sl_now_ms();
+        double mid_ms = sl_midpoint_ms(f->media_sent_ms, now_ms);
+        if (f->sampled > 0 && fabs(f->sampled - mid_ms) < 500.0)
+            f->sampled_wall_ms = sl_clamp(f->sampled, f->media_sent_ms, now_ms);
+        else
+            f->sampled_wall_ms = mid_ms;
         if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
         // Publish fresh playback position immediately on the MEDIA reply without
         // waiting for a second BiDi round-trip through kit(f) -> STATUS.
@@ -887,8 +892,8 @@ static bool evaluated(struct firefox *f, json_t *value) {
             f->state.sampled_wall_ms = f->sampled_wall_ms;
             if (f->fast_poll && f->audio && !f->video && !f->end && !f->wake &&
                 !heart_waiting(f) && !(f->request != NONE && !f->read_seq) && !f->action[0]) {
-                if (++f->fast_count % 8 != 0)
-                    return timeout_ms(f, 60);
+                if (++f->fast_count % 30 != 0)
+                    return timeout_ms(f, 16);
             }
         }
         return kit(f);

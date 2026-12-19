@@ -801,9 +801,13 @@ double sl_spring_dot_open(double ms, double start_ms, double end_ms) {
 }
 
 double sl_spring_dot_room(double ms, double start_ms, double end_ms) {
-    if (ms < start_ms || ms >= end_ms + 300.0) return 0.0;
-    if (ms < end_ms) return sl_cubic_bezier(0.25, 0.1, 0.25, 1.0, (ms - start_ms) / 300.0);
-    return 1.0 - sl_cubic_bezier(0.25, 0.1, 0.25, 1.0, (ms - end_ms) / 300.0);
+    if (ms < start_ms || ms >= end_ms) return 0.0;
+    double span = end_ms - start_ms;
+    double fade = span < 600.0 ? span * 0.5 : 300.0;
+    if (fade < 1.0) return 1.0;
+    if (ms < start_ms + fade) return sl_cubic_bezier(0.25, 0.1, 0.25, 1.0, (ms - start_ms) / fade);
+    if (ms > end_ms - fade) return 1.0 - sl_cubic_bezier(0.25, 0.1, 0.25, 1.0, (ms - (end_ms - fade)) / fade);
+    return 1.0;
 }
 
 double sl_spring_blur_px(int line_distance) {
@@ -834,21 +838,18 @@ double sl_bloom_lift(double elapsed_ms) {
 }
 
 double sl_bloom_sung_alpha(enum sl_line_state state, double ms, double start_ms, double end_ms, bool is_bg) {
-    if (is_bg) {
-        if (state == SL_NOT_SUNG) return SL_BLOOM_UNLIT_ALPHA;
-        return SL_BLOOM_BG_LIT_ALPHA;
-    }
+    double lit = is_bg ? SL_BLOOM_BG_LIT_ALPHA : SL_BLOOM_LIT_ALPHA;
     if (state == SL_NOT_SUNG) return SL_BLOOM_UNLIT_ALPHA;
     if (state == SL_ACTIVE) {
         (void)start_ms;
-        return SL_BLOOM_LIT_ALPHA;
+        return lit;
     }
     // transition: --SLR_SungAlpha 0.35s cubic-bezier(0.39, 0.575, 0.565, 1) 0.25s
     double u = (ms - end_ms - SL_BLOOM_SUNG_DIM_DELAY_MS) / SL_BLOOM_SUNG_DIM_DURATION_MS;
-    if (u <= 0.0) return SL_BLOOM_LIT_ALPHA;
+    if (u <= 0.0) return lit;
     if (u >= 1.0) return SL_BLOOM_UNLIT_ALPHA;
     double e = sl_cubic_bezier(0.39, 0.575, 0.565, 1.0, u);
-    return SL_BLOOM_LIT_ALPHA + (SL_BLOOM_UNLIT_ALPHA - SL_BLOOM_LIT_ALPHA) * e;
+    return lit + (SL_BLOOM_UNLIT_ALPHA - lit) * e;
 }
 
 double sl_bloom_line_scale(enum sl_line_state state, double ms, double start_ms, double end_ms, bool bloom_focus) {
@@ -997,7 +998,9 @@ void sl_bloom_sweep_update(int count, const struct sl_sweep_span *spans, double 
             }
         } else if (position_ms > sp->start_ms) {
             double len = sp->end_ms - sp->start_ms;
-            double share = len > 0.0 ? (position_ms - sp->start_ms) / len : 1.0;
+            double share = sp->has_paced_share
+                               ? sl_clamp(sp->paced_share, 0.0, 1.0)
+                               : (len > 0.0 ? (position_ms - sp->start_ms) / len : 1.0);
             at = from + (to - from) * share;
         }
         out_edges[i] = at;

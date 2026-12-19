@@ -79,7 +79,8 @@
 #define SL_BLOOM_DOT_EXIT_GROW_MS           750.0
 #define SL_BLOOM_DOT_EXIT_SHRINK_MS         250.0
 #define SL_BLOOM_DOT_EXIT_SCALE             0.5
-#define SL_BLOOM_PRE_HIDDEN_DOT_MS          550.0
+#define SL_BLOOM_PRE_HIDDEN_DOT_MS          500.0
+#define SL_INTERLUDE_TIME_PADDING_MS        550.0
 #define SL_BLOOM_LINE_ENTER_MS              500.0
 #define SL_BLOOM_LINE_EXIT_MS               350.0
 #define SL_BLOOM_GAP_EM                     0.8
@@ -322,6 +323,8 @@ struct sl_sweep_span {
     double start_ms;
     double end_ms;
     bool is_dot;
+    bool has_paced_share;
+    double paced_share;
 };
 
 double sl_bloom_sweep_reach(bool is_letter_group, bool row_end, int letters);

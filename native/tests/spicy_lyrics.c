@@ -215,12 +215,14 @@ static void test_bloom_and_scroll(void) {
     assert(gp0 > -50.0 && gp0 < 100.0);
     assert(gp1 >= -50.0 && gp1 < gp0);
 
-    // Bloom sung alpha dim-back (0.94 -> 0.18 after 250ms delay over 350ms).
+    // Bloom sung alpha dim-back (0.94 -> 0.18 for lead, 0.35 -> 0.18 for BG after 250ms delay over 350ms).
     assert(approx(sl_bloom_sung_alpha(SL_NOT_SUNG, 0, 100, 500, false), 0.18, 1e-6));
     assert(approx(sl_bloom_sung_alpha(SL_ACTIVE, 300, 100, 500, false), 0.94, 1e-6));
     assert(approx(sl_bloom_sung_alpha(SL_SUNG, 700, 100, 500, false), 0.94, 1e-6));
     assert(approx(sl_bloom_sung_alpha(SL_SUNG, 1200, 100, 500, false), 0.18, 1e-6));
-    assert(approx(sl_bloom_sung_alpha(SL_SUNG, 1200, 100, 500, true), 0.35, 1e-6));
+    assert(approx(sl_bloom_sung_alpha(SL_ACTIVE, 300, 100, 500, true), 0.35, 1e-6));
+    assert(approx(sl_bloom_sung_alpha(SL_SUNG, 700, 100, 500, true), 0.35, 1e-6));
+    assert(approx(sl_bloom_sung_alpha(SL_SUNG, 1200, 100, 500, true), 0.18, 1e-6));
 
     // ScrollTarget PickScrollLineIndex (PIN_LOOKAHEAD = 2).
     struct sl_scroll_line lines[5] = {
@@ -316,14 +318,33 @@ static void test_bloom_and_scroll(void) {
     for (int i = 1; i <= 40; i++) sl_scroll_cascade_step(&sc, 6, 1050.0 + i * 50.0);
     assert(!sc.cascade_active);
 
-    // Bloom RefreshedDots.
+    // Bloom RefreshedDots + pre-hidden timing (500ms) + interlude collapse before end_ms.
+    assert(approx(SL_BLOOM_PRE_HIDDEN_DOT_MS, 500.0, 1e-9));
+    assert(approx(sl_spring_dot_room(0.0, 0.0, 5000.0), 0.0, 1e-6));
+    assert(approx(sl_spring_dot_room(2500.0, 0.0, 5000.0), 1.0, 1e-6));
+    assert(sl_spring_dot_room(4850.0, 0.0, 5000.0) > 0.1 && sl_spring_dot_room(4850.0, 0.0, 5000.0) < 0.9);
+    assert(approx(sl_spring_dot_room(5000.0, 0.0, 5000.0), 0.0, 1e-6));
+
+    // Bloom paced sweep share overrides linear interpolation when set.
+    {
+        struct sl_sweep_span psp[1] = {
+            {.x = 0, .w = 100, .reach = 1.0, .row_start = true, .row_end = true,
+             .start_ms = 0, .end_ms = 1000, .has_paced_share = true, .paced_share = 0.8},
+        };
+        double pe[1], le[1];
+        sl_bloom_sweep_update(1, psp, 40.0, 200.0, pe);
+        psp[0].has_paced_share = false;
+        sl_bloom_sweep_update(1, psp, 40.0, 200.0, le);
+        assert(pe[0] > le[0] + 40.0);
+    }
+
     struct sl_bloom_dot_state ds;
     sl_bloom_dot_eval(0, 3, 0, 5000, 1000, &ds);
     assert(ds.opacity > 0.1 && ds.group_opacity == 1.0);
-    // exit_at = 5000 - 550 - 750 = 3700; grow ends at 4450; shrink/fade ends at 4700.
-    sl_bloom_dot_eval(0, 3, 0, 5000, 4449, &ds);
+    // exit_at = 5000 - 500 - 750 = 3750; grow ends at 4500; shrink/fade ends at 4750.
+    sl_bloom_dot_eval(0, 3, 0, 5000, 4499, &ds);
     assert(ds.group_opacity == 1.0);
-    sl_bloom_dot_eval(0, 3, 0, 5000, 4699, &ds);
+    sl_bloom_dot_eval(0, 3, 0, 5000, 4749, &ds);
     assert(ds.group_opacity < 0.1);
 }
 
