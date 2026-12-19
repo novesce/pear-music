@@ -11,7 +11,7 @@ CURSOR_XML ?= $(PROTOCOL_ROOT)/staging/cursor-shape/cursor-shape-v1.xml
 TABLET_XML ?= $(PROTOCOL_ROOT)/stable/tablet/tablet-v2.xml
 PRESENTATION_XML ?= $(PROTOCOL_ROOT)/stable/presentation-time/presentation-time.xml
 GESTURES_XML ?= $(PROTOCOL_ROOT)/unstable/pointer-gestures/pointer-gestures-unstable-v1.xml
-DEPS := wayland-client vulkan libpng freetype2 libjpeg libcurl jansson xkbcommon openssl zlib
+DEPS := wayland-client vulkan libpng freetype2 harfbuzz fontconfig fribidi libjpeg libcurl jansson xkbcommon openssl zlib
 CPPFLAGS += -D_GNU_SOURCE -I. -I$(BUILD) $(shell pkg-config --cflags $(DEPS))
 CFLAGS += -std=c11 -O3 -march=$(ARCH) -mtune=$(TUNE) -flto=auto -fuse-linker-plugin -fno-plt \
  -fvisibility=hidden -fipa-pta -fomit-frame-pointer -fno-semantic-interposition -ffunction-sections \
@@ -25,7 +25,7 @@ LDFLAGS += -Wl,--gc-sections,-O1,--as-needed,-z,relro,-z,now,-z,noexecstack
 # different JPEG sonames. Source builds keep the host's default shared library.
 JPEG_LIBS ?= $(shell pkg-config --libs libjpeg)
 LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm
-SRC = preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c $(wildcard vk*.c)
+SRC = text.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c $(wildcard vk*.c)
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
 ifeq ($(DBUS),1)
 DEPS += dbus-1
@@ -91,7 +91,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := blend frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
+SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -105,6 +105,7 @@ check: binaries check-cpu
 
 BASE_TEST := $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 LOCAL_TEST := $(BASE_TEST) $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o
+$(BUILD)/text-test: tests/text.c $(BUILD)/text.o $(BUILD)/assets.o
 $(BUILD)/mix-test: tests/mix.c $(LOCAL_TEST)
 $(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(BUILD)/catalog.o $(BUILD)/library.o $(BUILD)/queue.o
 $(BUILD)/download-test: tests/download.c $(LOCAL_TEST) $(BUILD)/download.o $(BUILD)/catalog.o $(BUILD)/library.o

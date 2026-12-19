@@ -12,13 +12,16 @@ static void pref_link(struct app *a, int x, int y, int width, enum icon_id glyph
     text(a, x + 25, y + 5, width - 25, 14, WHITE, label, true);
     reg(a, x - 6, y - 18, width + 12, 36, act, arg);
 }
-// Settings are content, not chrome: a flat grouped fill. Glass stays on the
-// floating bars, sidebar, deck and sheets above it. No border, so the fill
-// takes the rasterizer's span path rather than shading every pixel.
-static int pref_radius(const struct app *a) { return a->glass ? clamp(18 * a->roundness / 50, 4, 27) : 6; }
+// Editorial content plane: neutral ruled surface, restrained 2px radius,
+// 2px top-left stamp-accent bar, header divider. Liquid Glass stays on the
+// floating chrome (sidebar, toolbar, player deck, pinned section bar, sheets).
+static int pref_radius(const struct app *a) { (void)a; return 2; }
 static void pref_card(struct app *a, int x, int y, int width, int height, const char *label) {
-    box(a, x, y, width, height, pref_radius(a), PAINT(TEXT_INK, a->glass ? 12 : 15));
-    text(a, x + 21, y + 46, width - 42, 22, WHITE, label, true);
+    box(a, x, y, width, height, pref_radius(a), PAINT(TEXT_INK, a->glass ? 10 : 13));
+    ring(a, x, y, width, height, pref_radius(a), 1, RULE_STRONG);
+    accent_bar(a, x, y, clamp(width / 5, 56, 96));
+    text(a, x + 21, y + 46, width - 42, 20, WHITE, label, true);
+    rule_h(a, x + 21, y + 58, width - 42, RULE_SOFT);
 }
 static void pref_switch(struct app *a, int x, int y, int width, const char *title, bool on, int arg) {
     int end = x + width;
@@ -55,11 +58,15 @@ static void pref_choice(struct app *a, int x, int y, int width, const char *titl
                         int n, int selected, int first) {
     int bar = clamp(n * 84, 150, width - 140), bx = x + width - bar;
     text(a, x, y + 5, bx - x - 12, 15, WHITE, title, false);
-    highlight(a, bx, y - 18, bar, 36, 18, PAINT(TEXT_INK, 20));
+    highlight(a, bx, y - 18, bar, 36, 3, PAINT(TEXT_INK, 14));
+    ring(a, bx, y - 18, bar, 36, 3, 1, RULE_SOFT);
     for (int i = 0; i < n; i++) {
         int left = bx + 3 + (bar - 6) * i / n, len = (bar - 6) * (i + 1) / n - (bar - 6) * i / n;
         bool on = i == selected;
-        if (on) highlight(a, left, y - 15, len, 30, 15, PAINT(TEXT_INK, 46));
+        if (on) {
+            highlight(a, left, y - 15, len, 30, 2, PAINT(TEXT_INK, 40));
+            box(a, left, y + 13, len, 2, 0, LIME);
+        }
         int lw = ui_coord(a, advance(a, labels[i], labels[i] + strlen(labels[i]), pixels(a, 13)) / (int)a->scale);
         text(a, left + (len - lw) / 2, y + 5, len - 4, 13, on ? WHITE : GRAY, labels[i], on);
         reg(a, left, y - 18, len, 36, PREF_ACTION, first + i);
@@ -89,7 +96,7 @@ static int layout_height(const struct app *a) { return a->controls->view.docked_
 static void pref_layout(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const places[] = {"Below title", "Top right"};
-    pref_card(a, x, y, w, layout_height(a), "Layout");
+    pref_card(a, x, y, w, layout_height(a), "03 · Layout");
     x += 21;
     w -= 42;
     y += 84;
@@ -121,7 +128,7 @@ enum { LYRICS_CARD = 904, ACCESS_CARD = 222 };
 static void pref_lyrics(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const sizes[] = {"Small", "Default", "Large", "Largest"};
-    pref_card(a, x, y, w, LYRICS_CARD, "Lyrics");
+    pref_card(a, x, y, w, LYRICS_CARD, "04 · Lyrics");
     x += 21;
     w -= 42;
     pref_offset(a, x, y + 84, w);
@@ -160,7 +167,7 @@ static void pref_lyrics(struct app *a, int x, int y, int w) {
 }
 static void pref_access(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
-    pref_card(a, x, y, w, ACCESS_CARD, "Accessibility");
+    pref_card(a, x, y, w, ACCESS_CARD, "07 · Accessibility");
     pref_switch(a, x + 21, y + 84, w - 42, "Bold text", p->bold, PR_BOLD);
     pref_switch(a, x + 21, y + 124, w - 42, "Higher contrast", p->contrast, PR_CONTRAST);
     pref_switch(a, x + 21, y + 164, w - 42, "Legacy mode: draw without the GPU", p->legacy, PR_LEGACY);
@@ -172,7 +179,7 @@ static void pref_access(struct app *a, int x, int y, int w) {
 enum { CONNECTIONS_HEIGHT = 268 };
 static void pref_connections(struct app *a, int x, int y, int w) {
     const struct ff_state *f = firefox_state(a->ff);
-    pref_card(a, x, y, w, CONNECTIONS_HEIGHT, "Connections");
+    pref_card(a, x, y, w, CONNECTIONS_HEIGHT, "01 · Connections");
     x += 21;
     w -= 42;
     y += 22;
@@ -196,7 +203,7 @@ static int appearance_height(struct app *a) {
 static void pref_appearance(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
     struct preferences *p = &c->view;
-    pref_card(a, x, y, w, appearance_height(a), "Appearance");
+    pref_card(a, x, y, w, appearance_height(a), "02 · Appearance");
     x += 21;
     w -= 42;
     text(a, x, y + 92, w - 222, 15, WHITE, "Theme preset", false);
@@ -287,7 +294,7 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
 enum { SPATIAL_CARD = 348 };
 static void pref_spatial(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
-    pref_card(a, x, y, w, SPATIAL_CARD, "Spatial audio");
+    pref_card(a, x, y, w, SPATIAL_CARD, "06 · Spatial audio");
     x += 21;
     w -= 42;
     const char *name = strrchr(c->impulse, '/');
@@ -312,7 +319,7 @@ static bool shortcut_match(struct controls *c, int id) {
 }
 static void pref_keys(struct app *a, int x, int y, int w, int count) {
     struct controls *c = a->controls;
-    pref_card(a, x, y, w, 170 + count * 42, "Keyboard shortcuts");
+    pref_card(a, x, y, w, 170 + count * 42, "08 · Keyboard shortcuts");
     x += 21;
     w -= 42;
     text(a, x, y + 81, w, 13, GRAY, "Click a shortcut and press the new keys. Esc cancels.", false);
@@ -345,7 +352,7 @@ static void pref_general(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
     static const char *const steps[] = {"2%", "5%", "10%"};
     const struct preferences *p = &c->view;
-    pref_card(a, x, y, w, 417, "Playback");
+    pref_card(a, x, y, w, 417, "05 · Playback");
     pref_link(a, x + 24, y + 84, 135, ICON_SHUFFLE, "Auto Mix", COMMAND, CMD_MIX);
     pref_link(a, x + w - 159, y + 84, 134, ICON_SOUND, "Audio output", COMMAND, CMD_OUTPUTS);
     pref_switch(a, x + 21, y + 127, w - 42, "Prepare Apple Music on launch", c->early_player, PR_EARLY);
@@ -375,7 +382,7 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 133, 168, ICON_CHART, "Scrobbling", COMMAND, CMD_LASTFM);
     pref_link(a, x + w - 172, y + 133, 150, ICON_MINI, "Mini player", COMMAND, CMD_MINI);
     y += 188;
-    pref_card(a, x, y, w, 172, "Backup and storage");
+    pref_card(a, x, y, w, 172, "09 · Backup and storage");
     pref_link(a, x + 24, y + 86, 160, ICON_DOWNLOAD, "Export settings", PREF_ACTION, PR_EXPORT);
     pref_link(a, x + w - 172, y + 86, 150, ICON_OPEN, "Import settings", PREF_ACTION, PR_IMPORT);
     pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
@@ -404,19 +411,22 @@ static void pref_sections(struct app *a, int x, int y, int width, bool pinned, i
     }
     if (pinned) {
         if (a->glass)
-            glass(a, x - 6, y - 4, used + 6, 40, 20, PANEL_FILL);
+            glass(a, x - 6, y - 4, used + 6, 40, editorial_radius(a, 4), PANEL_FILL);
         else
-            box(a, x - 6, y - 4, used + 6, 40, 20, PAINT(PANEL_FILL, 245));
+            box(a, x - 6, y - 4, used + 6, 40, 2, PAINT(PANEL_FILL, 245));
+        ring(a, x - 6, y - 4, used + 6, 40, editorial_radius(a, 4), 1, RULE_STRONG);
     }
     int cx = x;
     for (int i = 0; i < n; i++) {
         bool lit = i == now;
-        feedback(a, PREF_ACTION, PR_JUMP + i, cx, y, wide[i], 32, 16);
+        feedback(a, PREF_ACTION, PR_JUMP + i, cx, y, wide[i], 32, 2);
         if (lit)
-            box(a, cx, y, wide[i], 32, 16, LIME);
-        else if (!pinned)
-            box(a, cx, y, wide[i], 32, 16, PAINT(TEXT_INK, 16));
-        text(a, cx + 13, y + 21, wide[i] - 16, 13, lit ? DARK : WHITE, section_names[i], false);
+            box(a, cx, y, wide[i], 32, 2, LIME);
+        else if (!pinned) {
+            box(a, cx, y, wide[i], 32, 2, PAINT(TEXT_INK, 10));
+            ring(a, cx, y, wide[i], 32, 2, 1, RULE_SOFT);
+        }
+        text_tab(a, cx + 13, y + 21, wide[i] - 16, 12, lit ? DARK : WHITE, section_names[i], lit);
         reg(a, cx, y, wide[i], 32, PREF_ACTION, PR_JUMP + i);
         cx += wide[i] + 6;
     }
@@ -440,7 +450,9 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     reg(a, x - 2, y, width + 8, view, PANEL_BLOCK, 0);
     int offset = scroll_offset(a, p->maximum, 1, 1);
     y -= offset;
+    accent_bar(a, x, y + 12, 72);
     text(a, x, y + 55, width - 302, p->small_titles ? 30 : 44, WHITE, "Preferences", true);
+    rule_h(a, x, y + 70, width, RULE_SOFT);
     pref_link(a, x + width - 269, y + 38, 105, ICON_USER, "Profiles", OPEN_PANEL, PREF_PROFILES);
     pref_link(a, x + width - 154, y + 38, 149, ICON_RELOAD, "Restore defaults", OPEN_PANEL, PREF_RESET);
     y += 87;

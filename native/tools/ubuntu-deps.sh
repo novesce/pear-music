@@ -59,6 +59,6 @@ fi
 [[ $# == 0 ]]
 sudo apt-get install -y --no-install-recommends \
     binutils build-essential ca-certificates cmake curl desktop-file-utils ninja-build pkg-config python3 ubuntu-keyring \
-    libcurl4-openssl-dev libdbus-1-dev libdrm-dev libfreetype-dev libjansson-dev libjpeg-turbo8-dev \
+    libcurl4-openssl-dev libdbus-1-dev libdrm-dev libfontconfig-dev libfreetype-dev libfribidi-dev libharfbuzz-dev libjansson-dev libjpeg-turbo8-dev \
     libpng-dev libpulse-dev libssl-dev libvulkan-dev libwayland-dev libwayland-bin libxkbcommon-dev \
     linux-libc-dev wayland-protocols zlib1g-dev

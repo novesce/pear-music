@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <ctype.h>
 #include <time.h>
+#include "text.h"
 #include "firefox.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -54,9 +55,7 @@ struct scaled {
 };
 struct graphics {
     int clip_top, clip_bottom;
-    FT_Library ft;
-    FT_Face face, fallback[2];
-    bool tried[2];
+    struct text_engine *te;
     struct glyph_cache *glyphs;
     struct op *ops;
     int nops, ops_lo, ops_hi;
@@ -90,9 +89,8 @@ static struct op *ops_new(void);
 bool ui_open(struct app *a) {
     struct graphics *g = a->ui = take(&a->storage, sizeof(*g));
     if (!g || !(g->glyphs = calloc(1, sizeof *g->glyphs)) ||
-        !(g->ops = ops_new()) || FT_Init_FreeType(&g->ft) ||
-        FT_New_Memory_Face(g->ft, pear_font, (long)((uintptr_t)pear_font_end - (uintptr_t)pear_font), 0,
-                           &g->face))
+        !(g->ops = ops_new()) ||
+        !(g->te = text_open(pear_font, (size_t)((uintptr_t)pear_font_end - (uintptr_t)pear_font))))
         return false;
     png_image image = {.version = PNG_IMAGE_VERSION};
     if (!png_image_begin_read_from_memory(&image, pear_logo,
@@ -114,10 +112,8 @@ bool ui_open(struct app *a) {
 }
 void ui_close(struct app *a) {
     if (!a->ui) return;
-    for (int i = 0; i < 2; i++)
-        if (a->ui->fallback[i]) FT_Done_Face(a->ui->fallback[i]);
-    if (a->ui->face) FT_Done_Face(a->ui->face);
-    if (a->ui->ft) FT_Done_FreeType(a->ui->ft);
+    text_close(a->ui->te);
+    a->ui->te = NULL;
     free(a->ui->glyphs);
     a->ui->glyphs = NULL;
     free(a->ui->ops);
@@ -616,9 +612,9 @@ static unsigned codepoint(const char **p) {
     *p = (const char *)s;
     return ch;
 }
-static uint64_t glyph_key(unsigned c, int size, bool bold, unsigned face, bool hinted) {
-    return 1ull << 63 | (uint64_t)face << 40 | (uint64_t)hinted << 39 | (uint64_t)bold << 38 |
-           (uint64_t)(size & 0xffff) << 22 | (c & 0x3fffff);
+static uint64_t glyph_key(unsigned gid, int size, bool bold, unsigned face, bool hinted) {
+    return 1ull << 63 | (uint64_t)face << 42 | (uint64_t)hinted << 41 | (uint64_t)bold << 40 |
+           (uint64_t)(size & 0xfff) << 28 | (gid & 0xfffffff);
 }
 static struct glyph *glyph_slot(struct glyph_cache *c, uint64_t key) {
     unsigned i = (unsigned)((key * 0x9e3779b97f4a7c15ull) >> 51) & (GLYPH_SLOTS - 1);
@@ -631,48 +627,23 @@ static void glyph_reset(struct glyph_cache *c) {
     c->used = 0;
     c->bytes = 0;
 }
-// Find or rasterize one glyph. face < 0 picks Google Sans or a fallback by
-// coverage, unhinted; the ellipsis asks for a given face with hinting, as
-// before. NULL means FreeType failed and the caller should stop drawing.
-static const struct glyph *glyph(struct app *a, unsigned c, int size, bool bold, int face) {
+// Rasterize and cache one shaped glyph by FreeType glyph index and face id.
+static const struct glyph *glyph_by_id(struct app *a, unsigned gid, int size, bool bold, unsigned face_id,
+                                       bool hinted) {
     struct graphics *g = a->ui;
     struct glyph_cache *cache = g->glyphs;
-    bool hinted = face >= 0;
-    uint64_t key = glyph_key(c, size, bold, face < 0 ? 3 : (unsigned)face, hinted);
+    uint64_t key = glyph_key(gid, size, bold, face_id, hinted);
     struct glyph *e = glyph_slot(cache, key);
     if (e->key) return e;
-    FT_Face f = g->face;
-    int id = 0;
-    if (face >= 0) {
-        id = face;
-        if (id) f = g->fallback[id - 1];
-    } else if (c >= 128 && !FT_Get_Char_Index(f, c)) {
-        int index = c >= 0x0e00 && c <= 0x0e7f ? 0 : 1;
-        if (!g->tried[index]) {
-            static const char *paths[] = {"/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
-                                          "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"};
-            g->tried[index] = true;
-            FT_New_Face(g->ft, paths[index], 0, &g->fallback[index]);
-        }
-        if (g->fallback[index]) {
-            f = g->fallback[index];
-            id = index + 1;
-        }
-    }
+    FT_Face f = text_face(g->te, face_id, size);
     if (!f) return NULL;
-    if (f != g->face)
-        FT_Set_Pixel_Sizes(f, 0, size);
-    else if (g->font != size) {
-        if (FT_Set_Pixel_Sizes(f, 0, size)) return NULL;
-        g->font = size;
-    }
     if (cache->used >= GLYPH_SLOTS * 3 / 4) {
         ops_flush(a);
         glyph_reset(cache);
         e = glyph_slot(cache, key);
     }
-    struct glyph made = {.key = key, .face = (uint8_t)id};
-    if (FT_Load_Char(f, c, hinted ? FT_LOAD_DEFAULT : FT_LOAD_DEFAULT | FT_LOAD_NO_HINTING)) {
+    struct glyph made = {.key = key, .face = (uint8_t)face_id};
+    if (!gid || FT_Load_Glyph(f, gid, hinted ? FT_LOAD_DEFAULT : FT_LOAD_DEFAULT | FT_LOAD_NO_HINTING)) {
         made.missing = true;
     } else {
         FT_GlyphSlot slot = f->glyph;
@@ -701,9 +672,10 @@ static const struct glyph *glyph(struct app *a, unsigned c, int size, bool bold,
     cache->used++;
     return e;
 }
-static int text(struct app *a, int x, int baseline, int width, int px, uint32_t color, const char *string,
-                bool bold) {
+static int text_run(struct app *a, int x, int baseline, int width, int px, uint32_t color, const char *string,
+                    bool bold, bool tabular) {
     struct graphics *g = a->ui;
+    if (!string || !*string || width <= 0) return 0;
     if (g->clip_bottom && (baseline + px < g->clip_top || baseline - px > g->clip_bottom)) return 0;
     bold |= a->controls->view.bold;
     int font_size = pixels(a, px), pixelbase = pixels(a, baseline);
@@ -711,33 +683,71 @@ static int text(struct app *a, int x, int baseline, int width, int px, uint32_t 
         bottom = g->clip_bottom ? pixels(a, g->clip_bottom) : (int)a->height;
     if (bottom > (int)a->height) bottom = (int)a->height;
     int left = pixels(a, x), end = pixels(a, x + width);
+    size_t slen = strlen(string);
+    const struct shaped_run *run = text_shape(g->te, string, slen, font_size, bold, tabular);
+    if (!run || !run->count) return 0;
+    // Determine if we need cluster-safe ellipsis truncation.
+    bool truncated = run->width > (end - left);
+    int limit_x = truncated ? end - (int)(font_size * .7f) : end;
+    int draw_count = run->count;
+    if (truncated) {
+        int acc = 0, last_cluster_end = 0;
+        for (int i = 0; i < run->count; i++) {
+            int next_x = acc + run->glyphs[i].x_adv;
+            if (next_x > limit_x - left) break;
+            acc = next_x;
+            if (i + 1 >= run->count || run->glyphs[i + 1].cluster != run->glyphs[i].cluster)
+                last_cluster_end = i + 1;
+        }
+        draw_count = last_cluster_end;
+    }
     int pen = left;
-    while (*string && pen < end) {
-        unsigned c = codepoint(&string);
-        if (c < 32) continue;
-        const struct glyph *gl = glyph(a, c, font_size, bold, -1);
+    for (int i = 0; i < draw_count; i++) {
+        const struct shaped_glyph *sg = &run->glyphs[i];
+        const struct glyph *gl = glyph_by_id(a, sg->gid, font_size, bold, sg->face, false);
         if (!gl) break;
-        if (gl->missing) continue;
-        int advance = gl->advance;
-        bool ellipsis = pen + advance + (int)(*string ? font_size * .7f : 0) > end;
-        if (ellipsis) {
-            gl = glyph(a, 0x2026, font_size, false, gl->face);
-            if (!gl || gl->missing) break;
+        if (!gl->missing && gl->width && gl->rows) {
+            int x0 = pen + sg->x_off + gl->left, y0 = pixelbase - sg->y_off - gl->top;
+            int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
+            int right = end < (int)a->width ? end : (int)a->width;
+            if (x0 + i1 > right) i1 = right - x0;
+            int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
+            if (i0 < i1 && j0 < j1) {
+                struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
+                                     gl->width, i0, i1, j0, color};
+                record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
+            }
         }
-        int x0 = pen + gl->left, y0 = pixelbase - gl->top;
-        int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
-        int right = end < (int)a->width ? end : (int)a->width;
-        if (x0 + i1 > right) i1 = right - x0;
-        int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
-        if (i0 < i1 && j0 < j1) {
-            struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
-                                 gl->width, i0, i1, j0, color};
-            record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
+        pen += sg->x_adv;
+    }
+    if (truncated && pen < end) {
+        const struct shaped_run *er = text_shape(g->te, "\xe2\x80\xa6", 3, font_size, false, false);
+        if (er && er->count) {
+            const struct glyph *gl = glyph_by_id(a, er->glyphs[0].gid, font_size, false, er->glyphs[0].face, true);
+            if (gl && !gl->missing && gl->width && gl->rows) {
+                int x0 = pen + gl->left, y0 = pixelbase - gl->top;
+                int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
+                int right = end < (int)a->width ? end : (int)a->width;
+                if (x0 + i1 > right) i1 = right - x0;
+                int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
+                if (i0 < i1 && j0 < j1) {
+                    struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
+                                         gl->width, i0, i1, j0, color};
+                    record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
+                }
+                pen += er->glyphs[0].x_adv;
+            }
         }
-        if (ellipsis) break;
-        pen += advance;
     }
     return ui_coord(a, (pen - left) / (int)a->scale);
+}
+static int text(struct app *a, int x, int baseline, int width, int px, uint32_t color, const char *string,
+                bool bold) {
+    return text_run(a, x, baseline, width, px, color, string, bold, false);
+}
+static int text_tab(struct app *a, int x, int baseline, int width, int px, uint32_t color, const char *string,
+                    bool bold) {
+    return text_run(a, x, baseline, width, px, color, string, bold, true);
 }
 static void reg(struct app *a, int x, int y, int w, int h, enum action act, int arg) {
     // Retain original banner coordinates even for a button clipped entirely
@@ -830,21 +840,36 @@ static void glass(struct app *a, int x, int y, int w, int h, int radius, enum pa
     box(a, x, y, w, h, radius, panel_fill(a, color));
     glint(a, x, y, w, h, radius, (int)(opacity * (color == PANEL_FILL ? 65 : 32)));
 }
+// Editorial geometry helpers: 1px architectural hairlines and the 2px stamp-accent bar.
+static void ring(struct app *a, int x, int y, int w, int h, int radius, int line, uint32_t color);
+static void rule_h(struct app *a, int x, int y, int w, uint32_t color) {
+    if (w > 0) box(a, x, y, w, 1, 0, color);
+}
+static void accent_bar(struct app *a, int x, int y, int w) {
+    if (w > 0) box(a, x, y, w, 2, 0, LIME);
+}
+static int editorial_radius(const struct app *a, int base) {
+    return a->glass ? clamp(base * a->roundness / 50, 2, base * 3 / 2) : 2;
+}
+#define RULE_SOFT PAINT(TEXT_INK, CONTRAST ? 64 : 28)
+#define RULE_STRONG PAINT(TEXT_INK, CONTRAST ? 110 : 52)
 static void art(struct app *a, const struct song *song, int x, int y, int size, int index) {
     struct art *im = cover(a, song);
+    int r = 3;
     if (im)
-        tile(a, x, y, size, size, clamp(size / 6, 5, 14), 0, im->pixels, COVER, 0);
+        tile(a, x, y, size, size, r, 0, im->pixels, COVER, 0);
     else if (index < 0)
-        tile(a, x, y, size, size, 0, 0, a->ui->logo, 256, 0);
+        tile(a, x, y, size, size, r, 0, a->ui->logo, 256, 0);
     else {
-        static const uint32_t palette[] = {RGBA(69, 78, 52, 255), RGBA(64, 61, 95, 255),
-                                           RGBA(44, 77, 81, 255), RGBA(88, 56, 71, 255)};
-        box(a, x, y, size, size, clamp(size / 6, 5, 14), palette[index % 4]);
+        static const uint32_t palette[] = {RGBA(56, 62, 48, 255), RGBA(52, 50, 74, 255),
+                                           RGBA(38, 62, 66, 255), RGBA(72, 48, 58, 255)};
+        box(a, x, y, size, size, r, palette[index % 4]);
         for (int i = 0; i < 4; i++) {
             int h = size * (4 + (i * 3 + index) % 7) / 18;
-            box(a, x + size / 4 + i * size / 7, y + (size - h) / 2, size / 14, h, 2, WHITE);
+            box(a, x + size / 4 + i * size / 7, y + (size - h) / 2, size / 14, h, 0, WHITE);
         }
     }
+    ring(a, x, y, size, size, r, 1, RULE_SOFT);
 }
 static void stamp(char out[16], double seconds) {
     int n = isfinite(seconds) ? clamp((int)fmin(86400, fmax(0, seconds)), 0, 86400) : 0;
@@ -857,10 +882,9 @@ static void timeline(struct app *a, int x, int y) {
     char l[16], r[16];
     stamp(l, shown);
     stamp(r, a->duration);
-    text(a, left - 46, y + 30, 46, 12, GRAY, l, false);
-    text(a, x + bw / 2 + 12, y + 30, 46, 12, GRAY, r, false);
-    // Like a scrubber, the bar thickens and shows its knob under the pointer.
-    // Everything stays inside the strip that compose_progress repaints.
+    text_tab(a, left - 46, y + 30, 46, 12, GRAY, l, false);
+    text_tab(a, x + bw / 2 + 12, y + 30, 46, 12, GRAY, r, false);
+    // Razor hairline scrubber with crisp architectural playhead notch.
     struct motion *m = a->motion;
     float lift = a->seekbar.dragging ? 1 : 0;
     if (m && !m->reduced && a->duration > 0) {
@@ -868,12 +892,13 @@ static void timeline(struct app *a, int x, int y) {
                       motion_same(m->old, SEEK, 0, x, mid) ? m->previous : 0;
         lift = fmaxf(lift, hover);
     }
-    int th = 4 + (int)lroundf(2 * lift), top = mid - th / 2;
-    box(a, left, top, bw, th, th / 2, EDGE);
+    int th = 2 + (int)lroundf(2 * lift), top = mid - th / 2;
+    box(a, left, top, bw, th, 0, RULE_STRONG);
     if (a->duration > 0) {
         int fill = (int)lround(fmin(1, fmax(0, shown / a->duration)) * bw);
-        box(a, left, top, fill, th, th / 2, LIME);
-        if (lift > .02f) knob(a, left + fill, mid, 4 + 2 * (int)lroundf(4 * lift), LIME);
+        box(a, left, top, fill, th, 0, LIME);
+        int mh = 6 + (int)lroundf(6 * lift);
+        box(a, left + fill - 1, mid - mh / 2, 2, mh, 0, LIME);
     }
 }
 // Only time and the played fraction changed. This strip is entirely inside
@@ -898,9 +923,10 @@ bool compose_progress(struct app *a, int32_t region[4]) {
     return true;
 }
 // Icons are cached as coverage at each drawn size, next to the glyphs.
+// icon_mask uses face id 31 so it never collides with text_engine faces (0..15).
 static const struct glyph *icon_mask(struct app *a, enum icon_id id, int n) {
     struct glyph_cache *cache = a->ui->glyphs;
-    uint64_t key = glyph_key(id, n, false, 4, false);
+    uint64_t key = glyph_key(id, n, false, 31, false);
     struct glyph *e = glyph_slot(cache, key);
     if (e->key) return e;
     size_t need = (size_t)n * n;
@@ -964,12 +990,14 @@ static void tool(struct app *a, int x, int y, enum icon_id id, uint32_t color, e
     reg(a, x - 16, y - 16, 32, 32, op, arg);
 }
 static void pill(struct app *a, int x, int y, int w, const char *name, enum action op, int arg) {
+    int r = editorial_radius(a, 3);
     if (a->glass)
-        glass(a, x, y, w, 34, 17, PANEL_FILL);
+        glass(a, x, y, w, 34, r, PANEL_FILL);
     else
-        box(a, x, y, w, 34, 17, PAINT(TEXT_INK, 24));
-    feedback(a, op, arg, x, y, w, 34, 17);
-    text(a, x + 15, y + 22, w - 22, 14, WHITE, name, true);
+        box(a, x, y, w, 34, r, PAINT(TEXT_INK, 24));
+    ring(a, x, y, w, 34, r, 1, RULE_STRONG);
+    feedback(a, op, arg, x, y, w, 34, r);
+    text(a, x + 15, y + 22, w - 22, 13, WHITE, name, true);
     reg(a, x, y, w, 34, op, arg);
 }
 static int measure(struct app *a, const char *s, const char *stop, int size);
@@ -1025,16 +1053,20 @@ static bool quality(struct app *a, char *out, size_t n) {
 static void deck(struct app *a, int w, int h) {
     int x = w / 2, y = h - 70, cy = y - 2;
     const struct preferences *p = &a->controls->view;
-    // Floating, the bar is a pill inset from the window; docked, it runs
-    // edge to edge along the foot. The controls stay where they are.
-    if (p->docked_player)
+    // Floating Liquid Glass deck with restrained editorial radius and hairline framing.
+    if (p->docked_player) {
         glass(a, 0, h - 104, w, 104, 0, PLAYER_FILL);
-    else
-        glass(a, 12, h - 104, w - 24, 92, 46 * p->player_round / 100, PLAYER_FILL);
+        rule_h(a, 0, h - 104, w, RULE_STRONG);
+    } else {
+        int dr = clamp(10 * p->player_round / 100, 0, 14);
+        glass(a, 12, h - 104, w - 24, 92, dr, PLAYER_FILL);
+        ring(a, 12, h - 104, w - 24, 92, dr, 1, RULE_SOFT);
+    }
     if (a->have_song)
         art(a, &a->current, 45, y - 16, 56, -1);
     else {
-        box(a, 45, y - 16, 56, 56, 9, RGBA(255, 255, 255, 21));
+        box(a, 45, y - 16, 56, 56, 3, PAINT(TEXT_INK, 16));
+        ring(a, 45, y - 16, 56, 56, 3, 1, RULE_SOFT);
         icon(a, 73, y + 12, 25, ICON_MUSIC, GRAY);
     }
     int max = x - 184 - seek_width(w) / 2;
@@ -1045,12 +1077,11 @@ static void deck(struct app *a, int w, int h) {
         if (quality(a, q, sizeof q)) {
             int qw = measure(a, q, q + strlen(q), 10) + 16;
             int aw = measure(a, a->current.artist, a->current.artist + strlen(a->current.artist), 13);
-            // A little slack: the label never squeezes a name that fits.
             int at = 116 + (aw + 6 < max - qw - 8 ? aw + 6 : max - qw - 8) + 8;
             if (qw + 40 <= max) {
                 room = at - 8 - 116;
-                ring(a, at, y + 16, qw, 17, 8, 1, PAINT(TEXT_INK, 70));
-                text(a, at + 8, y + 28, qw - 12, 10, GRAY, q, false);
+                ring(a, at, y + 16, qw, 17, 2, 1, RULE_STRONG);
+                text_tab(a, at + 8, y + 28, qw - 12, 10, GRAY, q, false);
             }
         }
         text(a, 116, y + 28, room, 13, GRAY, a->current.artist, false);
@@ -1169,30 +1200,25 @@ static void ring(struct app *a, int x, int y, int w, int h, int radius, int line
 }
 // Width of text as text() draws it, in device pixels.
 static int measure(struct app *a, const char *s, const char *stop, int size) {
+    if (!s || stop <= s) return 0;
     bool bold = a->controls->view.bold;
-    int pen = 0;
-    while (s < stop && *s) {
-        unsigned c = codepoint(&s);
-        if (c < 32) continue;
-        const struct glyph *gl = glyph(a, c, size, bold, -1);
-        if (!gl) break;
-        if (!gl->missing) pen += gl->advance;
-    }
-    return pen;
+    return text_shape(a->ui->te, s, (size_t)(stop - s), size, bold, false)->width;
 }
 // A round field, as Cider draws its search: a hairline edge at rest, and
 // while typing an accent ring around the whole field, a caret after the
 // words and a button that clears them. A long query keeps its end in view.
 static void search(struct app *a, int l, int y, int width, bool chrome) {
+    int r = editorial_radius(a, 4);
     if (chrome && a->glass)
-        glass(a, l, y, width, 36, 18, PANEL_FILL);
+        glass(a, l, y, width, 36, r, PANEL_FILL);
     else
-        box(a, l, y, width, 36, 18, PAINT(TEXT_INK, chrome ? 30 : a->glass ? 13 : 18));
+        box(a, l, y, width, 36, r, PAINT(TEXT_INK, chrome ? 26 : a->glass ? 10 : 14));
     bool typing = a->typing, words = *a->query;
-    if (typing)
-        ring(a, l - 2, y - 2, width + 4, 40, 20, 2, (LIME & 0xffffffu) | 200u << 24);
-    else
-        ring(a, l, y, width, 36, 18, 1, PAINT(TEXT_INK, CONTRAST ? 70 : 34));
+    if (typing) {
+        ring(a, l, y, width, 36, r, 1, LIME);
+        accent_bar(a, l, y + 34, width);
+    } else
+        ring(a, l, y, width, 36, r, 1, RULE_STRONG);
     icon(a, l + 20, y + 18, 16, ICON_SEARCH, typing ? WHITE : GRAY);
     reg(a, l, y, width, 36, FOCUS, 1);
     if (width <= 75) return;
@@ -1222,27 +1248,27 @@ static void search(struct app *a, int l, int y, int width, bool chrome) {
         reg(a, cx - 15, y + 3, 30, 30, CLEAR_SEARCH, 0);
     }
 }
-// A place in the sidebar. The selection is a solid accent pill that glides
-// between rows; its icon and label turn to the ink that reads on the accent
-// once the pill has arrived.
+// A place in the sidebar. Restrained editorial surface with a 2px left stamp-accent bar.
 static void side(struct app *a, int x, int width, int y, int h, enum icon_id glyph, const char *name,
                  enum action op, int arg, bool active) {
-    int rh = h - 2, r = a->glass ? clamp(12 * a->roundness / 50, 4, rh / 2) : 8;
+    int rh = h - 2, r = 3;
     bool lit = false;
     if (active) {
         int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
-        highlight(a, x, at, width, rh, r, LIME);
+        highlight(a, x, at, width, rh, r, PAINT(TEXT_INK, CONTRAST ? 42 : 24));
+        box(a, x, at + 5, 2, rh - 10, 0, LIME);
         lit = abs(at - y) < rh / 2;
     } else
         feedback(a, op, arg, x, y, width, rh, r);
     int center = y + rh / 2;
-    icon(a, x + 19, center, 18, glyph, lit ? DARK : LIME);
-    text(a, x + 38, center + 5, width - 46, 14, lit ? DARK : WHITE, name, false);
+    icon(a, x + 19, center, 17, glyph, lit ? LIME : GRAY);
+    text(a, x + 38, center + 5, width - 46, 14, lit ? WHITE : GRAY, name, lit);
     reg(a, x, y, width, rh, op, arg);
 }
 static int section(struct app *a, int x, int y, int width, const char *label) {
-    text(a, x + 8, y + 13, width - 16, 12, GRAY, label, true);
-    return y + 21;
+    rule_h(a, x, y + 1, width, RULE_SOFT);
+    text_tab(a, x + 6, y + 15, width - 12, 10, GRAY, label, true);
+    return y + 23;
 }
 // Close, minimise and maximise, from the left: Cider's window controls on
 // the left. Returns the width they take.
@@ -1260,23 +1286,25 @@ static void playlist_mark(struct app *a, int index, int cx, int cy, int size, bo
     struct song art = {0};
     COPY(art.art, playlist_art(a, index));
     struct art *im = *art.art && !a->controls->view.plain_playlists ? cover(a, &art) : NULL;
-    if (im)
-        tile(a, cx - size / 2, cy - size / 2, size, size, clamp(size / 5, 4, 8), 0, im->pixels, COVER, 0);
-    else
-        icon(a, cx, cy, 18, ICON_LIST, lit ? DARK : LIME);
+    if (im) {
+        tile(a, cx - size / 2, cy - size / 2, size, size, 2, 0, im->pixels, COVER, 0);
+        ring(a, cx - size / 2, cy - size / 2, size, size, 2, 1, RULE_SOFT);
+    } else
+        icon(a, cx, cy, 17, ICON_LIST, lit ? LIME : GRAY);
 }
 // A sidebar row with a playlist's artwork in place of an icon.
 static void playlist_row(struct app *a, int x, int width, int y, int h, int index, bool active) {
-    int rh = h - 2, r = a->glass ? clamp(12 * a->roundness / 50, 4, rh / 2) : 8;
+    int rh = h - 2, r = 3;
     bool lit = false;
     if (active) {
         int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
-        highlight(a, x, at, width, rh, r, LIME);
+        highlight(a, x, at, width, rh, r, PAINT(TEXT_INK, CONTRAST ? 42 : 24));
+        box(a, x, at + 5, 2, rh - 10, 0, LIME);
         lit = abs(at - y) < rh / 2;
     } else
         feedback(a, SHOW_PLAYLIST, index, x, y, width, rh, r);
     playlist_mark(a, index, x + 19, y + rh / 2, rh - 10, lit);
-    text(a, x + 38, y + rh / 2 + 5, width - 46, 14, lit ? DARK : WHITE, playlist_name(a, index), false);
+    text(a, x + 38, y + rh / 2 + 5, width - 46, 14, lit ? WHITE : GRAY, playlist_name(a, index), lit);
     reg(a, x, y, width, rh, SHOW_PLAYLIST, index);
 }
 // The compact sidebar: icons only, in a narrow glass column.
@@ -1298,7 +1326,9 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
 }
 static void compact_sidebar(struct app *a, int h) {
     int sw = side_width(a, 0), bottom = h - 112, cx = 12 + sw / 2;
-    glass(a, 12, 12, sw, bottom - 12, 27, SIDE_FILL);
+    int sr = editorial_radius(a, 8);
+    glass(a, 12, 12, sw, bottom - 12, sr, SIDE_FILL);
+    ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     // Search opens as a round button.
     bool searching = a->page == SEARCH;
     feedback(a, FOCUS, 1, cx - 20, 24, 40, 40, 20);
@@ -1348,7 +1378,10 @@ static void sidebar(struct app *a, int w, int h) {
         return;
     }
     int sw = side_width(a, w), bottom = h - 112, left = 24, width = sw - 24;
-    glass(a, 12, 12, sw, bottom - 12, 27, SIDE_FILL);
+    int sr = editorial_radius(a, 8);
+    glass(a, 12, 12, sw, bottom - 12, sr, SIDE_FILL);
+    ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
+    accent_bar(a, 12, 12, 54);
     // With the window controls on the left, they take the sidebar's top.
     int shift = 0;
     if (controls_left(a)) {
@@ -1370,16 +1403,17 @@ static void sidebar(struct app *a, int w, int h) {
         // A group's heading shows above its first shown item.
         unsigned group = hidden >> (i & ~3) & 15, earlier = (1u << (i % 4)) - 1;
         if ((group & earlier) == earlier)
-            y = section(a, left, y + (y > 72 + shift ? 8 : 0), width, i < 4 ? "Apple Music" : "Library");
+            y = section(a, left, y + (y > 72 + shift ? 8 : 0), width,
+                        i < 4 ? "01 · APPLE MUSIC" : "02 · LIBRARY");
         bool active = a->page == places[i];
         placed |= active;
         side(a, left, width, y, gap, glyphs[i], labels[i], TAB, places[i], active);
         y += gap;
     }
     int foot = bottom - 54;
-    y = section(a, left, y + 8, width, "Playlists");
-    reg(a, left, y - 21, width - 40, 21, PLAYLIST_LIST, 0);
-    tool(a, left + width - 16, y - 12, ICON_PLUS, GRAY, COMMAND, CMD_ADD);
+    y = section(a, left, y + 8, width, "03 · PLAYLISTS");
+    reg(a, left, y - 23, width - 40, 23, PLAYLIST_LIST, 0);
+    tool(a, left + width - 16, y - 10, ICON_PLUS, GRAY, COMMAND, CMD_ADD);
     if (playlist_count(a)) {
         for (int i = 0; i < playlist_count(a) && y + gap <= foot; i++, y += gap) {
             bool active = a->page == PLAYLISTS && playlist_active(a) == i;
@@ -1388,10 +1422,11 @@ static void sidebar(struct app *a, int w, int h) {
         }
     } else if (y + gap <= foot)
         side(a, left, width, y, gap, ICON_PLUS, "New playlist", COMMAND, CMD_ADD, false);
-    // The account, the store region and preferences live at the foot.
+    // Hairline divider above account, region and preferences footer.
     const struct ff_state *f = firefox_state(a->ff);
     bool authorized = f && f->authorized;
     int fy = bottom - 50;
+    rule_h(a, left, fy - 5, width, RULE_SOFT);
     feedback(a, LOGIN, 0, left, fy, width - 86, 40, 20);
     box(a, left + 4, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
     icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? DARK : a->offline ? GRAY : WHITE);
@@ -1417,10 +1452,12 @@ struct control {
 };
 static int capsule(struct app *a, int x, int y, const struct control *c, int n) {
     int width = n * 36 + 8;
+    int r = editorial_radius(a, 5);
     if (a->glass)
-        glass(a, x, y, width, 37, 19, PANEL_FILL);
+        glass(a, x, y, width, 37, r, PANEL_FILL);
     else
-        box(a, x, y, width, 37, 19, PAINT(TEXT_INK, 30));
+        box(a, x, y, width, 37, r, PAINT(TEXT_INK, 26));
+    ring(a, x, y, width, 37, r, 1, RULE_SOFT);
     for (int i = 0; i < n; i++)
         tool(a, x + 22 + 36 * i, y + 18, c[i].icon,
              c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
@@ -1511,11 +1548,13 @@ static void hero(struct app *a, int x, int w, int h, int offset, const struct so
     const uint32_t *im = panorama(a, s, &edge);
     int left = pixels(a, x), top = pixels(a, 78 - offset);
     int W = clamp(pixels(a, w), 0, (int)a->width - left);
-    int H = pixels(a, h), R = pixels(a, 22);
+    int H = pixels(a, h), R = pixels(a, 4);
     int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
     int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
     struct hero_job job = {a, im, edge, left, top, W, H, R, start};
     record(a, hero_rows, &job, sizeof job, top + start, end - start);
+    ring(a, x, 78 - offset, w, h, 4, 1, RULE_STRONG);
+    accent_bar(a, x, 78 - offset, clamp(w / 7, 56, 96));
 }
 // Columns of a song list, shared by its rows and their titles. Wide lists
 // make room for the album when the songs name one.
@@ -1537,12 +1576,12 @@ static struct track_cols track_cols(const struct list *l, int x, int end) {
 }
 static void column_titles(struct app *a, int x, int end, int y) {
     struct track_cols c = track_cols(&a->tabs[a->page], x, end);
-    text(a, x + 22, y + 18, 20, 12, GRAY, "#", true);
-    text(a, c.title, y + 18, c.artist - c.title - 11, 12, GRAY, "Title", true);
-    text(a, c.artist, y + 18, 90, 12, GRAY, "Artist", true);
-    if (c.album) text(a, c.album, y + 18, 90, 12, GRAY, "Album", true);
-    if (c.timed) text(a, c.time, y + 18, 60, 12, GRAY, "Time", true);
-    box(a, x - 7, y + 27, end - x + 14, 1, 0, FAINT);
+    text_tab(a, x + 16, y + 18, 32, 10, GRAY, "N°", true);
+    text(a, c.title, y + 18, c.artist - c.title - 11, 10, GRAY, "TITLE", true);
+    text(a, c.artist, y + 18, 90, 10, GRAY, "ARTIST", true);
+    if (c.album) text(a, c.album, y + 18, 90, 10, GRAY, "ALBUM", true);
+    if (c.timed) text(a, c.time, y + 18, 60, 10, GRAY, "TIME", true);
+    rule_h(a, x - 7, y + 27, end - x + 14, RULE_STRONG);
 }
 static void draw_rows(struct app *a, int x, int end, int start, int first, int count) {
     const struct list *l = &a->tabs[a->page];
@@ -1555,23 +1594,27 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         bool active = a->have_song && (a->page == QUEUE ? idx == a->queue_index
                                                         : ((s->path && s->path == a->current.path) ||
                                                            (*s->id && !strcmp(s->id, a->current.id))));
-        if (idx == l->selected || active)
-            box(a, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, 14,
-                active ? (LIME & 0xffffffu) | 30u << 24 : FAINT);
-        feedback(a, ROW, idx, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, 14);
+        int rh = compact ? 46 : 56, ry = y - (compact ? 1 : 6);
+        if (idx == l->selected || active) {
+            box(a, x - 7, ry, w + 14, rh, 2,
+                active ? (LIME & 0xffffffu) | 22u << 24 : FAINT);
+            if (active) box(a, x - 7, ry + 6, 2, rh - 12, 0, LIME);
+        }
+        feedback(a, ROW, idx, x - 7, ry, w + 14, rh, 2);
+        rule_h(a, x - 7, ry + rh, w + 14, PAINT(TEXT_INK, CONTRAST ? 28 : 13));
         char num[16], duration[16] = "";
-        snprintf(num, sizeof num, "%d", idx + 1);
-        text(a, x + 30 - 8 * (int)strlen(num), y + 27, 32, 13, active ? LIME : GRAY, num, false);
+        snprintf(num, sizeof num, "%02d", idx + 1);
+        text_tab(a, x + 10, y + 27, 26, 12, active ? LIME : GRAY, num, active);
         art(a, s, x + 38, y, 44, idx);
-        text(a, c.title, y + 28, c.artist - c.title - 11, 16, active ? LIME : WHITE, s->name, true);
-        text(a, c.artist, y + 27, (c.album ? c.album - 16 : c.time - 7) - c.artist, 14, GRAY, s->artist, false);
-        if (c.album) text(a, c.album, y + 27, c.time - 16 - c.album, 14, GRAY, s->album, false);
-        reg(a, x - 7, y - (compact ? 1 : 6), w + 14, compact ? 46 : 56, ROW, idx);
+        text(a, c.title, y + 28, c.artist - c.title - 11, 15, active ? LIME : WHITE, s->name, true);
+        text(a, c.artist, y + 27, (c.album ? c.album - 16 : c.time - 7) - c.artist, 13, GRAY, s->artist, false);
+        if (c.album) text(a, c.album, y + 27, c.time - 16 - c.album, 13, GRAY, s->album, false);
+        reg(a, x - 7, ry, w + 14, rh, ROW, idx);
         if (s->duration > 0)
             stamp(duration, s->duration);
         else if (!strncmp(s->id, "ra.", 3))
-            COPY(duration, "Live");
-        text(a, c.time, y + 27, 53, 13, GRAY, duration, false);
+            COPY(duration, "LIVE");
+        text_tab(a, c.time, y + 27, 53, 12, GRAY, duration, false);
         if (*s->collection)
             tool(a, end - 12, y + 22, ICON_RIGHT, WHITE, ROW, idx);
         else {
@@ -1603,8 +1646,8 @@ static void spotlight(struct app *a, int x, int end, int tall, int offset) {
     hero(a, x, w, tall, offset, s);
     char caption[120], place[40];
     country(a, place);
-    snprintf(caption, sizeof caption, "No. %d in %s", index + 1, place);
-    text(a, x + 30, 121 - offset, w - 80, 13, RGBA(200, 198, 206, 255), caption, false);
+    snprintf(caption, sizeof caption, "N° %02d · %s", index + 1, place);
+    text_tab(a, x + 30, 121 - offset, w - 80, 11, RGBA(214, 210, 218, 255), caption, true);
     int font = clamp((int)fminf(w * .05f, tall * .18f), 28, 60);
     int tx = x + 30, tw = (int)(w * .53f);
     char title[256];
@@ -1627,17 +1670,18 @@ static void spotlight(struct app *a, int x, int end, int tall, int offset) {
     text(a, tx, base + font / 2 + 15, tw, clamp(font / 2, 15, 24), RGBA(226, 214, 227, 255), s->artist,
          true);
     int y = 78 + tall - offset - (tall >= 315 ? 62 : 43);
-    box(a, tx, y - 22, 45, 45, 23, (a->controls->theme.light ? PORT_PEAR : LIME));
-    tool(a, tx + 23, y, ICON_PLAY, RGBA(17, 23, 13, 255), ROW, index);
-    tool(a, tx + 75, y, ICON_HEART,
+    box(a, tx, y - 20, 42, 42, 4, (a->controls->theme.light ? PORT_PEAR : LIME));
+    tool(a, tx + 21, y + 1, ICON_PLAY, RGBA(17, 23, 13, 255), ROW, index);
+    tool(a, tx + 72, y + 1, ICON_HEART,
          s->favorite ? (a->controls->theme.light ? PORT_PEAR : LIME) : 0xffd2ccd7u, FAVORITE, index);
-    tool(a, tx + 122, y, ICON_DOWNLOAD, 0xffd2ccd7u, SAVE_COPY, index);
-    tool(a, tx + 169, y, ICON_MORE, 0xfffdfaf9u, TRACK_MENU, index);
-    box(a, end - 158, y - 5, 128, 42, 21, RGBA(18, 18, 22, 205));
+    tool(a, tx + 119, y + 1, ICON_DOWNLOAD, 0xffd2ccd7u, SAVE_COPY, index);
+    tool(a, tx + 166, y + 1, ICON_MORE, 0xfffdfaf9u, TRACK_MENU, index);
+    box(a, end - 158, y - 4, 128, 40, 4, RGBA(16, 16, 20, 210));
+    ring(a, end - 158, y - 4, 128, 40, 4, 1, RGBA(255, 255, 255, 58));
     tool(a, end - 139, y + 16, ICON_LEFT, 0xfffdfaf9u, FEATURE, -1);
     int total = clamp(l->n, 1, 5);
-    snprintf(caption, sizeof caption, "%d of %d", index + 1, total);
-    text(a, end - 111, y + 21, 56, 13, 0xfffdfaf9u, caption, false);
+    snprintf(caption, sizeof caption, "%02d · %02d", index + 1, total);
+    text_tab(a, end - 117, y + 20, 62, 12, 0xfffdfaf9u, caption, true);
     tool(a, end - 49, y + 16, ICON_RIGHT, 0xfffdfaf9u, FEATURE, 1);
 }
 // At integral zoom the pixels still visible in the banner can move in place.
@@ -1758,10 +1802,13 @@ static void discover(struct app *a, int x, int end, int h) {
     country(a, place);
     snprintf(title, sizeof title, "Top songs in %s", place);
     // Bold 32 px runs about 18 px a character. Drop the place before it clips.
-    int heading_px = a->controls->view.small_titles ? 26 : 32;
-    text(a, x, y, w - 150, heading_px, WHITE,
-         (int)strlen(title) * heading_px * 9 / 16 <= w - 150 ? title : "Top songs", true);
-    text(a, end - 92, y - 4, 84, 14, GRAY, "See all 50", false);
+    int heading_px = a->controls->view.small_titles ? 24 : 30;
+    rule_h(a, x, y - heading_px - 6, w, RULE_SOFT);
+    accent_bar(a, x, y - heading_px - 6, 56);
+    text_tab(a, x, y, 30, 12, LIME, "01", true);
+    text(a, x + 28, y, w - 178, heading_px, WHITE,
+         (int)strlen(title) * heading_px * 9 / 16 <= w - 178 ? title : "Top songs", true);
+    text(a, end - 92, y - 4, 84, 12, GRAY, "SEE ALL 50", true);
     tool(a, end - 8, y - 9, ICON_RIGHT, GRAY, TAB, TOP);
     reg(a, end - 112, y - 27, 112, 38, TAB, TOP);
     y += 23;
@@ -1775,8 +1822,11 @@ static void discover(struct app *a, int x, int end, int h) {
         tool(a, left + size - 16, y + size + 28, ICON_DOWNLOAD, GRAY, SAVE_COPY, j);
     }
     if (l->n > num + 1) {
-        text(a, x, more + remaining, w, a->controls->view.small_titles ? 24 : 30, WHITE, "Also in the Top 50",
-             true);
+        int mh = a->controls->view.small_titles ? 22 : 28;
+        rule_h(a, x, more + remaining - mh - 4, w, RULE_SOFT);
+        accent_bar(a, x, more + remaining - mh - 4, 56);
+        text_tab(a, x, more + remaining, 30, 12, LIME, "02", true);
+        text(a, x + 28, more + remaining, w - 28, mh, WHITE, "Also in the Top 50", true);
         int travel = offset - collapse;
         g->clip_top = row_top + remaining;
         if (g->clip_top < bottom) {
@@ -1831,15 +1881,8 @@ static void sweep_rows(void *ctx, int from, int to) {
 }
 // Advance of [s, stop) at a device font size, as text() lays it out.
 static int advance(struct app *a, const char *s, const char *stop, int size) {
-    int pen = 0;
-    while (s < stop && *s) {
-        unsigned c = codepoint(&s);
-        if (c < 32) continue;
-        const struct glyph *gl = glyph(a, c, size, true, -1);
-        if (!gl) break;
-        if (!gl->missing) pen += gl->advance;
-    }
-    return pen;
+    if (!s || stop <= s) return 0;
+    return text_shape(a->ui->te, s, (size_t)(stop - s), size, true, false)->width;
 }
 struct sweep {
     int lit, edge, bright, dim, fade[4];
@@ -1849,26 +1892,28 @@ struct sweep {
 static void sweep_text(struct app *a, int left, int baseline, const char *s, const char *stop, int size,
                        const struct sweep *k) {
     struct graphics *g = a->ui;
+    if (!s || stop <= s) return;
     int top = pixels(a, g->clip_top), bottom = g->clip_bottom ? pixels(a, g->clip_bottom) : (int)a->height;
     if (bottom > (int)a->height) bottom = (int)a->height;
+    const struct shaped_run *run = text_shape(g->te, s, (size_t)(stop - s), size, true, false);
     int pen = left;
-    while (s < stop && *s) {
-        unsigned c = codepoint(&s);
-        if (c < 32) continue;
-        const struct glyph *gl = glyph(a, c, size, true, -1);
+    for (int i = 0; i < run->count; i++) {
+        const struct shaped_glyph *sg = &run->glyphs[i];
+        const struct glyph *gl = glyph_by_id(a, sg->gid, size, true, sg->face, false);
         if (!gl) break;
-        if (gl->missing) continue;
-        int x0 = pen + gl->left, y0 = baseline - gl->top;
-        int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
-        if (x0 + i1 > (int)a->width) i1 = (int)a->width - x0;
-        int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
-        if (i0 < i1 && j0 < j1) {
-            struct sweep_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0, gl->width,
-                                  i0, i1, j0, k->lit - (pen - left) - gl->left, k->edge, k->bright,
-                                  k->dim, {k->fade[0], k->fade[1], k->fade[2], k->fade[3]}, k->color};
-            record(a, sweep_rows, &m, sizeof m, y0 + j0, j1 - j0);
+        if (!gl->missing && gl->width && gl->rows) {
+            int x0 = pen + sg->x_off + gl->left, y0 = baseline - sg->y_off - gl->top;
+            int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
+            if (x0 + i1 > (int)a->width) i1 = (int)a->width - x0;
+            int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
+            if (i0 < i1 && j0 < j1) {
+                struct sweep_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0, gl->width,
+                                      i0, i1, j0, k->lit - (pen + sg->x_off - left) - gl->left, k->edge, k->bright,
+                                      k->dim, {k->fade[0], k->fade[1], k->fade[2], k->fade[3]}, k->color};
+                record(a, sweep_rows, &m, sizeof m, y0 + j0, j1 - j0);
+            }
         }
-        pen += gl->advance;
+        pen += sg->x_adv;
     }
 }
 enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6, LAID = 8192 };
@@ -1908,6 +1953,7 @@ static double verse_end(const struct app *a, int i) {
     return next > 0 ? next : a->duration > 0 ? a->duration : lyrics_time(a, i) + 4;
 }
 // Wraps text into rows no wider than width and returns how many it took.
+// Supports space-less scripts (Thai, Japanese, Chinese, Lao, Khmer) cleanly at cluster boundaries.
 static int wrap_rows(struct app *a, const char *s, int width, int size, int *rows) {
     int count = 0;
     while (*s == ' ') s++;
@@ -1917,6 +1963,25 @@ static int wrap_rows(struct app *a, const char *s, int width, int size, int *row
             const char *end = q;
             while (*end && *end != ' ') end++;
             if (fit && advance(a, s, end, size) > width) break;
+            if (!fit && advance(a, s, end, size) > width) {
+                // Single long token (e.g. Thai or CJK sentence without spaces): break at UTF-8/cluster boundary.
+                const struct shaped_run *r = text_shape(a->ui->te, s, (size_t)(end - s), size, true, false);
+                size_t cut = 0;
+                int acc = 0;
+                for (int i = 0; i < r->count; i++) {
+                    acc += r->glyphs[i].x_adv;
+                    if (acc > width && cut > 0) break;
+                    if (i + 1 < r->count && r->glyphs[i + 1].cluster != r->glyphs[i].cluster)
+                        cut = r->glyphs[i + 1].cluster;
+                }
+                if (!cut) {
+                    const char *t = s;
+                    codepoint(&t);
+                    cut = (size_t)(t - s);
+                }
+                fit = s + cut;
+                break;
+            }
             fit = end;
             while (*end == ' ') end++;
             if (!*end) break;
@@ -2350,58 +2415,60 @@ static inline float glyph_px(const unsigned char *bits, int w, int h, int x, int
 // the pen's scale and move. Fill positions count from left.
 static void ink_text(struct app *a, struct ink *k, int left, int baseline, const char *s, const char *e, int size,
                      const struct pen *p) {
+    if (!s || e <= s) return;
     const unsigned char *atlas = a->ui->glyphs->pixels;
     float sc = p->scale > .05f ? p->scale : .05f, inv = 1 / sc;
+    const struct shaped_run *run = text_shape(a->ui->te, s, (size_t)(e - s), size, true, false);
     int pen = 0;
-    while (s < e && *s) {
-        unsigned c = codepoint(&s);
-        if (c < 32) continue;
-        const struct glyph *gl = glyph(a, c, size, true, -1);
+    for (int gi = 0; gi < run->count; gi++) {
+        const struct shaped_glyph *sg = &run->glyphs[gi];
+        const struct glyph *gl = glyph_by_id(a, sg->gid, size, true, sg->face, false);
         if (!gl) break;
-        if (gl->missing) continue;
-        const unsigned char *bits = atlas + gl->offset;
-        int gw = gl->width, gh = gl->rows, from = pen + gl->left;
-        float gx = (float)(left + from), gy = (float)(baseline - gl->top);
-        float x0 = gx * sc + p->ox, y0 = gy * sc + p->oy;
-        int i0 = (int)floorf(x0), i1 = (int)ceilf(x0 + gw * sc) + 1, j0 = (int)floorf(y0), j1 = (int)ceilf(y0 + gh * sc) + 1;
-        if (i0 < 0) i0 = 0;
-        if (j0 < 0) j0 = 0;
-        if (i1 > k->w) i1 = k->w;
-        if (j1 > k->h) j1 = k->h;
-        ink_touch(k, i0, j0, i1, j1);
-        // Per column: its two source taps, their weight and the fill's alpha.
-        enum { SPAN = 640 };
-        short tap[SPAN];
-        unsigned char wx[SPAN], fill[SPAN];
-        if (i1 - i0 > SPAN) i1 = i0 + SPAN;
-        for (int i = i0; i < i1; i++) {
-            float u = (i + .5f - x0) * inv - .5f;
-            int ux = (int)floorf(u);
-            tap[i - i0] = (short)(ux < -1 ? -2 : ux >= gw ? -2 : ux);
-            wx[i - i0] = (unsigned char)((u - ux) * 255 + .5f);
-            int t = from + (int)lroundf(u) - p->lit;
-            fill[i - i0] = (unsigned char)(t <= 0 ? p->bright : t >= p->edge ? p->dim : p->bright + (p->dim - p->bright) * t / p->edge);
-        }
-        for (int j = j0; j < j1; j++) {
-            float v = (j + .5f - y0) * inv - .5f;
-            int vy = (int)floorf(v);
-            if (vy < -1 || vy >= gh) continue;
-            int fy = (int)((v - vy) * 255 + .5f);
-            const unsigned char *r0 = vy >= 0 ? bits + vy * gw : NULL, *r1 = vy + 1 < gh ? bits + (vy + 1) * gw : NULL;
-            unsigned char *row = k->px + (size_t)j * k->w;
+        if (!gl->missing && gl->width && gl->rows) {
+            const unsigned char *bits = atlas + gl->offset;
+            int gw = gl->width, gh = gl->rows, from = pen + sg->x_off + gl->left;
+            float gx = (float)(left + from), gy = (float)(baseline - sg->y_off - gl->top);
+            float x0 = gx * sc + p->ox, y0 = gy * sc + p->oy;
+            int i0 = (int)floorf(x0), i1 = (int)ceilf(x0 + gw * sc) + 1, j0 = (int)floorf(y0), j1 = (int)ceilf(y0 + gh * sc) + 1;
+            if (i0 < 0) i0 = 0;
+            if (j0 < 0) j0 = 0;
+            if (i1 > k->w) i1 = k->w;
+            if (j1 > k->h) j1 = k->h;
+            ink_touch(k, i0, j0, i1, j1);
+            // Per column: its two source taps, their weight and the fill's alpha.
+            enum { SPAN = 640 };
+            short tap[SPAN];
+            unsigned char wx[SPAN], fill[SPAN];
+            if (i1 - i0 > SPAN) i1 = i0 + SPAN;
             for (int i = i0; i < i1; i++) {
-                int ux = tap[i - i0];
-                if (ux == -2) continue;
-                int fx = wx[i - i0];
-                int t0 = r0 ? ((ux >= 0 ? r0[ux] : 0) * (255 - fx) + (ux + 1 < gw ? r0[ux + 1] : 0) * fx) : 0;
-                int t1 = r1 ? ((ux >= 0 ? r1[ux] : 0) * (255 - fx) + (ux + 1 < gw ? r1[ux + 1] : 0) * fx) : 0;
-                int cov = (t0 * (255 - fy) + t1 * fy) / 65025;
-                if (cov < 1) continue;
-                int add = (cov * fill[i - i0] + 127) / 255;
-                row[i] = (unsigned char)(row[i] + add - row[i] * add / 255);
+                float u = (i + .5f - x0) * inv - .5f;
+                int ux = (int)floorf(u);
+                tap[i - i0] = (short)(ux < -1 ? -2 : ux >= gw ? -2 : ux);
+                wx[i - i0] = (unsigned char)((u - ux) * 255 + .5f);
+                int t = from + (int)lroundf(u) - p->lit;
+                fill[i - i0] = (unsigned char)(t <= 0 ? p->bright : t >= p->edge ? p->dim : p->bright + (p->dim - p->bright) * t / p->edge);
+            }
+            for (int j = j0; j < j1; j++) {
+                float v = (j + .5f - y0) * inv - .5f;
+                int vy = (int)floorf(v);
+                if (vy < -1 || vy >= gh) continue;
+                int fy = (int)((v - vy) * 255 + .5f);
+                const unsigned char *r0 = vy >= 0 ? bits + vy * gw : NULL, *r1 = vy + 1 < gh ? bits + (vy + 1) * gw : NULL;
+                unsigned char *row = k->px + (size_t)j * k->w;
+                for (int i = i0; i < i1; i++) {
+                    int ux = tap[i - i0];
+                    if (ux == -2) continue;
+                    int fx = wx[i - i0];
+                    int t0 = r0 ? ((ux >= 0 ? r0[ux] : 0) * (255 - fx) + (ux + 1 < gw ? r0[ux + 1] : 0) * fx) : 0;
+                    int t1 = r1 ? ((ux >= 0 ? r1[ux] : 0) * (255 - fx) + (ux + 1 < gw ? r1[ux + 1] : 0) * fx) : 0;
+                    int cov = (t0 * (255 - fy) + t1 * fy) / 65025;
+                    if (cov < 1) continue;
+                    int add = (cov * fill[i - i0] + 127) / 255;
+                    row[i] = (unsigned char)(row[i] + add - row[i] * add / 255);
+                }
             }
         }
-        pen += gl->advance;
+        pen += sg->x_adv;
     }
 }
 // A filled disc, antialiased over its edge pixel.
@@ -3173,8 +3240,7 @@ static void sheet(struct app *a, int w, int h) {
     a->nhits = 0;
     box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
     reg(a, 0, 0, w, h, DISMISS, 0);
-    // Rows sit 22 px inside the sheet, so their corners follow its curve.
-    int outer = a->glass ? clamp(30 * a->roundness / 50, 0, 45) : 26, inner = clamp(outer - 22, 6, 14);
+    int outer = editorial_radius(a, 6), inner = 3;
     if (a->glass) {
         int r = outer;
         lens(a, x, y, panel, high, r, 1.f, true);
@@ -3183,12 +3249,15 @@ static void sheet(struct app *a, int w, int h) {
         int alpha = 253 - a->intensity * (c->theme.light ? 52 : 116) / 100;
         tile_layer(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha), NULL, 0, 0, true);
         glint(a, x, y, panel, high, r, 128);
+        ring(a, x, y, panel, high, r, 1, RULE_STRONG);
     } else {
-        box(a, x, y, panel, high, 26, RGBA(144, 146, 145, 241));
-        box(a, x + 1, y + 1, panel - 2, high - 2, 25, PAINT(PANEL_FILL, 252));
+        box(a, x, y, panel, high, outer, RULE_STRONG);
+        box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
     }
+    accent_bar(a, x + 1, y + 1, 76);
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
-    text(a, x + 25, y + 49, panel - 94, 29, WHITE, c->title, true);
+    text(a, x + 25, y + 49, panel - 94, 27, WHITE, c->title, true);
+    rule_h(a, x + 24, y + 60, panel - 48, RULE_SOFT);
     tool(a, x + panel - 37, y + 37, ICON_CLOSE, WHITE, DISMISS, 0);
     if (c->editing) {
         reg(a, x + 24, y + 67, panel - 48, 45, PANEL_BLOCK, 1);
@@ -3352,31 +3421,34 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
     bool corner = a->controls->view.header_right && tw >= pills + 320;
     int by = corner ? y + s : y + s - 40;
     int font = a->controls->view.small_titles ? clamp(tw / 18, 24, 30) : clamp(tw / 14, 28, 44);
-    text(a, tx, by - 42 - font - 8, tw, 12, GRAY, kind, true);
+    accent_bar(a, tx, by - 42 - font - 22, 56);
+    text(a, tx, by - 42 - font - 8, tw, 11, GRAY, kind, true);
     text(a, tx, by - 42, tw, font, WHITE, title, true);
-    text(a, tx, by - 16, tw, 14, GRAY, detail, false);
+    text_tab(a, tx, by - 16, tw, 13, GRAY, detail, false);
     if (corner) {
         int px = end - 92, sx = end - 44;
-        box(a, px, y - 3, 44, 44, 22, LIME);
-        feedback(a, ROW, 0, px, y - 3, 44, 44, 22);
+        box(a, px, y - 3, 44, 44, 4, LIME);
+        feedback(a, ROW, 0, px, y - 3, 44, 44, 4);
         icon(a, px + 23, y + 19, 18, ICON_PLAY, DARK);
         reg(a, px, y - 3, 44, 44, ROW, 0);
-        box(a, sx, y - 3, 44, 44, 22, PAINT(TEXT_INK, a->glass ? 24 : 32));
-        feedback(a, SHUFFLE_PLAY, 0, sx, y - 3, 44, 44, 22);
+        box(a, sx, y - 3, 44, 44, 4, PAINT(TEXT_INK, a->glass ? 20 : 28));
+        ring(a, sx, y - 3, 44, 44, 4, 1, RULE_STRONG);
+        feedback(a, SHUFFLE_PLAY, 0, sx, y - 3, 44, 44, 4);
         icon(a, sx + 22, y + 19, 18, ICON_SHUFFLE, LIME);
         reg(a, sx, y - 3, 44, 44, SHUFFLE_PLAY, 0);
         end -= 104;
     }
     // Play from the top, or shuffle the whole list.
     if (!corner) {
-        box(a, tx, by, 112, 40, 20, LIME);
-        feedback(a, ROW, 0, tx, by, 112, 40, 20);
+        box(a, tx, by, 112, 40, 4, LIME);
+        feedback(a, ROW, 0, tx, by, 112, 40, 4);
         icon(a, tx + 28, by + 20, 17, ICON_PLAY, DARK);
         text(a, tx + 46, by + 26, 56, 15, DARK, "Play", true);
         reg(a, tx, by, 112, 40, ROW, 0);
         int sx = tx + 124;
-        box(a, sx, by, 128, 40, 20, PAINT(TEXT_INK, a->glass ? 24 : 32));
-        feedback(a, SHUFFLE_PLAY, 0, sx, by, 128, 40, 20);
+        box(a, sx, by, 128, 40, 4, PAINT(TEXT_INK, a->glass ? 20 : 28));
+        ring(a, sx, by, 128, 40, 4, 1, RULE_STRONG);
+        feedback(a, SHUFFLE_PLAY, 0, sx, by, 128, 40, 4);
         icon(a, sx + 28, by + 20, 17, ICON_SHUFFLE, LIME);
         text(a, sx + 46, by + 26, 74, 15, WHITE, "Shuffle", true);
         reg(a, sx, by, 128, 40, SHUFFLE_PLAY, 0);
@@ -3451,7 +3523,9 @@ static void tracks(struct app *a, int x, int end, int h) {
     if (a->page == PLAYLISTS && playlist_active(a) >= 0) title = playlist_name(a, playlist_active(a));
     int tw = w - 152;
     if (a->page == LIBRARY) tw -= 125;
+    accent_bar(a, x, 92, 64);
     text(a, x, 135, tw, a->controls->view.small_titles ? 28 : tw < 320 ? 31 : 43, WHITE, title, true);
+    rule_h(a, x - 7, 144, w + 14, RULE_SOFT);
     switch (a->page) {
     case LIBRARY:
         pill(a, end - 241, 102, 109, "Collections", LIBRARY_LIST, 0);
