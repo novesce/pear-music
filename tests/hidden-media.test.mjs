@@ -85,7 +85,7 @@ function page({ domain = origin, frame = false, popup = false, early = false } =
     window.top = frame ? {} : window;
     if (popup) window.opener = {};
     const install = () => run({ location: { origin: domain }, window, document,
-        MutationObserver, HTMLVideoElement, HTMLMediaElement, Element });
+        MutationObserver, HTMLVideoElement, HTMLMediaElement, Element, URL });
     const attr = (target, attributeName) => ({ type: 'attributes', target, attributeName });
     const added = (...addedNodes) => ({ type: 'childList', addedNodes });
     const nativePlay = HTMLMediaElement.prototype.play;
@@ -190,3 +190,76 @@ for (const early of [false, true]) {
         assert.equal(policy.content, 'img-src data: blob:; font-src data:');
     });
 }
+
+test('extract safe Apple motion cover URL and poster only when pearMotion is enabled', () => {
+    const observers = new Map();
+    class MutationObserver {
+        constructor(cb) { this.cb = cb; }
+        observe(node) { if (!observers.has(node)) observers.set(node, new Set()); observers.get(node).add(this.cb); }
+        disconnect() {}
+    }
+    class Element {
+        nodeType = 1; children = []; attributes = new Map();
+        constructor(name) { this.localName = name; }
+        get childElementCount() { return this.children.length; }
+        append(child) { child.parentNode = this; this.children.push(child); return child; }
+        prepend(...children) { this.children.unshift(...children); }
+        setAttribute(k, v) { this.attributes.set(k, v); }
+        getAttribute(k) { return this.attributes.get(k) ?? null; }
+        removeAttribute(k) { this.attributes.delete(k); }
+        hasAttribute(k) { return this.attributes.has(k); }
+        addEventListener() {}
+        attachShadow(o) { return Object.assign(new Element('root'), o); }
+        querySelectorAll() { return []; }
+    }
+    class HTMLMediaElement extends Element {
+        paused = true;
+        get src() { return this.attributes.get('src') || ''; }
+        set src(u) { this.attributes.set('src', u); }
+        get srcObject() { return null; }
+        set srcObject(_) {}
+        get autoplay() { return false; }
+        set autoplay(_) {}
+        async play() {}
+        pause() {}
+        load() {}
+    }
+    class HTMLVideoElement extends HTMLMediaElement {
+        constructor() { super('video'); }
+        set poster(u) { this.attributes.set('poster', u); }
+    }
+    const document = new Element('document');
+    const html = document.documentElement = document.append(new Element('html'));
+    html.style = { setProperty() {} };
+    document.head = html.append(new Element('head'));
+    document.createElement = name => new Element(name);
+    const window = {}; window.top = window;
+    const editorialVideo = {
+        motionDetailSquare: {
+            video: 'https://mvod.itunes.apple.com/itunes-assets/Video126/v4/demo.m3u8',
+            previewFrame: { url: 'https://is1-ssl.mzstatic.com/image/thumb/cover/{w}x{h}.jpg' }
+        }
+    };
+    const ctx = {
+        location: { origin }, window, document, MutationObserver, HTMLVideoElement,
+        HTMLMediaElement, Element, URL,
+        MusicKit: { getInstance: () => ({ nowPlayingItem: { attributes: { editorialVideo } } }) }
+    };
+    run(ctx);
+    assert.deepEqual({ ...ctx.pearMotion.read() }, { url: '', poster: '' });
+
+    ctx.pearMotion.enabled = true;
+    const v = new HTMLVideoElement();
+    v.src = 'https://evil.example.com/blocked.mp4';
+    assert.equal(ctx.pearMotion.url, '');
+    v.src = 'https://is1-ssl.mzstatic.com/image/thumb/clip.mp4';
+    v.poster = 'https://is1-ssl.mzstatic.com/image/thumb/poster.jpg';
+    assert.equal(v.src, ''); // video element itself still stays quiet in hidden Firefox tab
+    assert.equal(ctx.pearMotion.url, 'https://is1-ssl.mzstatic.com/image/thumb/clip.mp4');
+    assert.equal(ctx.pearMotion.poster, 'https://is1-ssl.mzstatic.com/image/thumb/poster.jpg');
+
+    // editorialVideo takes precedence with {w}x{h} expanded safely.
+    const meta = ctx.pearMotion.read();
+    assert.equal(meta.url, 'https://mvod.itunes.apple.com/itunes-assets/Video126/v4/demo.m3u8');
+    assert.equal(meta.poster, 'https://is1-ssl.mzstatic.com/image/thumb/cover/600x600.jpg');
+});

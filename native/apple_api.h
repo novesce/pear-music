@@ -28,4 +28,15 @@ bool net_apple_get(struct app *, const char *url, int request, unsigned version,
 void net_apple_cancel(struct app *);
 void apple_api_received(struct app *, int request, unsigned version, long status, unsigned char *data,
                         size_t len);
+
+// Validated Apple Music rating ("Suggest Less" = -1, Love = 1, Clear = 0) and
+// private cloud playlist editing request builders (strictly scoped allowlist).
+bool apple_api_rating_request(const char *song_id, int rating, char *url_out, size_t url_cap,
+                              char *method_out, size_t method_cap, char *body_out, size_t body_cap);
+bool apple_api_playlist_rename_request(const char *playlist_id, const char *new_name, char *url_out,
+                                       size_t url_cap, char *body_out, size_t body_cap);
+bool apple_api_playlist_remove_request(const char *playlist_id, const char *track_id, char *url_out,
+                                       size_t url_cap);
+bool apple_api_playlist_reorder_request(const char *playlist_id, const char *const *track_ids, size_t count,
+                                        char *url_out, size_t url_cap, char *body_out, size_t body_cap);
 #endif

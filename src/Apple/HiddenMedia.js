@@ -32,7 +32,59 @@
     // playback of protected songs, radio and detached audio elements.
     const media = HTMLMediaElement.prototype;
     const setStream = Object.getOwnPropertyDescriptor(media, 'srcObject')?.set;
+    const safeMotionUrl = raw => {
+        if (typeof raw !== 'string' || raw.length < 16 || raw.length > 1024 || /[\s"'\\<>]/.test(raw))
+            return '';
+        try {
+            const u = new URL(raw.replaceAll('{w}', '600').replaceAll('{h}', '600'), location.origin);
+            if (u.protocol !== 'https:' || u.username || u.password || u.port) return '';
+            if (!/^([a-z0-9-]+\.)+(mzstatic|apple)\.com$/i.test(u.hostname)) return '';
+            return u.href;
+        } catch {
+            return '';
+        }
+    };
+    const motion = {
+        enabled: false,
+        url: '',
+        poster: '',
+        read() {
+            if (!this.enabled) return { url: '', poster: '' };
+            let url = this.url;
+            let poster = this.poster;
+            try {
+                const ev = globalThis.MusicKit?.getInstance?.()?.nowPlayingItem?.attributes?.editorialVideo;
+                if (ev && typeof ev === 'object') {
+                    const slot = ev.motionDetailSquare || ev.motionSquareVideo1x1 ||
+                        ev.motionDetailTall || ev.motionTallVideo3x4;
+                    if (slot && typeof slot === 'object') {
+                        const v = safeMotionUrl(slot.video);
+                        const p = safeMotionUrl(slot.previewFrame?.url || slot.poster);
+                        if (v) url = v;
+                        if (p) poster = p;
+                    }
+                }
+            } catch {}
+            return { url, poster };
+        }
+    };
+    if (!Object.hasOwn(globalThis, 'pearMotion')) {
+        Object.defineProperty(globalThis, 'pearMotion', { value: motion, configurable: true });
+    }
+    const captureMotion = (url, poster) => {
+        if (!motion.enabled) return;
+        const u = safeMotionUrl(url);
+        if (u) motion.url = u;
+        const p = safeMotionUrl(poster);
+        if (p) motion.poster = p;
+    };
     function discard(v) {
+        if (motion.enabled) {
+            captureMotion(v.getAttribute?.('src') || v.currentSrc, v.getAttribute?.('poster'));
+            for (const source of v.querySelectorAll('source[src]')) {
+                if (source.parentNode === v) captureMotion(source.getAttribute?.('src'), '');
+            }
+        }
         if (!v.paused) v.pause();
         if (v.srcObject) setStream?.call(v, null);
         if (v.preload !== 'none') v.preload = 'none';
@@ -55,13 +107,21 @@
     // avoids autoplay error handlers retrying animated covers.
     for (const key of ['src', 'srcObject', 'autoplay', 'poster']) {
         const prop = Object.getOwnPropertyDescriptor(key === 'poster' ? video : media, key);
-        if (prop?.configurable) Object.defineProperty(video, key, { ...prop, set() {} });
+        if (prop?.configurable) Object.defineProperty(video, key, {
+            ...prop,
+            set(value) {
+                if (key === 'src') captureMotion(value, '');
+                else if (key === 'poster') captureMotion('', value);
+            }
+        });
     }
     const method = value => ({ configurable: true, writable: true, value });
     Object.defineProperties(video, {
         play: method(async function () { discard(this); }),
         load: method(function () { discard(this); }),
         setAttribute: method(function (name, value) {
+            if (/^src$/i.test(name)) captureMotion(value, '');
+            else if (/^poster$/i.test(name)) captureMotion('', value);
             if (!/^(src|autoplay|poster)$/i.test(name)) Element.prototype.setAttribute.call(this, name, value);
         })
     });

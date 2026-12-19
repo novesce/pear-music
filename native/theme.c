@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panels.h"
+#include "desktop.h"
 #include <errno.h>
 #include <math.h>
 #include <poll.h>
@@ -47,7 +48,13 @@ void theme_apply(struct app *a) {
         v[i] = adjusted(raw[i], raw[WINDOW_FILL], 4.5, &ink, 1);
     v[TEXT_INK] = adjusted(raw[TEXT_INK], ink, 4.5, v + 1, 4);
     v[MUTED_INK] = adjusted(raw[MUTED_INK], ink, 3, v + 1, 4);
-    a->accent = v[0] = adjusted(raw[0], ink, 3, v + 1, 4);
+    uint32_t accent_src = raw[0];
+    uint32_t sys_argb = 0;
+    if (a->controls->view.follow_system_accent && desktop_accent_color(a->desktop, &sys_argb)) {
+        accent_src = 0xff000000u | ((sys_argb & 0xffu) << 16) | (sys_argb & 0xff00u) |
+                     ((sys_argb >> 16) & 0xffu);
+    }
+    a->accent = v[0] = adjusted(accent_src, ink, 3, v + 1, 4);
     a->dirty = true;
 }
 static bool parse_hex_color(const char *s, uint32_t *out) {

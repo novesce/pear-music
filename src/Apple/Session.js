@@ -8,6 +8,8 @@
     const [route, query = '', extra] = path.split('?');
     if (extra !== undefined || path.endsWith('?')) return fail(400);
     const number = /^[1-9][0-9]{0,19}$/;
+    const libSong = /^i\.[\w-]{1,126}$/;
+    const privatePlaylistRoute = /^\/v1\/me\/library\/playlists\/p\.[\w-]{1,126}$/;
     const playlistTracks = /^\/v1\/me\/library\/playlists\/p\.[\w-]{1,126}\/tracks$/;
     const playlists = '/v1/me/library/playlists';
     const favorites = '/v1/me/favorites';
@@ -40,6 +42,15 @@
         Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k));
     const tracks = list => only(list, 'data') && Array.isArray(list.data) && list.data.length > 0 &&
         list.data.every(t => only(t, 'type', 'id') && t.type === 'songs' && typeof t.id === 'string' && number.test(t.id));
+    const editableTracks = list => only(list, 'data') && Array.isArray(list.data) && list.data.length > 0 &&
+        list.data.length <= 100 && list.data.every(t => only(t, 'type', 'id') && typeof t.id === 'string' &&
+            ((t.type === 'songs' && number.test(t.id)) || (t.type === 'library-songs' && libSong.test(t.id))));
+    function renamePayload(obj) {
+        if (!only(obj, 'attributes')) return false;
+        const a = obj.attributes;
+        return only(a, 'name') && typeof a.name === 'string' && a.name.trim().length > 0 &&
+            a.name.length <= 120 && !/[\x00-\x1f\x7f-\x9f]/.test(a.name);
+    }
     function privatePlaylist(obj) {
         if (!only(obj, 'attributes') && !(only(obj, 'attributes', 'relationships') &&
             only(obj.relationships, 'tracks') && tracks(obj.relationships.tracks))) return false;
@@ -56,6 +67,24 @@
     } else if (route === '/v1/me/library') {
         if (method !== 'POST' || body !== null ||
             !/^ids%5B(songs|albums|music-videos)%5D=[1-9][0-9]{0,19}$/.test(query)) return fail(400);
+    } else if (method === 'PATCH' && privatePlaylistRoute.test(route)) {
+        if (query || typeof body !== 'string' || body.length > 4096) return fail(400);
+        let data;
+        try { data = JSON.parse(body); } catch { return fail(400); }
+        if (!renamePayload(data)) return fail(400);
+        fetchOptions.body = JSON.stringify(data);
+        fetchOptions.headers = {'Content-Type':'application/json'};
+    } else if (method === 'PUT' && playlistTracks.test(route)) {
+        if (query || typeof body !== 'string' || body.length > 1048576) return fail(400);
+        let data;
+        try { data = JSON.parse(body); } catch { return fail(400); }
+        if (!editableTracks(data)) return fail(400);
+        fetchOptions.body = JSON.stringify(data);
+        fetchOptions.headers = {'Content-Type':'application/json'};
+    } else if (method === 'DELETE' && playlistTracks.test(route)) {
+        if (body !== null ||
+            !(/^ids%5Bsongs%5D=[1-9][0-9]{0,19}$/.test(query) ||
+              /^ids%5Blibrary-songs%5D=i\.[\w-]{1,126}$/.test(query))) return fail(400);
     } else {
         if (method !== 'POST' || query || typeof body !== 'string' || body.length > 1048576) return fail(400);
         let data;
@@ -128,7 +157,8 @@
         // Never retry a mutation or follow an arbitrary response link.
         // The Apple Music page reads the HTTP method directly from options.
         // Keep the SDK's nested options too, without issuing a second write.
-        const options = route === favorites ? {method, fetchOptions} : {fetchOptions};
+        const options = (route === favorites || method === 'PATCH' || method === 'PUT' || method === 'DELETE')
+            ? {method, fetchOptions} : {fetchOptions};
         const result = await kit.api.music(route, params, options);
         if (!current()) return fail(401);
         const page = result?.data;

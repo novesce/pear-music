@@ -6,6 +6,8 @@
 #include "cider.h"
 #include "deeplink.h"
 #include "desktop.h"
+#include "a11y.h"
+#include "popover.h"
 #include "discord.h"
 #include "rpc.h"
 #include "scrobble.h"
@@ -347,6 +349,18 @@ void panel_menu(struct app *a, enum sheet page) {
         int scheme = desktop_color_scheme(a->desktop);
         option(a, ICON_SETTINGS, "OS color scheme",
                scheme == 1 ? "Prefer dark" : scheme == 2 ? "Prefer light" : "No preference", TEXT_ONLY, 0);
+        uint32_t sys_acc = 0;
+        if (desktop_accent_color(a->desktop, &sys_acc))
+            snprintf(buf, sizeof buf, "#%02X%02X%02X (%s)", (sys_acc >> 16) & 255u,
+                     (sys_acc >> 8) & 255u, sys_acc & 255u,
+                     c->view.follow_system_accent ? "following" : "available");
+        else
+            COPY(buf, "Not reported by portal");
+        option(a, ICON_SETTINGS, "OS accent color", buf, TEXT_ONLY, 0);
+        option(a, ICON_SETTINGS, "Tray mini popover",
+               popover_available(a->popover) ? "Wayland layer-shell ready" : "Mini-player fallback",
+               TEXT_ONLY, 0);
+        option(a, ICON_SETTINGS, "Accessibility (AT-SPI2)", a11y_status(a->a11y), TEXT_ONLY, 0);
         option(a, ICON_LINK, "Local RPC (127.0.0.1:10767)", rpc_status(a->rpc), TEXT_ONLY, 0);
         option(a, ICON_LINK, "Discord RPC", discord_status(a), TEXT_ONLY, 0);
         option(a, ICON_LINK, "Proxy", c->view.proxy_url[0] ? c->view.proxy_url : "None (direct)", TEXT_ONLY, 0);
@@ -361,6 +375,9 @@ void panel_menu(struct app *a, enum sheet page) {
         break;
     case DISCORD_CID_EDIT:
         text_entry(a, "Discord Client ID", "Numeric Discord Application ID (empty for Pear default)");
+        break;
+    case CLOUD_RENAME_LIST:
+        text_entry(a, "Rename Apple playlist", "New private playlist name");
         break;
     default:
         break;
@@ -629,12 +646,79 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
             COPY(a->status, "No Apple Music link for this track");
         break;
     }
+    case CLOUD_RENAME:
+        open_menu(a, CLOUD_RENAME_LIST);
+        break;
+    case CLOUD_REMOVE_TRACK:
+    case CLOUD_MOVE_UP:
+    case CLOUD_MOVE_DOWN: {
+        char pid[130] = {0};
+        if (a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12)) {
+            const char *p = a->library_route + 10;
+            const char *slash = strchr(p, '/');
+            size_t len = slash ? (size_t)(slash - p) : strlen(p);
+            if (len > 2 && len < sizeof pid) {
+                memcpy(pid, p, len);
+                pid[len] = 0;
+            }
+        }
+        struct list *l = &a->tabs[LIBRARY];
+        if (!pid[0] || c->row < 0 || c->row >= l->n) {
+            COPY(a->status, "Open an editable Apple playlist first");
+            break;
+        }
+        if (choice->op == CLOUD_REMOVE_TRACK) {
+            const char *tid = l->songs[c->row].id;
+            if (firefox_playlist_remove(a->ff, pid, tid)) {
+                memmove(&l->songs[c->row], &l->songs[c->row + 1],
+                        (size_t)(l->n - c->row - 1) * sizeof l->songs[0]);
+                l->n--;
+                if (l->selected >= l->n && l->n > 0) l->selected = l->n - 1;
+                COPY(a->status, "Removing track from Apple playlist…");
+            } else {
+                COPY(a->status, "Sign in to Apple Music to remove tracks");
+            }
+        } else {
+            int other = choice->op == CLOUD_MOVE_UP ? c->row - 1 : c->row + 1;
+            if (other < 0 || other >= l->n) break;
+            struct song tmp = l->songs[c->row];
+            l->songs[c->row] = l->songs[other];
+            l->songs[other] = tmp;
+            l->selected = other;
+            json_t *ids = json_array();
+            bool ok = ids != NULL;
+            for (int i = 0; ok && i < l->n && i < 100; i++)
+                if (!l->songs[i].id[0] || json_array_append_new(ids, json_string(l->songs[i].id))) ok = false;
+            if (ok && firefox_playlist_reorder(a->ff, pid, ids))
+                COPY(a->status, "Updating Apple playlist order…");
+            else
+                COPY(a->status, "Unable to reorder Apple playlist tracks");
+            json_decref(ids);
+        }
+        a->dirty = true;
+        break;
+    }
     case SUGGEST_LESS:
-        COPY(a->status, "Marked Suggest Less (Apple rating -1)");
-        if (a->controls && a->controls->target.favorite) heart(a, &c->target);
+        if (!song_id(c->target.id) || c->target.video || c->target.path)
+            COPY(a->status, "Choose an Apple Music song to rate");
+        else if (a->offline || !a->ff)
+            COPY(a->status, "Connect to Apple Music to rate songs");
+        else if (firefox_rate(a->ff, c->target.id, -1)) {
+            a->favorite_target = c->target;
+            COPY(a->status, "Marking Suggest Less on Apple Music…");
+        } else
+            COPY(a->status, "Sign in or wait for the previous rating to finish");
         break;
     case CLEAR_RATING:
-        COPY(a->status, "Rating cleared");
+        if (!song_id(c->target.id) || c->target.video || c->target.path)
+            COPY(a->status, "Choose an Apple Music song to clear rating");
+        else if (a->offline || !a->ff)
+            COPY(a->status, "Connect to Apple Music to clear ratings");
+        else if (firefox_rate(a->ff, c->target.id, 0)) {
+            a->favorite_target = c->target;
+            COPY(a->status, "Clearing Apple Music rating…");
+        } else
+            COPY(a->status, "Sign in or wait for the previous rating to finish");
         break;
     case ADD_APPLE_LIB:
         COPY(a->status, firefox_save(a->ff, c->target.id, c->target.video)

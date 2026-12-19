@@ -15,7 +15,9 @@ struct ff_state {
     char message[160], favorite_id[24];
     bool favorite_on, favorite_neutral;
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
+    char motion_url[768], motion_poster[768];
     unsigned favorite_seq, favorite_result;
+    int favorite_rating; // -1=suggest less, 0=none, 1=favorite
     int bitrate; // kbps of the AAC stream, when MusicKit reports it
     bool spatial; // the song plays as Apple's headphone mix of its Dolby Atmos master
 };
@@ -28,6 +30,8 @@ bool firefox_prepare(struct firefox *);
 void firefox_idle_policy(struct firefox *, bool quick);
 // Dolby Atmos songs as Apple's headphone mix, from the next song on.
 void firefox_spatial(struct firefox *, bool on);
+// Extract Apple editorial motion cover URL/poster when enabled (off under reduced motion).
+void firefox_motion_covers(struct firefox *, bool on);
 // Poll audio.currentTime every 60 ms while lyrics are visible and playing.
 void firefox_fast_poll(struct firefox *, bool active);
 const char *firefox_region(const struct firefox *);
@@ -38,6 +42,9 @@ bool firefox_collection(struct firefox *, const char *route, unsigned offset,
 bool firefox_save(struct firefox *, const char *id, bool video);
 bool firefox_playlist(struct firefox *, const char *name, json_t *songs);
 bool firefox_playlist_add(struct firefox *, const char *playlist_id, json_t *songs);
+bool firefox_playlist_rename(struct firefox *, const char *playlist_id, const char *new_name);
+bool firefox_playlist_remove(struct firefox *, const char *playlist_id, const char *track_id);
+bool firefox_playlist_reorder(struct firefox *, const char *playlist_id, json_t *songs);
 bool firefox_variants(struct firefox *, const char *id, void (*done)(void *, json_t *), void *opaque);
 // Apple's TTML lyrics for a catalog song: {ttml} or NULL. words asks for
 // word-by-word timing; otherwise lines.
@@ -48,6 +55,8 @@ void firefox_control(struct firefox *, const char *command, double value);
 // The result is borrowed for the callback only. NULL indicates failure.
 bool firefox_library(struct firefox *, unsigned offset, void (*done)(void *, json_t *page), void *opaque);
 bool firefox_favorite(struct firefox *, const char *id, bool on);
+// Rate an Apple Music catalog song: 1 = Favorite/Love, -1 = Suggest Less, 0 = Clear rating.
+bool firefox_rate(struct firefox *, const char *id, int rating);
 bool firefox_check_favorite(struct firefox *, const char *id);
 void firefox_event(struct firefox *, uint64_t tag, int res, bool more);
 const struct ff_state *firefox_state(struct firefox *);

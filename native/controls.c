@@ -458,6 +458,13 @@ void open_menu(struct app *a, enum sheet type) {
         if (strncmp(c->target.id, "ra.", 3)) {
             button(a, ICON_PLUS, "Add to playlist", OPEN, ADD_LIST);
             if (a->page == PLAYLISTS) button(a, ICON_CLOSE, "Remove from playlist", REMOVE_TRACK, 0);
+            if (a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12)) {
+                button(a, ICON_MUSIC, "Rename Apple playlist", CLOUD_RENAME, 0);
+                if (c->row > 0) button(a, ICON_UP, "Move up in Apple playlist", CLOUD_MOVE_UP, 0);
+                if (c->row + 1 < a->tabs[LIBRARY].n)
+                    button(a, ICON_DOWN, "Move down in Apple playlist", CLOUD_MOVE_DOWN, 0);
+                button(a, ICON_CLOSE, "Remove from Apple playlist", CLOUD_REMOVE_TRACK, 0);
+            }
             if (!c->target.path) {
                 if (!c->target.video)
                     button(a, ICON_HEART,
@@ -1081,6 +1088,25 @@ static void submit(struct app *a, enum sheet sheet) {
     case CLOUD_LIST:
         export_playlist(a, s);
         break;
+    case CLOUD_RENAME_LIST: {
+        char pid[130] = {0};
+        if (!strncmp(a->library_route, "playlists/p.", 12)) {
+            const char *p = a->library_route + 10;
+            const char *slash = strchr(p, '/');
+            size_t len = slash ? (size_t)(slash - p) : strlen(p);
+            if (len > 2 && len < sizeof pid) {
+                memcpy(pid, p, len);
+                pid[len] = 0;
+            }
+        }
+        if (pid[0] && firefox_playlist_rename(a->ff, pid, s)) {
+            COPY(a->library_title, s);
+            show(a, "Renaming Apple playlist…");
+        } else {
+            show(a, "Unable to rename this Apple playlist");
+        }
+        break;
+    }
     case SC_FILE:
         if (scrobble_import(a, c->service, s)) open_menu(a, SC_ACCOUNT);
         break;

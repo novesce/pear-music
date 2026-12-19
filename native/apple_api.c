@@ -764,3 +764,103 @@ void apple_api_received(struct app *a, int request, unsigned version, long statu
     if (a->api == s && s->rejected && !s->done && !s->pending)
         disable(a, "Off · Apple rejected API access, using fallback");
 }
+
+static bool valid_catalog_song(const char *id) {
+    if (!id || id[0] < '1' || id[0] > '9') return false;
+    size_t n = strlen(id);
+    return n >= 1 && n <= 20 && strspn(id, "0123456789") == n;
+}
+
+static bool valid_private_playlist(const char *id) {
+    if (!id || strncmp(id, "p.", 2) || !id[2]) return false;
+    size_t n = strlen(id);
+    return n <= 128 &&
+           !id[2 + strspn(id + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
+}
+
+static bool valid_playlist_track(const char *id) {
+    if (!id || !*id || strlen(id) > 128) return false;
+    if (valid_catalog_song(id)) return true;
+    return !strncmp(id, "i.", 2) && id[2] &&
+           !id[2 + strspn(id + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
+}
+
+bool apple_api_rating_request(const char *song_id, int rating, char *url_out, size_t url_cap,
+                              char *method_out, size_t method_cap, char *body_out, size_t body_cap) {
+    if (!valid_catalog_song(song_id) || (rating != -1 && rating != 0 && rating != 1) || !url_out ||
+        !url_cap || !method_out || !method_cap || !body_out || !body_cap)
+        return false;
+    int u = snprintf(url_out, url_cap, BASE "me/ratings/songs/%s", song_id);
+    if (u <= 0 || (size_t)u >= url_cap) return false;
+    if (rating == 0) {
+        int m = snprintf(method_out, method_cap, "DELETE");
+        if (m <= 0 || (size_t)m >= method_cap) return false;
+        body_out[0] = 0;
+        return true;
+    }
+    int m = snprintf(method_out, method_cap, "PUT");
+    int b = snprintf(body_out, body_cap, "{\"type\":\"rating\",\"attributes\":{\"value\":%d}}", rating);
+    return m > 0 && (size_t)m < method_cap && b > 0 && (size_t)b < body_cap;
+}
+
+bool apple_api_playlist_rename_request(const char *playlist_id, const char *new_name, char *url_out,
+                                       size_t url_cap, char *body_out, size_t body_cap) {
+    if (!valid_private_playlist(playlist_id) || !new_name || !*new_name || !url_out || !url_cap ||
+        !body_out || !body_cap)
+        return false;
+    size_t len = strlen(new_name);
+    if (len > 120) return false;
+    bool has_non_space = false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)new_name[i];
+        if (c < 32 || c == 127) return false;
+        if (c != ' ') has_non_space = true;
+    }
+    if (!has_non_space) return false;
+    int u = snprintf(url_out, url_cap, BASE "me/library/playlists/%s", playlist_id);
+    if (u <= 0 || (size_t)u >= url_cap) return false;
+    json_t *obj = json_pack("{s:{s:s}}", "attributes", "name", new_name);
+    if (!obj) return false;
+    size_t n = json_dumpb(obj, body_out, body_cap - 1, JSON_COMPACT);
+    json_decref(obj);
+    if (!n || n >= body_cap) return false;
+    body_out[n] = 0;
+    return true;
+}
+
+bool apple_api_playlist_remove_request(const char *playlist_id, const char *track_id, char *url_out,
+                                       size_t url_cap) {
+    if (!valid_private_playlist(playlist_id) || !valid_playlist_track(track_id) || !url_out || !url_cap)
+        return false;
+    const char *type = track_id[0] == 'i' ? "library-songs" : "songs";
+    int u = snprintf(url_out, url_cap, BASE "me/library/playlists/%s/tracks?ids%%5B%s%%5D=%s", playlist_id,
+                     type, track_id);
+    return u > 0 && (size_t)u < url_cap;
+}
+
+bool apple_api_playlist_reorder_request(const char *playlist_id, const char *const *track_ids, size_t count,
+                                        char *url_out, size_t url_cap, char *body_out, size_t body_cap) {
+    if (!valid_private_playlist(playlist_id) || !track_ids || !count || count > 100 || !url_out ||
+        !url_cap || !body_out || !body_cap)
+        return false;
+    int u = snprintf(url_out, url_cap, BASE "me/library/playlists/%s/tracks", playlist_id);
+    if (u <= 0 || (size_t)u >= url_cap) return false;
+    json_t *arr = json_array();
+    if (!arr) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (!valid_playlist_track(track_ids[i]) ||
+            json_array_append_new(arr, json_pack("{s:s,s:s}", "type",
+                                                 track_ids[i][0] == 'i' ? "library-songs" : "songs", "id",
+                                                 track_ids[i]))) {
+            json_decref(arr);
+            return false;
+        }
+    }
+    json_t *obj = json_pack("{s:o}", "data", arr);
+    if (!obj) return false;
+    size_t n = json_dumpb(obj, body_out, body_cap - 1, JSON_COMPACT);
+    json_decref(obj);
+    if (!n || n >= body_cap) return false;
+    body_out[n] = 0;
+    return true;
+}

@@ -2,6 +2,8 @@
 #include "panels.h"
 #include "style_import.h"
 #include "desktop.h"
+#include "a11y.h"
+#include "popover.h"
 #include "discord.h"
 #include "rpc.h"
 #include "studio.h"
@@ -59,6 +61,7 @@ void preferences_defaults(struct app *a) {
     p->backdrop = 50;
     p->volume_step = 5;
     p->early_ms = 250;
+    p->motion_covers = true;
     a->diffusion = 50;
 }
 void preferences_read(struct app *a, json_t *j, bool initial) {
@@ -98,6 +101,21 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         p->discord_mode = number(j, "discordMode", 0, 2, 0);
         p->discord_no_timestamps = json_is_false(json_object_get(j, "discordTimestamps"));
         p->discord_buttons = json_is_true(json_object_get(j, "discordButtons"));
+        p->follow_system_accent = json_is_true(json_object_get(j, "followSystemAccent"));
+        json_t *tm = json_object_get(j, "trayIconMode");
+        if (json_is_string(tm)) {
+            const char *s = json_string_value(tm);
+            p->tray_icon_mode = !strcmp(s, "window") ? 1 : !strcmp(s, "menu") ? 2 : 0;
+        } else {
+            p->tray_icon_mode = number(j, "trayIconMode", 0, 2, 0);
+        }
+        json_t *ta = json_object_get(j, "trayAnchor");
+        if (json_is_string(ta))
+            p->tray_anchor = (int)popover_anchor_from_name(json_string_value(ta));
+        else
+            p->tray_anchor = number(j, "trayAnchor", 0, 3, 0);
+        p->motion_covers = !json_is_false(json_object_get(j, "motionCovers"));
+        p->a11y_enabled = json_is_true(json_object_get(j, "a11yBridge"));
     }
     p->compact = json_is_true(json_object_get(j, "compact"));
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
@@ -155,6 +173,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->keep_overlap = json_is_true(json_object_get(j, "keepOverlappingLines"));
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
+    firefox_motion_covers(a->ff, p->motion_covers && !p->reduce_motion);
     p->sidebar = number(j, "sidebarOpacity", 0, 100, 50);
     p->opacity = number(j, "windowOpacity", 55, 100, 84);
     p->zoom = number(j, "scalePercent", 85, 125, 100);
@@ -256,6 +275,12 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "discordMode", json_integer(p->discord_mode));
     json_object_set_new(j, "discordTimestamps", json_boolean(!p->discord_no_timestamps));
     json_object_set_new(j, "discordButtons", json_boolean(p->discord_buttons));
+    json_object_set_new(j, "followSystemAccent", json_boolean(p->follow_system_accent));
+    json_object_set_new(j, "trayIconMode",
+                        json_string((const char *[]){"popover", "window", "menu"}[clamp(p->tray_icon_mode, 0, 2)]));
+    json_object_set_new(j, "trayAnchor", json_string(popover_anchor_name((enum popover_anchor)p->tray_anchor)));
+    json_object_set_new(j, "motionCovers", json_boolean(p->motion_covers));
+    json_object_set_new(j, "a11yBridge", json_boolean(p->a11y_enabled));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
     if (p->song_offsets) json_object_set(j, "songOffsets", p->song_offsets);
@@ -607,6 +632,30 @@ static void cider_action(struct app *a, int id) {
     case PR_DIAGNOSTICS:
         open_menu(a, DIAGNOSTICS);
         break;
+    case PR_FOLLOW_ACCENT:
+        p->follow_system_accent = !p->follow_system_accent;
+        c->changed = true;
+        theme_apply(a);
+        break;
+    case PR_TRAY_MODE:
+        p->tray_icon_mode = (p->tray_icon_mode + 1) % 3;
+        c->changed = true;
+        break;
+    case PR_TRAY_ANCHOR:
+        p->tray_anchor = (p->tray_anchor + 1) % 4;
+        c->changed = true;
+        popover_update(a->popover);
+        break;
+    case PR_MOTION_COVERS:
+        p->motion_covers = !p->motion_covers;
+        c->changed = true;
+        firefox_motion_covers(a->ff, p->motion_covers && !p->reduce_motion);
+        break;
+    case PR_A11Y_BRIDGE:
+        p->a11y_enabled = !p->a11y_enabled;
+        c->changed = true;
+        a11y_update(a->a11y);
+        break;
     }
 }
 void preferences_action(struct app *a, int id) {
@@ -688,6 +737,7 @@ void preferences_action(struct app *a, int id) {
             break;
         case PR_MOTION:
             p->reduce_motion = !p->reduce_motion;
+            firefox_motion_covers(a->ff, p->motion_covers && !p->reduce_motion);
             break;
         case PR_COMPACT:
             p->compact = !p->compact;

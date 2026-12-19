@@ -82,3 +82,40 @@ test('explicit unsupported rating operation can use Apple favorites', async () =
     assert.equal((await op('123',true,'jp')).on,true);
     assert.equal(writes[1].path,'/v1/me/favorites');
 });
+test('Suggest Less (-1) and Clear Rating (0) write and confirm via Apple ratings route without clicking heart', async () => {
+    const writes = [];
+    let currentRating = 0;
+    const toggles = [];
+    const kit = {
+        isAuthorized:true, storefrontId:'us', nowPlayingItem:{id:'123'},
+        api:{async music(path, query, options) {
+            const req = options.fetchOptions ?? options;
+            if (req.method === 'GET') {
+                if (path === '/v1/me/ratings/songs') {
+                    return {data:{data:currentRating ? [{attributes:{value:currentRating}}] : []}};
+                }
+                return {data:{data:[{id:'123', type:'songs', attributes:{inFavorites:currentRating === 1}}]}};
+            }
+            writes.push({path, method:req.method, body:req.body});
+            if (req.method === 'PUT') currentRating = JSON.parse(req.body).attributes.value;
+            if (req.method === 'DELETE') currentRating = 0;
+            return {response:{status:200}};
+        }}
+    };
+    const window = {}; window.top = window;
+    const op = runInNewContext(source, {location:{origin:'https://music.apple.com'}, window,
+        MusicKit:{getInstance:()=>kit}, document:{querySelectorAll:()=>[{click(){toggles.push(1);}}]},
+        setTimeout:fn=>fn()});
+    const disliked = await op('123', -1, 'us');
+    assert.deepEqual({ ...disliked }, {ok:true, id:'123', on:false, rating:-1});
+    assert.equal(toggles.length, 0);
+    assert.equal(writes[0].method, 'PUT');
+    assert.equal(JSON.parse(writes[0].body).attributes.value, -1);
+
+    const cleared = await op('123', 0, 'us');
+    assert.deepEqual({ ...cleared }, {ok:true, id:'123', on:false, rating:0});
+    assert.equal(writes[1].method, 'DELETE');
+
+    assert.equal((await op('123', 2, 'us')).ok, false);
+    assert.equal((await op('123', -2, 'us')).ok, false);
+});

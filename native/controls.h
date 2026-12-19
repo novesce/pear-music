@@ -118,7 +118,8 @@ enum sheet {
     AIRPLAY2_PANEL,
     AIRPLAY2_PIN,
     AIRPLAY2_ADDRESS,
-    CAST_APP_ID
+    CAST_APP_ID,
+    CLOUD_RENAME_LIST
 };
 struct choice {
     char title[132], detail[128];

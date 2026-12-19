@@ -2,6 +2,7 @@
 #include "app.h"
 #include "controls.h"
 #include "motion.h"
+#include "motion_cover.h"
 #include "spicy_lyrics.h"
 #include "scroll.h"
 #include "library.h"
@@ -859,9 +860,17 @@ static int editorial_radius(const struct app *a, int base) {
 #define RULE_SOFT PAINT(TEXT_INK, CONTRAST ? 64 : 28)
 #define RULE_STRONG PAINT(TEXT_INK, CONTRAST ? 110 : 52)
 static void art(struct app *a, const struct song *song, int x, int y, int size, int index) {
-    struct art *im = cover(a, song);
     int r = 3;
-    if (im)
+    int m_dim = 0;
+    const uint32_t *m_px = NULL;
+    if (a->motion_cover && a->have_song && song &&
+        (song == &a->current || (song->id[0] && !strcmp(song->id, a->current.id)))) {
+        m_px = motion_cover_frame(a->motion_cover, &m_dim);
+    }
+    struct art *im = m_px ? NULL : cover(a, song);
+    if (m_px && m_dim > 0)
+        tile(a, x, y, size, size, r, 0, m_px, m_dim, 0);
+    else if (im)
         tile(a, x, y, size, size, r, 0, im->pixels, COVER, 0);
     else if (index < 0)
         tile(a, x, y, size, size, r, 0, a->ui->logo, 256, 0);
@@ -1510,12 +1519,15 @@ struct hero_job {
     struct app *a;
     const uint32_t *im;
     int edge, left, top, W, H, R, first;
+    float kb_scale, kb_ox, kb_oy;
 };
 static void hero_rows(void *ctx, int from, int to) {
     const struct hero_job *job = ctx;
     struct app *a = job->a;
     const uint32_t *im = job->im;
     const int edge = job->edge, left = job->left, top = job->top, W = job->W, H = job->H, R = job->R;
+    const float kb_scale = job->kb_scale > 0.0f ? job->kb_scale : 1.0f;
+    const float kb_ox = job->kb_ox, kb_oy = job->kb_oy;
     for (int j = job->first + from; j < job->first + to; j++) {
         int dy = j < R ? R - j : j >= H - R ? j - H + R + 1 : 0;
         int cut = dy ? R - (int)sqrtf(R * R - dy * dy) : 0;
@@ -1523,9 +1535,9 @@ static void hero_rows(void *ctx, int from, int to) {
             float u = (float)i / W;
             uint32_t pixel = RGBA(24, 24, 28, 255);
             if (im && u >= .37f) {
-                float side = fmaxf(W * .63f, H / .92f);
-                float sx = port_clamp(((i + .5f - W * .685f) / side + .5f) * edge - .5f, 0, edge - 1);
-                float sy = port_clamp(((j + .5f) / side + .08f) * edge - .5f, 0, edge - 1);
+                float side = fmaxf(W * .63f, H / .92f) * kb_scale;
+                float sx = port_clamp((((i + .5f - W * .685f) / side + .5f) + kb_ox) * edge - .5f, 0, edge - 1);
+                float sy = port_clamp((((j + .5f) / side + .08f) + kb_oy) * edge - .5f, 0, edge - 1);
                 int ix = clamp((int)sx, 0, edge - 2), iy = clamp((int)sy, 0, edge - 2);
                 const uint32_t *p = im + iy * edge + ix;
                 pixel = 0xff000000u;
@@ -1549,14 +1561,24 @@ static void hero_rows(void *ctx, int from, int to) {
     }
 }
 static void hero(struct app *a, int x, int w, int h, int offset, const struct song *s) {
-    int edge;
-    const uint32_t *im = panorama(a, s, &edge);
+    int edge = 0;
+    const uint32_t *im = NULL;
+    if (a->motion_cover && a->have_song && s && s->id[0] && !strcmp(s->id, a->current.id))
+        im = motion_cover_frame(a->motion_cover, &edge);
+    if (!im) im = panorama(a, s, &edge);
+    float kb_scale = 1.0f, kb_ox = 0.0f, kb_oy = 0.0f;
+    if (a->motion_cover && a->controls &&
+        motion_cover_active_allowed(a->controls->view.motion_covers, a->controls->view.reduce_motion,
+                                    a->focused, a->playing) &&
+        !a->native_test) {
+        motion_cover_ken_burns(motion_cover_phase(a->motion_cover), &kb_scale, &kb_ox, &kb_oy);
+    }
     int left = pixels(a, x), top = pixels(a, 78 - offset);
     int W = clamp(pixels(a, w), 0, (int)a->width - left);
     int H = pixels(a, h), R = pixels(a, 4);
     int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
     int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
-    struct hero_job job = {a, im, edge, left, top, W, H, R, start};
+    struct hero_job job = {a, im, edge, left, top, W, H, R, start, kb_scale, kb_ox, kb_oy};
     record(a, hero_rows, &job, sizeof job, top + start, end - start);
     ring(a, x, 78 - offset, w, h, 4, 1, RULE_STRONG);
     accent_bar(a, x, 78 - offset, clamp(w / 7, 56, 96));
@@ -4615,6 +4637,14 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         icon(a, sx + 28, by + 20, 17, ICON_SHUFFLE, LIME);
         text(a, sx + 46, by + 26, 74, 15, WHITE, "Shuffle", true);
         reg(a, sx, by, 128, 40, SHUFFLE_PLAY, 0);
+        if (a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12) && tw >= 380) {
+            int rx = sx + 140;
+            box(a, rx, by, 108, 40, 4, PAINT(TEXT_INK, a->glass ? 20 : 28));
+            ring(a, rx, by, 108, 40, 4, 1, RULE_STRONG);
+            feedback(a, OPEN_PANEL, CLOUD_RENAME_LIST, rx, by, 108, 40, 4);
+            text(a, rx + 24, by + 26, 68, 15, WHITE, "Rename", true);
+            reg(a, rx, by, 108, 40, OPEN_PANEL, CLOUD_RENAME_LIST);
+        }
     }
     switch (a->page) {
     case LIBRARY:

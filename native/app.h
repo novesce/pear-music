@@ -163,6 +163,9 @@ struct app {
     struct scrobble *scrobble;
     struct tray *tray;
     struct desktop *desktop;
+    struct popover *popover;
+    struct a11y *a11y;
+    struct motion_cover *motion_cover;
     struct rpc *rpc;
     struct deeplink_bus *deeplink_bus;
     char gpu_summary[220];
@@ -219,7 +222,7 @@ struct app {
     unsigned library_scan;
     bool library_incomplete;
     bool dirty, progress_dirty, finished, playing, pending, typing, offline, have_song, native_test,
-        guest;
+        guest, focused;
     bool remote, load_chart, load_search, auto_advance;
     bool play_first; // --play: start the first song the search finds
     unsigned generation;
