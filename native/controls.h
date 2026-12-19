@@ -156,7 +156,7 @@ struct controls {
     char copy_review[4096], address[64];
     int band, decoder;
     int8_t bands[10], draft_bands[10];
-    bool scene;
+    bool scene, scene_paused; // paused: sitting out Apple's headphone mix of an Atmos song
     char impulse[PATH_MAX], draft_impulse[PATH_MAX];
     uint8_t spectrum[28];
     enum sheet paste_sheet;

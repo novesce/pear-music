@@ -284,9 +284,10 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     pref_switch(a, x, y + 264, w, "Show sidebar", !a->hide_side, -CMD_SIDE);
     pref_slider(a, x, y + 304, w, "Sidebar opacity", p->sidebar, PR_SIDEBAR);
 }
+enum { SPATIAL_CARD = 348 };
 static void pref_spatial(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
-    pref_card(a, x, y, w, 306, "Spatial audio");
+    pref_card(a, x, y, w, SPATIAL_CARD, "Spatial audio");
     x += 21;
     w -= 42;
     const char *name = strrchr(c->impulse, '/');
@@ -302,6 +303,8 @@ static void pref_spatial(struct app *a, int x, int y, int w) {
     pref_link(a, x + 14, y + 218, w - 22, ICON_SOUND, "Apple stereo headphone effect", COMMAND,
               CMD_STUDIO);
     pref_link(a, x + 14, y + 265, w - 22, ICON_PLAY, "Play local Atmos", COMMAND, CMD_ATMOS);
+    // Firefox can't decode Atmos itself; Apple's own headphone render plays as AAC.
+    pref_switch(a, x, y + 312, w, "Dolby Atmos as headphone mix", !c->view.no_atmos, PR_ATMOS);
 }
 static bool shortcut_match(struct controls *c, int id) {
     const char *q = c->view.filter;
@@ -428,7 +431,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         count += shortcut_match(a->controls, i);
     int appearance = appearance_height(a);
     int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
-    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126, second = 306 + 16 + extra + 170 + 42 * count;
+    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126, second = SPATIAL_CARD + 16 + extra + 170 + 42 * count;
     int length = 87 + PREF_BAR + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);
@@ -463,7 +466,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         y += first + 16;
     at[5] = y + lift;
     pref_spatial(a, x, y, right);
-    int top = y + 322;
+    int top = y + SPATIAL_CARD + 16;
     at[2] = top + lift;
     pref_layout(a, x, top, right);
     top += layout_height(a) + 16;

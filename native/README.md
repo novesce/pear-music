@@ -187,6 +187,19 @@ try the measured headphone scene for Apple stereo, or load a stereo WAV
 impulse up to four seconds long in place of EQ. The worker processes
 Pear's own output at 48 kHz on a temporary PipeWire route.
 Local Atmos requires the separate pear-atmos helper for unprotected files.
+
+### Dolby Atmos from Apple Music
+
+Firefox can't decode Atmos itself, so Apple Music songs with a Dolby Atmos
+mix play Apple's own headphone render of it, the binaural AAC rendition
+of Apple's enhanced stream, which keeps the mix's spatial placement in
+stereo. **Show audio quality in the player** labels those songs
+**Dolby Atmos · Headphones**. Decryption stays in Firefox's Widevine
+module with licences Apple issues to your account. The headphone scene in
+Audio Studio pauses for these songs, which are already rendered for
+headphones, and resumes after them. Turn the mix off with **Dolby Atmos
+as headphone mix** under Preferences › Audio. The change applies from the
+next song.
 **Ctrl+Shift+Y** opens synced lyrics. **Ctrl+Shift+U** opens immersive lyrics.
 Pear loads adjacent local LRC files and cached lyrics. For Apple Music,
 import an LRC or choose **Find timed lyrics on LRCLIB** to share song

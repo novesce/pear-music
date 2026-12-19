@@ -2056,6 +2056,7 @@ int main(int argc, char **argv) {
         const char *region = a->controls->playback_region;
         if (!a->guest && !(a->ff = firefox_new(a->ring, a->root, *region ? region : a->market))) goto out;
         firefox_idle_policy(a->ff, a->controls->early_player);
+        firefox_spatial(a->ff, !a->controls->view.no_atmos);
     }
     if (a->ff) firefox_control(a->ff, "speed", a->speed);
     // The page chosen in Preferences, unless the command line chose one.

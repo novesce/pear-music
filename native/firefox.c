@@ -25,7 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 
-extern const char js_MusicKit[], js_Session[], js_Favorite[], js_Transport[], js_HiddenMedia[];
+extern const char js_MusicKit[], js_Session[], js_Favorite[], js_Transport[], js_HiddenMedia[], js_Spatial[];
 
 enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, READ_CLOCK, HEART_CLOCK, LAST_TAG };
 enum step {
@@ -36,6 +36,7 @@ enum step {
     TREE,
     VIEWPORT,
     GUARD,
+    SPATIAL,
     SUBSCRIBE,
     HOME,
     KIT,
@@ -58,7 +59,7 @@ struct firefox {
     char data[PATH_MAX], market[3], context[128], song[24];
     bool windowed, video, login, verified, changed_store, station, audio, end, preview, blocked, keyed;
     bool watching, timer, busy, restarting, guest, fresh, submitted;
-    bool warming, quick;
+    bool warming, quick, no_spatial;
     bool signals, wake, cancelling;
     char observer[128];
     int read_seq, heart_seq;
@@ -530,7 +531,7 @@ static bool observe(struct firefox *f) {
 }
 
 static bool kit(struct firefox *f) {
-    char code[256];
+    char code[384];
     const char *id = f->state.pending && f->state.authorized && !f->login ? f->song : "";
     // Gecko startup, document readiness and queueing have separate bounds.
     // Start the queue deadline on the first authorized selection only.
@@ -538,8 +539,11 @@ static bool kit(struct firefox *f) {
         f->play_by = millis() + 30000;
         message(f, f->station ? "Tuning in…" : "Buffering Apple Music…");
     }
-    snprintf(code, sizeof code, "globalThis.pearKit ? (pearKit.read(%u,'%s',false,'%s') ?? false) : null",
-             f->serial, f->station ? "" : id, f->station ? id : "");
+    // The setting goes with each read, so it is in place before a selection loads.
+    snprintf(code, sizeof code,
+             "(globalThis.pearSpatial&&(pearSpatial.enabled=%s),"
+             "globalThis.pearKit ? (pearKit.read(%u,'%s',false,'%s') ?? false) : null)",
+             f->no_spatial ? "false" : "true", f->serial, f->station ? "" : id, f->station ? id : "");
     if (f->video)
         snprintf(
             code, sizeof code,
@@ -756,6 +760,7 @@ static bool check_session(struct firefox *f, json_t *status) {
     }
     json_int_t rate = json_integer_value(json_object_get(status, "bitrate"));
     f->state.bitrate = rate == 64 || rate == 256 ? (int)rate : 0;
+    f->state.spatial = !f->video && json_is_true(json_object_get(status, "spatial"));
     if (f->station) {
         json_t *song = json_object_get(status, "radioSong");
         COPY(f->state.radio_title, text(song, "title"));
@@ -1011,6 +1016,11 @@ static bool reply(struct firefox *f, json_t *message_in) {
             f, GUARD, "script.addPreloadScript",
             json_pack("{s:[s],s:s}", "contexts", f->context, "functionDeclaration", js_HiddenMedia));
     case GUARD:
+        // Apple's headphone mix of Dolby Atmos songs, swapped in before MusicKit loads.
+        return call(
+            f, SPATIAL, "script.addPreloadScript",
+            json_pack("{s:[s],s:s}", "contexts", f->context, "functionDeclaration", js_Spatial));
+    case SPATIAL:
         return subscribe(f);
     case SUBSCRIBE:
         f->signals = success;
@@ -1200,6 +1210,9 @@ bool firefox_prepare(struct firefox *f) {
     return false;
 }
 
+void firefox_spatial(struct firefox *f, bool on) {
+    if (f) f->no_spatial = !on;
+}
 void firefox_idle_policy(struct firefox *f, bool quick) {
     if (!f) return;
     f->quick = quick;

@@ -140,14 +140,21 @@ static bool configure(struct app *a, bool save) {
         .op = CONFIGURE, .apple = m.enabled && m.apple, .scene = save ? c->scene_draft : c->scene};
     memcpy(cmd.bands, save ? c->draft_bands : c->bands, sizeof cmd.bands);
     COPY(cmd.path, save ? c->draft_impulse : c->impulse);
-    bool any = cmd.apple || cmd.scene || *cmd.path;
-    for (size_t i = 0; i < LEN(c->bands); i++)
-        any |= c->bands[i] != 0;
+    // Apple's headphone mix of a Dolby Atmos song is already rendered for
+    // headphones: the scene sits out that song and comes back after it. The
+    // saved setting keeps the user's choice.
+    struct studio_command sent = cmd;
+    c->scene_paused = studio_binaural(a);
+    if (c->scene_paused) sent.scene = 0;
+    bool any = sent.apple || sent.scene || *sent.path;
+    for (size_t i = 0; i < LEN(sent.bands); i++)
+        any |= sent.bands[i] != 0;
     if (!any) {
         if (save) commit(c, &cmd);
         if (a->studio) {
             studio_close(a);
-            COPY(a->status, "Audio Studio bypassed");
+            COPY(a->status, cmd.scene ? "Headphone scene paused for Apple's Dolby Atmos headphone mix"
+                                      : "Audio Studio bypassed");
         }
         return true;
     }
@@ -159,7 +166,11 @@ static bool configure(struct app *a, bool save) {
     a->studio->waiting = true;
     a->studio->save = save;
     a->studio->candidate = cmd;
-    return send_command(a, &cmd);
+    return send_command(a, &sent);
+}
+bool studio_binaural(const struct app *a) {
+    const struct ff_state *f = a->remote && a->have_song ? firefox_state(a->ff) : NULL;
+    return f && f->spatial;
 }
 bool studio_sync(struct app *a) { return configure(a, false); }
 bool studio_apply(struct app *a) { return configure(a, true); }
@@ -175,6 +186,12 @@ void pear_transition(struct app *a, int milliseconds, bool adaptive, int tempo, 
     send_command(a, &cmd);
 }
 void studio_update(struct app *a) {
+    struct controls *c = a->controls;
+    // A song change can start or end the headphone mix: pause or resume the scene.
+    if (c->scene && c->scene_paused != studio_binaural(a) && !(a->studio && a->studio->waiting)) {
+        studio_sync(a);
+        c->scene_paused = studio_binaural(a);
+    }
     struct studio *s = a->studio;
     if (!s || !s->routed) return;
     if (output_override_state(a) < 0) {

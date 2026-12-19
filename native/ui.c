@@ -1014,7 +1014,9 @@ static bool quality(struct app *a, char *out, size_t n) {
     }
     const struct ff_state *f = firefox_state(a->ff);
     if (!a->remote || !f) return false;
-    if (f->bitrate)
+    if (f->spatial)
+        snprintf(out, n, "Dolby Atmos · Headphones");
+    else if (f->bitrate)
         snprintf(out, n, "AAC · %d kbps", f->bitrate);
     else
         snprintf(out, n, "AAC");

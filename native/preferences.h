@@ -16,6 +16,7 @@ struct preferences {
     // empty settings file means the defaults.
     bool docked_player, small_titles, header_right, plain_menus, adaptive;
     bool controls_left, compact_side, show_quality, plain_playlists;
+    bool no_atmos; // Dolby Atmos songs in stereo instead of Apple's headphone mix
     int start_page, last_page; // a START_* choice; the page open when Pear closed
     unsigned hidden_places;    // sidebar items turned off, one bit per place
     int lyric_glow, lyric_lift; // percent; 50 is the default strength
@@ -95,6 +96,7 @@ enum preference_id {
     PR_GUIDE,
     PR_SIGN_IN,
     PR_PLAYLIST_ART,
+    PR_ATMOS,
     PR_LYRIC_GLOW,
     PR_LYRIC_LIFT,
     PR_START, // START_COUNT choices follow

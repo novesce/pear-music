@@ -287,6 +287,8 @@
             const status = {authorized: m.isAuthorized, phase, serial: last, storefront, catalogId};
             // MusicKit streams AAC at 256 kbps, or 64 kbps on a slow connection.
             if (m.bitrate === 64 || m.bitrate === 256) status.bitrate = m.bitrate;
+            // Spatial.js swapped in Apple's headphone mix of a Dolby Atmos master.
+            if (catalogId && globalThis.pearSpatial?.songs?.has(String(catalogId))) status.spatial = true;
             if (serial === last && phase === 'started' && radio?.song && radio.current())
                 status.radioSong = radio.song;
             // Gecko can report Infinity on the media element for an on-demand

@@ -16,6 +16,7 @@ struct ff_state {
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
     unsigned favorite_seq, favorite_result;
     int bitrate; // kbps of the AAC stream, when MusicKit reports it
+    bool spatial; // the song plays as Apple's headphone mix of its Dolby Atmos master
 };
 
 // Construction never starts a child. Only sign-in and explicit videos need a visible player.
@@ -24,6 +25,8 @@ struct firefox *firefox_new(struct ring *, const char *data_root, const char *ma
 // and gives way to explicit requests. Disabling it leaves playback alone.
 bool firefox_prepare(struct firefox *);
 void firefox_idle_policy(struct firefox *, bool quick);
+// Dolby Atmos songs as Apple's headphone mix, from the next song on.
+void firefox_spatial(struct firefox *, bool on);
 const char *firefox_region(const struct firefox *);
 bool firefox_play(struct firefox *, const char *id, double volume); // Song or ra.<digits>
 bool firefox_video(struct firefox *, const char *id, double volume);

@@ -78,6 +78,8 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->compact_side = json_is_true(json_object_get(j, "compactSidebar"));
     p->show_quality = json_is_true(json_object_get(j, "showAudioQuality"));
     p->plain_playlists = json_is_false(json_object_get(j, "playlistArtwork"));
+    p->no_atmos = json_is_false(json_object_get(j, "atmosHeadphoneMix"));
+    firefox_spatial(a->ff, !p->no_atmos);
     p->start_page = number(j, "startPage", 0, START_COUNT - 1, 0);
     p->last_page = number(j, "lastPage", 0, PAGES - 1, DISCOVER);
     p->hidden_places = (unsigned)number(j, "hiddenSidebarItems", 0, 255, 0);
@@ -154,6 +156,7 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("compactSidebar", p->compact_side);
     FLAG("showAudioQuality", p->show_quality);
     FLAG("playlistArtwork", !p->plain_playlists);
+    FLAG("atmosHeadphoneMix", !p->no_atmos);
     NUM("startPage", p->start_page);
     NUM("lastPage", a->page == PREFS_PAGE || a->page == SEARCH || a->page == CATALOG ? p->last_page : (int)a->page);
     NUM("hiddenSidebarItems", (int)p->hidden_places);
@@ -598,6 +601,12 @@ void preferences_action(struct app *a, int id) {
             return;
         case PR_PLAYLIST_ART:
             p->plain_playlists = !p->plain_playlists;
+            break;
+        case PR_ATMOS:
+            p->no_atmos = !p->no_atmos;
+            firefox_spatial(a->ff, !p->no_atmos);
+            COPY(a->status, p->no_atmos ? "Dolby Atmos songs play in stereo from the next song"
+                                        : "Dolby Atmos songs play as Apple's headphone mix from the next song");
             break;
         case PR_AUTOPLAY:
             p->autoplay = !p->autoplay;

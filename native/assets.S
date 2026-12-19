@@ -27,6 +27,10 @@ js_Transport:
 js_HiddenMedia:
 .incbin "../src/Apple/HiddenMedia.js"
 .byte 0
+.globl js_Spatial
+js_Spatial:
+.incbin "../src/Apple/Spatial.js"
+.byte 0
 .section .note.GNU-stack,"",%progbits
 .section .rodata
 .globl pear_logo,pear_logo_end
