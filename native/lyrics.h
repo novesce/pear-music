@@ -18,6 +18,7 @@ bool lyrics_retime(struct app *, int index, double seconds);
 bool lyrics_edit(struct app *, int index, const char *line);
 // Explicit lookup only. Use fetch (public HTTPS, no Apple auth or redirects).
 bool lyrics_lookup(struct app *, bool (*get)(struct app *, const char *, int, unsigned));
+bool lyrics_lookup_syllables(struct app *, bool (*get)(struct app *, const char *, int, unsigned));
 void lyrics_received(struct app *, unsigned version, const unsigned char *data, size_t len);
 // A sung piece of a line: bytes [at, at + len) of its text, sung from ms to
 // end. space: a word ends after it.

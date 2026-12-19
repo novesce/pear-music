@@ -2,6 +2,7 @@
 #include "lyrics.h"
 #include "firefox.h"
 #include <assert.h>
+#include <dirent.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -156,6 +157,106 @@ static void word_timing(const char *dir)
     assert(lyrics_mode(&a) == LYRIC_LINE);
     assert(!unlink(rttml));
 }
+static bool fake_lp_get(struct app *app, const char *url, int kind, unsigned version)
+{
+    assert(app == &a && kind == LRC_LOOKUP && version > request);
+    assert(!strcmp(url, "https://lyricsplus.binimum.org/v1/ttml/get?title=Weathergirl"
+                        "&artist=FLAVOR%20FOLEY&album=Weathergirl%20-%20Single&duration=259"));
+    request = version;
+    return true;
+}
+static void lyricsplus_upgrade(const char *dir)
+{
+    char line_ttml[160], folder[160];
+    snprintf(line_ttml, sizeof line_ttml, "%s/line.ttml", dir);
+    snprintf(folder, sizeof folder, "%s/lyrics", dir);
+    put(line_ttml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Line\">"
+                   "<body><div><p begin=\"00:06.035\" end=\"00:09.855\">That morning, just me</p></div></body></tt>");
+
+    a.have_song = true;
+    a.offline = false;
+    a.guest = false;
+    a.current = (struct song){.name = "Weathergirl", .artist = "FLAVOR FOLEY",
+                              .album = "Weathergirl - Single", .id = "1878491870"};
+    a.duration = 259;
+    lyrics_track(&a);
+    assert(lyrics_load(&a, line_ttml));
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_LINE && lyrics_count(&a) == 1);
+
+    // 1. Stale version reply is discarded.
+    assert(lyrics_lookup_syllables(&a, fake_lp_get));
+    unsigned stale = request;
+    const char *word_ttml =
+        "{\"processingTime\":{\"selectedSongMetadata\":{"
+        "\"title\":\"Weathergirl\",\"artist\":\"FLAVOR FOLEY\","
+        "\"album\":\"CARDIAC CONTREPOINT\",\"duration\":258.949}},"
+        "\"ttml\":\"<?xml version=\\\"1.0\\\"?><tt xmlns=\\\"http://www.w3.org/ns/ttml\\\" itunes:timing=\\\"Word\\\">"
+        "<head><metadata><iTunesMetadata><songwriters><songwriter>Vane Lily</songwriter></songwriters>"
+        "</iTunesMetadata></metadata></head>"
+        "<body><div><p begin=\\\"00:06.035\\\" end=\\\"00:06.795\\\" ttm:agent=\\\"v1\\\">"
+        "<span begin=\\\"00:06.035\\\" end=\\\"00:06.283\\\">That</span> "
+        "<span begin=\\\"00:06.283\\\" end=\\\"00:06.615\\\">morn</span>"
+        "<span begin=\\\"00:06.615\\\" end=\\\"00:06.795\\\">ing,</span>"
+        "</p></div></body></tt>\"}";
+    answer(stale - 1, word_ttml);
+    assert(lyrics_mode(&a) == LYRIC_LINE);
+
+    // 2. Reject duration mismatch (> 5s off).
+    answer(request, "{\"processingTime\":{\"selectedSongMetadata\":{"
+                    "\"title\":\"Weathergirl\",\"artist\":\"FLAVOR FOLEY\",\"duration\":246}},"
+                    "\"ttml\":\"<?xml version=\\\"1.0\\\"?><tt xmlns=\\\"http://www.w3.org/ns/ttml\\\" itunes:timing=\\\"Word\\\">"
+                    "<body><div><p begin=\\\"1.0\\\" end=\\\"2.0\\\"><span begin=\\\"1.0\\\" end=\\\"2.0\\\">Wrong</span></p></div></body></tt>\"}");
+    assert(lyrics_mode(&a) == LYRIC_LINE);
+
+    // 3. Reject artist mismatch.
+    assert(lyrics_lookup_syllables(&a, fake_lp_get));
+    answer(request, "{\"processingTime\":{\"selectedSongMetadata\":{"
+                    "\"title\":\"Weathergirl\",\"artist\":\"Jam!e\",\"duration\":259}},"
+                    "\"ttml\":\"<?xml version=\\\"1.0\\\"?><tt xmlns=\\\"http://www.w3.org/ns/ttml\\\" itunes:timing=\\\"Word\\\">"
+                    "<body><div><p begin=\\\"1.0\\\" end=\\\"2.0\\\"><span begin=\\\"1.0\\\" end=\\\"2.0\\\">Wrong</span></p></div></body></tt>\"}");
+    assert(lyrics_mode(&a) == LYRIC_LINE);
+
+    // 4. Do not downgrade LYRIC_LINE -> LYRIC_STATIC.
+    assert(lyrics_lookup_syllables(&a, fake_lp_get));
+    answer(request, "{\"processingTime\":{\"selectedSongMetadata\":{"
+                    "\"title\":\"Weathergirl\",\"artist\":\"FLAVOR FOLEY\",\"duration\":259}},"
+                    "\"ttml\":\"<?xml version=\\\"1.0\\\"?><tt xmlns=\\\"http://www.w3.org/ns/ttml\\\" itunes:timing=\\\"None\\\">"
+                    "<body><div><p>Untimed line</p></div></body></tt>\"}");
+    assert(lyrics_mode(&a) == LYRIC_LINE && strcmp(lyrics_text(&a, 0), "Untimed line"));
+
+    // 5. Upgrade LYRIC_LINE -> LYRIC_SYLLABLE even with different album name, and persist .ttml copy.
+    assert(lyrics_lookup_syllables(&a, fake_lp_get));
+    answer(request, word_ttml);
+    assert(lyrics_mode(&a) == LYRIC_SYLLABLE && lyrics_count(&a) == 1);
+    assert(!strcmp(lyrics_text(&a, 0), "That morning,"));
+    const struct lyric_word *w = NULL;
+    assert(lyrics_words(&a, 0, false, &w) == 3);
+    assert(w[0].space && !w[1].space && !w[2].space);
+    assert(strstr(lyrics_credit(&a), "Lyrics from LyricsPlus"));
+    assert(strstr(lyrics_credit(&a), "Written by Vane Lily"));
+
+    // Verify upgraded .ttml copy was written and remove it for clean teardown.
+    bool saw_ttml = false;
+    DIR *dp = opendir(folder);
+    assert(dp);
+    for (struct dirent *e; (e = readdir(dp));) {
+        size_t n = strlen(e->d_name);
+        if (n > 5 && !strcmp(e->d_name + n - 5, ".ttml")) {
+            char path[PATH_MAX];
+            snprintf(path, sizeof path, "%s/%s", folder, e->d_name);
+            FILE *f = fopen(path, "r");
+            assert(f);
+            char buf[512] = {0};
+            size_t got = fread(buf, 1, sizeof buf - 1, f);
+            assert(got > 0 && strstr(buf, "itunes:timing=\"Word\""));
+            assert(!fclose(f) && !unlink(path));
+            saw_ttml = true;
+        }
+    }
+    assert(!closedir(dp) && saw_ttml);
+    assert(!unlink(line_ttml));
+}
 int main(void)
 {
     char dir[] = "/tmp/pear-native-lyrics-XXXXXX";
@@ -217,6 +318,7 @@ int main(void)
     assert(!lyrics_lookup(&a, fake_get));
     online();
     word_timing(dir);
+    lyricsplus_upgrade(dir);
     a.have_song = false;
     lyrics_track(&a);
     assert(!lyrics_count(&a) && !lyrics_add(&a, "No track"));

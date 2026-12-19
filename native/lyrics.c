@@ -63,11 +63,12 @@ struct lyrics {
     char input[MAX_BYTES + 1], output[MAX_BYTES + 1];
     bool reading, stale, manual, writing, pending, edited;
     bool quiet, searched; // an automatic lookup; its search fallback was sent
+    bool lyricsplus, lp_tried;
     bool apple, apple_words; // Apple's lyrics are on their way, word timing first
     bool from_copy;          // reading a kept copy of Apple's lyrics
     unsigned char find;      // the next place to look for this song's lyrics
     unsigned apple_revision;
-    char apple_id[24], source[24], copy[PATH_MAX];
+    char apple_id[24], source[32], copy[PATH_MAX];
     int head[MAX_CUES]; // the first cue of each shown line
     struct {
         char title[240], artist[192], album[192];
@@ -806,11 +807,13 @@ static bool schedule(struct app *a, const char *path, bool manual) {
 // Where a song's lyrics come from, best first. Apple Music's own lyrics win
 // over anything else: a kept copy of them, then Apple itself, word by word
 // before line by line. Only when Apple has none do a file beside the song,
-// an older saved copy and LRCLIB follow.
-enum { FIND_COPY, FIND_APPLE, FIND_LRC, FIND_TTML, FIND_SAVED, FIND_LRCLIB, FIND_DONE };
+// an older saved copy, LyricsPlus and LRCLIB follow. When a kept or Apple
+// copy is line-synced or static, LyricsPlus is still tried to upgrade it.
+enum { FIND_COPY, FIND_APPLE, FIND_LRC, FIND_TTML, FIND_SAVED, FIND_LYRICSPLUS, FIND_LRCLIB, FIND_DONE };
 // Apple's lyrics are kept three days, as Spicy Lyrics keeps them.
 enum { COPY_SECONDS = 3 * 24 * 3600 };
 static bool apple_start(struct app *a);
+static bool lyricsplus_start(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet);
 static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet);
 static bool apple_song(const struct song *s) {
     return !s->video && *s->id && s->id[0] != '0' && strspn(s->id, "0123456789") == strlen(s->id) &&
@@ -855,6 +858,9 @@ static void find_next(struct app *a) {
         case FIND_SAVED:
             if (*l->cache && schedule(a, l->cache, false)) return;
             break;
+        case FIND_LYRICSPLUS:
+            if (auto_lyrics(a) && !s->path && !l->lp_tried && lyricsplus_start(a, fetch, true)) return;
+            break;
         case FIND_LRCLIB:
             if (auto_lyrics(a) && !s->path && lookup(a, fetch, true)) return;
             break;
@@ -882,7 +888,7 @@ void lyrics_track(struct app *a) {
         a->have_song && !s->video && (catalog || s->path) ? (catalog ? s->id : s->path) : "";
     if (!strcmp(value, l->key)) return;
     COPY(l->key, value);
-    l->pending = l->edited = l->from_copy = false;
+    l->pending = l->edited = l->from_copy = l->lyricsplus = l->lp_tried = false;
     ++l->revision;
     l->stale = l->reading;
     l->next[0] = l->cache[0] = l->copy[0] = l->source[0] = 0;
@@ -943,6 +949,8 @@ bool lyrics_load(struct app *a, const char *path) {
     if (!schedule(a, path, true))
         return note(a, "Choose a regular .lrc file up to 256 KiB using its absolute path.");
     a->lyrics->pending = false;
+    a->lyrics->lyricsplus = false;
+    a->lyrics->lp_tried = true;
     a->lyrics->cache[0] = 0;
     note(a, "Loading lyrics…");
     return true;
@@ -1033,11 +1041,18 @@ void lyrics_event(struct app *a, uint64_t tag, int result) {
             l->temp = old;
             index_lines(l);
             l->edited = false;
-            if (l->from_copy) COPY(l->source, "Apple Music");
+            bool was_copy = l->from_copy;
+            if (was_copy) COPY(l->source, "Apple Music");
             else l->source[0] = 0;
             l->from_copy = false;
             a->dirty = true;
-            if (l->manual) note(a, "Loaded timed lyrics.");
+            if (l->manual) {
+                note(a, "Loaded timed lyrics.");
+            } else if (was_copy) {
+                l->find = FIND_DONE;
+                if (l->sheet->mode != LYRIC_SYLLABLE && auto_lyrics(a) && !l->lp_tried)
+                    lyricsplus_start(a, fetch, true);
+            }
             return;
         } else if (l->manual) {
             note(a, "Choose UTF-8 lyrics with timestamps such as [00:12.34] Words.");
@@ -1097,6 +1112,8 @@ static void apple_done(void *opaque, json_t *page) {
             COPY(l->source, "Apple Music");
             keep_copy(a, json_string_value(value), n);
             a->dirty = true;
+            if (l->sheet->mode != LYRIC_SYLLABLE && auto_lyrics(a) && !l->lp_tried)
+                lyricsplus_start(a, fetch, true);
             return;
         }
     }
@@ -1120,6 +1137,46 @@ static bool apple_start(struct app *a) {
 }
 bool lyrics_lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned)) {
     return lookup(a, get, false);
+}
+bool lyrics_lookup_syllables(struct app *a, bool (*get)(struct app *, const char *, int, unsigned)) {
+    return lyricsplus_start(a, get, false);
+}
+static bool lyricsplus_start(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet) {
+    if (!get || a->offline || a->guest || a->native_test || !ensure(a))
+        return quiet ? false : note(a, "Online syllable lyric lookup unavailable.");
+    lyrics_track(a);
+    struct lyrics *l = a->lyrics;
+    const struct song *s = &a->current;
+    if (l->pending || l->reading || l->edited) return false;
+    if (!*l->key || s->path || s->video || s->id[0] == '0' || strlen(s->id) > 20 ||
+        !field(l->query.title, sizeof l->query.title, s->name) || !*l->query.title ||
+        !field(l->query.artist, sizeof l->query.artist, s->artist) || !*l->query.artist ||
+        !field(l->query.album, sizeof l->query.album, s->album))
+        return quiet ? false : note(a, "Choose an Apple Music catalog song for LyricsPlus.");
+    double seconds = a->duration > 0 ? a->duration : s->duration;
+    l->query.seconds = seconds >= 1 && seconds <= 3600 ? (int)nearbyint(seconds) : 0;
+    char url[2048], duration[32] = "";
+    if (l->query.seconds) snprintf(duration, sizeof duration, "&duration=%d", l->query.seconds);
+    char *title = curl_easy_escape(NULL, l->query.title, 0);
+    char *artist = curl_easy_escape(NULL, l->query.artist, 0);
+    char *album = curl_easy_escape(NULL, l->query.album, 0);
+    int n = title && artist && album
+                ? snprintf(url, sizeof url,
+                           "https://lyricsplus.binimum.org/v1/ttml/get?title=%s&artist=%s%s%s%s", title,
+                           artist, *album ? "&album=" : "", album, duration)
+                : -1;
+    curl_free(title);
+    curl_free(artist);
+    curl_free(album);
+    l->lp_tried = true;
+    if (n < 0 || (size_t)n >= sizeof url || !get(a, url, LRC_LOOKUP, ++l->version))
+        return quiet ? false : note(a, "Could not start LyricsPlus lookup.");
+    l->pending = true;
+    l->lyricsplus = true;
+    l->quiet = quiet;
+    l->searched = false;
+    if (!quiet) note(a, "Searching LyricsPlus…");
+    return true;
 }
 static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet) {
     if (!get || a->offline || a->guest || a->native_test || !ensure(a))
@@ -1155,6 +1212,7 @@ static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, u
     if (n < 0 || (size_t)n >= sizeof url || !get(a, url, LRC_LOOKUP, ++l->version))
         return say(a, "Could not start LRCLIB lookup.");
     l->pending = true;
+    l->lyricsplus = false;
     say(a, "Searching LRCLIB…");
     return true;
 }
@@ -1170,6 +1228,54 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
     lyrics_track(a);
     if (!l->pending) return;
     l->pending = false;
+    bool from_lp = l->lyricsplus;
+    l->lyricsplus = false;
+    if (from_lp) {
+        if (a->offline || a->guest || a->native_test || l->reading || l->edited) return;
+        json_t *root = data && len && len <= MIB
+                           ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL)
+                           : NULL;
+        json_t *ttml = json_object_get(root, "ttml");
+        size_t bytes = json_string_length(ttml);
+        json_t *meta = json_object_get(json_object_get(root, "processingTime"), "selectedSongMetadata");
+        bool valid = bytes > 0 && bytes <= MAX_BYTES;
+        if (valid && json_is_object(meta)) {
+            json_t *dur = json_object_get(meta, "duration");
+            if (l->query.seconds > 0 && json_is_number(dur) &&
+                fabs(json_number_value(dur) - l->query.seconds) > 5.0)
+                valid = false;
+            const char *artist = json_string_value(json_object_get(meta, "artist"));
+            if (valid && artist && *artist && *l->query.artist &&
+                !strcasestr(artist, l->query.artist) && !strcasestr(l->query.artist, artist))
+                valid = false;
+            const char *title = json_string_value(json_object_get(meta, "title"));
+            if (valid && title && *title && *l->query.title &&
+                !strcasestr(title, l->query.title) && !strcasestr(l->query.title, title))
+                valid = false;
+        }
+        bool ok = false;
+        if (valid) {
+            memcpy(l->input, json_string_value(ttml), bytes);
+            ok = parse_ttml(l->temp, l->input, bytes);
+        }
+        bool accept = ok && l->temp->n > 0 &&
+                      (!l->sheet->n ||
+                       (l->temp->mode == LYRIC_SYLLABLE && l->sheet->mode != LYRIC_SYLLABLE) ||
+                       (l->temp->mode == LYRIC_LINE && l->sheet->mode == LYRIC_STATIC));
+        if (accept) {
+            struct sheet *old = l->sheet;
+            l->sheet = l->temp;
+            l->temp = old;
+            index_lines(l);
+            COPY(l->source, "LyricsPlus");
+            keep_copy(a, json_string_value(ttml), bytes);
+            a->dirty = true;
+            say(a, "Loaded LyricsPlus syllable lyrics.");
+        }
+        json_decref(root);
+        if (!accept && !l->sheet->n) find_next(a);
+        return;
+    }
     l->retry = monotonic_ms() + 250;
     if (a->offline || a->guest || a->native_test || l->reading || l->edited) return;
     json_t *root = data && len && len <= MIB
