@@ -117,7 +117,7 @@ jobs:
           test ! -e "$stage/usr/lib/pear-music/pear-music.dll"
           test ! -e "$stage/usr/share/applications/pear-music-native.desktop"
           desktop-file-validate "$stage/usr/share/applications/pear-music.desktop"
-          grep -Fxq 'Exec=pear-music' "$stage/usr/share/applications/pear-music.desktop"
+          grep -Fxq 'Exec=pear-music %U' "$stage/usr/share/applications/pear-music.desktop"
           for exe in pear-native pear-cider-worker pear-studio-worker; do
             binary="$stage/usr/lib/pear-music/$exe"
             test -x "$binary"

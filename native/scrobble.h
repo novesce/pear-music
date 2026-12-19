@@ -3,8 +3,8 @@
 #define PEAR_SCROBBLE_H
 #include "app.h"
 
-enum { SC_LASTFM, SC_LIBREFM, SC_MALOJA, SC_SERVICES };
-enum { SC_START = 750, SC_END = 780 };
+enum { SC_LASTFM, SC_LIBREFM, SC_MALOJA, SC_LISTENBRAINZ, SC_SERVICES };
+enum { SC_START = 750, SC_END = 795, SC_OAUTH_START = 15400, SC_OAUTH_END = 15499 };
 const char *scrobble_name(int index);
 const char *scrobble_status(const struct app *, int index);
 bool scrobble_enabled(const struct app *, int index);
@@ -16,6 +16,8 @@ bool scrobble_history(const struct app *, int index);
 bool scrobble_live(const struct app *, int index);
 const char *scrobble_destination(const struct app *, int index);
 bool scrobble_set(struct app *, int index, bool history, bool live);
+bool scrobble_oauth_start(struct app *, int index);
+const char *scrobble_oauth_status(const struct app *);
 void scrobble_update(struct app *);
 bool scrobble_event(struct app *, uint64_t tag, int res, bool more);
 void scrobble_close(struct app *);

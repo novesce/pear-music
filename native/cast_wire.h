@@ -7,10 +7,14 @@
 struct cast_device {
     char name[128], address[32];
 };
-enum cast_message { FOUND_DEVICE, SCAN_DONE, CAST_READY, CAST_ERROR };
+enum cast_message { FOUND_DEVICE, SCAN_DONE, CAST_READY, CAST_ERROR, CAST_META };
+struct cast_meta {
+    char title[128], artist[128], album[128], artwork[256];
+};
 struct cast_notice {
     enum cast_message code;
     struct cast_device device;
+    struct cast_meta meta;
 };
 bool cast_endpoint(const char *, struct sockaddr_in *);
 bool cast_service(char *line, struct cast_device *);

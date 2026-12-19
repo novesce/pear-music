@@ -126,4 +126,21 @@ See the [upstream MIT license and copyright notices](third_party/Kapple-Music/LI
 Pear uses the Apple Music API to [add songs to favorites](https://developer.apple.com/documentation/applemusicapi/add-resource-to-favorites)
 and checks the catalog’s `inFavorites` flag for the selected song.
 
+## Cider v4.1.0 Feature Parity & Desktop Integrations
+
+Pear Music implements native, open-source equivalents of Cider v4.1.0's local and desktop features:
+
+- **System tray (`StatusNotifierItem` + `dbusmenu`)**: play/pause, next, previous, show/hide, quit, track tooltip, embedded PNG icon, and opt-in **Close to system tray**.
+- **XDG Desktop integration**: track-change OS notifications (`org.freedesktop.Notifications`, replaces previous notification ID), idle inhibitor while playing with a 10 s pause grace (`org.freedesktop.ScreenSaver`), dark/light OS color-scheme tracking (`org.freedesktop.portal.Settings`), and async native file/folder picker (`org.freedesktop.portal.FileChooser`).
+- **Deep links & single-instance forwarding**: `pear://`, `cider://`, `music://`, `itms://`, `itmss://`, `itunes://`, and `https://music.apple.com/...` URLs via `desktop/pear-music.desktop`, MPRIS `OpenUri`/`Raise`, and `org.pear.Music` D-Bus forwarding.
+- **Loopback control API (`127.0.0.1:10767`, opt-in)**: Cider-compatible REST v1/v2 (`/healthcheck`, `/_/config/info`, `/device/ip`, `/api/v1/playback/*`, `/api/v1/diagnostics`), RFC 6455 WebSocket (`/ws`), and MCP JSON-RPC 2.0 (`/api/v2/mcp`) with optional Bearer/`apptoken` authentication.
+- **Scrobbling**: Last.fm, Libre.fm, Maloja, and **ListenBrainz** (`playing_now` and `single`), plus loopback browser OAuth callback listener (`/callback/:provider/:nonce`) with CSRF navigation guard and 5-minute TTL.
+- **Discord Rich Presence customization**: custom Client ID override, Track/Artist, Artist/Track, or Track/Album display modes, timestamp toggle, and opt-in RPC buttons.
+- **Proxy support**: HTTP/HTTPS/SOCKS5 proxy URL applied to remote requests in `net.c`, `download.c`, and `scrobble.c` while keeping loopback (`127.0.0.1`), Firefox BiDi, and local Cast direct.
+- **Diagnostics & GPU Info sheet**: reports Vulkan GPU name, driver version, `VK_EXT_descriptor_heap` status, renderer mode, audio backend, HarfBuzz/Fontconfig/FriBidi versions, tray, portal, OS color scheme, and RPC status.
+- **Track actions & Cast metadata**: `Copy Apple Music link`, `Add to Apple Library`, `Create station from artist`, `Suggest Less`, `Clear rating`, enhanced Track Info sheet, and live Cast `MusicTrackMediaMetadata` updates.
+- **Cider PluginKit 4.1.0 host hooks**: `playback:state`, `playback:track`, `playback:time`, `lyrics:update`, `theme:change`, `rpc:request`, and `settings:get` plus `handleProtocolURL` and sandboxed `pluginInstall` stubs in `src/Cider/host.js`.
+
+**Out of scope (closed Cider cloud services):** Taproom licensing/HWID (`pixie-wasm.wasm`), `exp-rise.cider.sh` cloud services (Cider FM, Cloud Listening Parties, Community/User Lyrics submissions, Marketplace 1-click installer, OTA SPA updates, Discord Widget sync), and macOS 26+ Apple Intelligence.
+
 Pear is unaffiliated with Apple, Google, Discord or Kapple Music.

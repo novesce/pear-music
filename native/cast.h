@@ -13,5 +13,6 @@ bool cast_live(const struct app *);
 const char *cast_status(const struct app *);
 bool cast_event(struct app *, uint64_t tag, int result, bool more);
 void cast_stop(struct app *);
+void cast_update_metadata(struct app *);
 void cast_close(struct app *);
 #endif

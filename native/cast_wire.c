@@ -531,6 +531,28 @@ static bool audio(struct session *s) {
     s->sent = true;
     return true;
 }
+static bool send_cast_meta(struct session *s, const struct cast_meta *m) {
+    if (!s->transport[0] || !m || !m->title[0]) return true;
+    char url[160], body[2048];
+    snprintf(url, sizeof url, "http://%s%s", s->host, s->path);
+    json_t *meta = json_pack("{s:i,s:s,s:s,s:s}", "metadataType", 3,
+                             "title", m->title, "artist", m->artist, "albumName", m->album);
+    if (!meta) return false;
+    if (!strncmp(m->artwork, "https://", 8))
+        json_object_set_new(meta, "images", json_pack("[{s:s}]", "url", m->artwork));
+    json_t *load = json_pack("{s:s,s:i,s:b,s:s,s:{s:s,s:s,s:s,s:s,s:o}}",
+                             "type", "LOAD", "requestId", 2, "autoplay", 1,
+                             "sessionId", s->transport,
+                             "media", "contentId", url, "contentUrl", url,
+                             "streamType", "LIVE", "contentType", "audio/mpeg",
+                             "metadata", meta);
+    if (!load) return false;
+    size_t n = json_dumpb(load, body, sizeof body, JSON_COMPACT);
+    json_decref(load);
+    if (!n || n >= sizeof body) return false;
+    body[n] = 0;
+    return send_cast(s, s->transport, MEDIA, body);
+}
 static void relay(struct session *s, int fd, const char *sink) {
     int64_t ping = now() + 5000, expires = now() + 15000, start = now();
     while (alive(s->sink) && now() < expires && (s->live || now() - start < 22000)) {
@@ -541,10 +563,16 @@ static void relay(struct session *s, int fd, const char *sink) {
         struct pollfd f[] = {{s->control, POLLIN, 0},
                              {s->listener, POLLIN, 0},
                              {s->http, POLLIN, 0},
-                             {s->audio, POLLIN, 0}};
+                             {s->audio, POLLIN, 0},
+                             {fd, POLLIN, 0}};
         int n = poll(f, LEN(f), SSL_pending(s->tls) ? 0 : 500);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 || f[2].revents) return;
+        if (f[4].revents & POLLIN) {
+            struct cast_notice msg;
+            if (recv(fd, &msg, sizeof msg, MSG_DONTWAIT) == (ssize_t)sizeof msg && msg.code == CAST_META)
+                (void)send_cast_meta(s, &msg.meta);
+        }
         if (f[0].revents || SSL_pending(s->tls)) {
             if (!receive_cast(s)) return;
             expires = now() + 15000;

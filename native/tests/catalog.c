@@ -39,6 +39,35 @@ bool apple_api_collection(struct app *app, const char *route, unsigned offset,
 void library_import(struct app *app,json_t *obj) {
     assert(importing && app == &a && json_is_object(obj));
 }
+void player_action(struct app *app, enum action act, double val) { (void)app; (void)act; (void)val; }
+void player_select(struct app *app, int index) { (void)app; (void)index; }
+void player_favorite(struct app *app, const char *id, bool on) {
+    struct song *matched = NULL;
+    for (int page = 0; page < PAGES; ++page) {
+        struct list *l = &app->tabs[page];
+        for (int i = 0; i < l->n; ++i) {
+            if (!l->songs[i].video && !l->songs[i].path && !l->songs[i].collection[0] &&
+                !strcmp(l->songs[i].id, id)) {
+                l->songs[i].favorite = on;
+                if (!matched || !*matched->name) matched = &l->songs[i];
+            }
+        }
+    }
+    struct list *fav = &app->tabs[FAVORITES];
+    int i = 0;
+    while (i < fav->n && (fav->songs[i].video || fav->songs[i].path || fav->songs[i].collection[0] ||
+                          strcmp(fav->songs[i].id, id)))
+        ++i;
+    if (on) {
+        if (matched && i == fav->n && i < CAP && *matched->name) {
+            fav->songs[fav->n++] = *matched;
+            fav->songs[i].favorite = true;
+            fav->songs[i].local_favorite = false;
+        }
+    } else if (i < fav->n && !fav->songs[i].local_favorite) {
+        memmove(&fav->songs[i], &fav->songs[i + 1], (size_t)(--fav->n - i) * sizeof *fav->songs);
+    }
+}
 static void start(enum page page) {
     memset(&a, 0, sizeof a);
     a.storage = area_new(12 * MIB, false);

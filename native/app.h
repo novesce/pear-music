@@ -160,6 +160,11 @@ struct app {
     struct apple_api *api;
     struct room *room;
     struct scrobble *scrobble;
+    struct tray *tray;
+    struct desktop *desktop;
+    struct rpc *rpc;
+    struct deeplink_bus *deeplink_bus;
+    char gpu_summary[220];
     bool mini, market_explicit;
     struct lyrics *lyrics;
     struct discord *discord;

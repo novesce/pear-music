@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
+#include "controls.h"
 #include "lyrics.h"
 #include "room.h"
 #include "apple_api.h"
@@ -152,6 +153,11 @@ static bool begin(struct app *a, const char *url, int request, unsigned version,
         return false;
     }
     curl_easy_setopt(e, CURLOPT_USERAGENT, "PearMusic/1.0 (Linux)");
+    if (a->controls && a->controls->view.proxy_url[0] &&
+        !strstr(url, "://127.0.0.1") && !strstr(url, "://localhost"))
+        curl_easy_setopt(e, CURLOPT_PROXY, a->controls->view.proxy_url);
+    else
+        curl_easy_setopt(e, CURLOPT_PROXY, "");
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(e, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(e, CURLOPT_DNS_CACHE_TIMEOUT, 180L);

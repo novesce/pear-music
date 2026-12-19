@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panels.h"
 #include "style_import.h"
+#include "desktop.h"
 #include "discord.h"
+#include "rpc.h"
 #include "studio.h"
 #include "firefox.h"
 #include "scroll.h"
 #include "lyrics.h"
 #include <strings.h>
+
+bool pear_proxy_valid(const char *url) {
+    if (!url || !*url) return true;
+    if (strlen(url) > 250) return false;
+    if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8) &&
+        strncmp(url, "socks5://", 9) && strncmp(url, "socks5h://", 10))
+        return false;
+    for (const unsigned char *c = (const unsigned char *)url; *c; c++)
+        if (*c <= 32 || *c == 127) return false;
+    return true;
+}
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
 const char *const glass_styles[] = {"Regular", "Clear", "Frosted", "Vivid", "Crystal"};
@@ -68,6 +81,19 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         json_t *profiles = json_object_get(j, "appearanceProfiles");
         if (json_is_array(profiles) && json_array_size(profiles) <= 16)
             p->profiles = json_incref(profiles);
+        p->close_to_tray = json_is_true(json_object_get(j, "closeToTray"));
+        p->notify_tracks = json_is_true(json_object_get(j, "notifyTracks"));
+        p->inhibit_idle = json_is_true(json_object_get(j, "inhibitIdle"));
+        p->rpc_enabled = json_is_true(json_object_get(j, "rpcEnabled"));
+        const char *tok = json_string_value(json_object_get(j, "rpcToken"));
+        if (tok) COPY(p->rpc_token, tok);
+        const char *prx = json_string_value(json_object_get(j, "proxyUrl"));
+        if (prx && pear_proxy_valid(prx)) COPY(p->proxy_url, prx);
+        const char *cid = json_string_value(json_object_get(j, "discordClientId"));
+        if (cid && strlen(cid) <= 24 && strspn(cid, "0123456789") == strlen(cid)) COPY(p->discord_client_id, cid);
+        p->discord_mode = number(j, "discordMode", 0, 2, 0);
+        p->discord_no_timestamps = json_is_false(json_object_get(j, "discordTimestamps"));
+        p->discord_buttons = json_is_true(json_object_get(j, "discordButtons"));
     }
     p->compact = json_is_true(json_object_get(j, "compact"));
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
@@ -201,6 +227,16 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "shareMediaKeys", json_boolean(p->share_media_keys));
     json_object_set_new(j, "naturalVolume", json_boolean(p->natural_volume));
     json_object_set_new(j, "volumeStep", json_integer(p->volume_step));
+    json_object_set_new(j, "closeToTray", json_boolean(p->close_to_tray));
+    json_object_set_new(j, "notifyTracks", json_boolean(p->notify_tracks));
+    json_object_set_new(j, "inhibitIdle", json_boolean(p->inhibit_idle));
+    json_object_set_new(j, "rpcEnabled", json_boolean(p->rpc_enabled));
+    json_object_set_new(j, "rpcToken", json_string(p->rpc_token));
+    json_object_set_new(j, "proxyUrl", json_string(p->proxy_url));
+    json_object_set_new(j, "discordClientId", json_string(p->discord_client_id));
+    json_object_set_new(j, "discordMode", json_integer(p->discord_mode));
+    json_object_set_new(j, "discordTimestamps", json_boolean(!p->discord_no_timestamps));
+    json_object_set_new(j, "discordButtons", json_boolean(p->discord_buttons));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
 }
@@ -446,11 +482,74 @@ static void spicy_action(struct app *a, int id) {
         break;
     }
 }
+static void cider_action(struct app *a, int id) {
+    struct controls *c = a->controls;
+    struct preferences *p = &c->view;
+    switch (id) {
+    case PR_CLOSE_TRAY:
+        p->close_to_tray = !p->close_to_tray;
+        c->changed = true;
+        break;
+    case PR_NOTIFY_TRACKS:
+        p->notify_tracks = !p->notify_tracks;
+        c->changed = true;
+        break;
+    case PR_INHIBIT_IDLE:
+        p->inhibit_idle = !p->inhibit_idle;
+        c->changed = true;
+        break;
+    case PR_RPC_SERVER:
+        p->rpc_enabled = !p->rpc_enabled;
+        c->changed = true;
+        COPY(a->status, p->rpc_enabled ? "Restart Pear or apply to start RPC on 127.0.0.1:10767"
+                                       : "Local RPC disabled (takes effect on restart)");
+        break;
+    case PR_RPC_TOKEN:
+        open_menu(a, RPC_TOKEN_EDIT);
+        break;
+    case PR_PROXY_URL:
+        open_menu(a, PROXY_URL_EDIT);
+        break;
+    case PR_DISCORD_CLIENT_ID:
+        open_menu(a, DISCORD_CID_EDIT);
+        break;
+    case PR_DISCORD_MODE:
+        p->discord_mode = (p->discord_mode + 1) % 3;
+        c->changed = true;
+        discord_update(a);
+        break;
+    case PR_DISCORD_TIMESTAMPS:
+        p->discord_no_timestamps = !p->discord_no_timestamps;
+        c->changed = true;
+        discord_update(a);
+        break;
+    case PR_DISCORD_BUTTONS:
+        p->discord_buttons = !p->discord_buttons;
+        c->changed = true;
+        discord_update(a);
+        break;
+    case PR_PICK_FOLDER:
+        if (!desktop_pick_file(a->desktop, PICK_MUSIC_FOLDER))
+            COPY(a->status, "Native file picker unavailable on this session");
+        break;
+    case PR_PICK_LYRICS:
+        if (!desktop_pick_file(a->desktop, PICK_LYRICS_FILE))
+            COPY(a->status, "Native file picker unavailable on this session");
+        break;
+    case PR_DIAGNOSTICS:
+        open_menu(a, DIAGNOSTICS);
+        break;
+    }
+}
 void preferences_action(struct app *a, int id) {
     struct controls *c = a->controls;
     struct preferences *p = &c->view;
     a->dirty = true;
     a->status[0] = 0;
+    if (id >= PR_CIDER && id < PR_CIDER_END) {
+        cider_action(a, id);
+        return;
+    }
     if (id >= PR_SPICY && id < PR_SPICY_END) {
         spicy_action(a, id);
         return;

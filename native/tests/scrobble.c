@@ -41,7 +41,8 @@ static void imports(const char *dir) {
         "{\"Service\":\"Libre.fm\",\"Token\":\"SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS\"}",
         "{\"Service\":\"Maloja\",\"Token\":\"fake-key\",\"Destination\":\"https://example.invalid/"
         "private-path\","
-        "\"Scrobble\":true}"};
+        "\"Scrobble\":true}",
+        "{\"Service\":\"ListenBrainz\",\"Token\":\"lb-fake-token\",\"Scrobble\":true,\"NowPlaying\":true}"};
     assert(!scrobble_import(&a, SC_LASTFM, "relative.json"));
     assert(!scrobble_set(&a, SC_LASTFM, true, true));
     a.guest = true;

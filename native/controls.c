@@ -434,6 +434,7 @@ void open_menu(struct app *a, enum sheet type) {
         cmd(a, ICON_LIST, CMD_SAVEPLAYLIST);
         button(a, ICON_PLUS, "Add queue to Apple playlist", CLOUD_BEGIN, 1);
         cmd(a, ICON_SOUND, CMD_DETAILS);
+        option(a, ICON_SETTINGS, "Diagnostics & GPU info", "Vulkan, audio, shaping, D-Bus", OPEN, DIAGNOSTICS);
         cmd(a, ICON_REPEAT, CMD_PLUGINS);
         cmd(a, ICON_COMMAND, CMD_COMMANDS);
         cmd(a, ICON_SETTINGS, CMD_SETTINGS);
@@ -460,9 +461,15 @@ void open_menu(struct app *a, enum sheet type) {
                     button(a, ICON_HEART,
                            c->target.favorite ? "Remove from Pear favorites" : "Add to Pear favorites",
                            FAVORITE_SONG, 0);
-                if (!c->target.video && song_id(c->target.id))
+                if (!c->target.video && song_id(c->target.id)) {
                     option(a, ICON_DOWNLOAD, "Download FLAC", "Match an unprotected source",
                            DOWNLOAD_TRACK, 0);
+                    button(a, ICON_PLUS, "Add to Apple Library", ADD_APPLE_LIB, 0);
+                    button(a, ICON_RADIO, "Create station from artist", CREATE_STATION, 0);
+                    button(a, ICON_CLOSE, "Suggest Less", SUGGEST_LESS, 0);
+                    button(a, ICON_RELOAD, "Clear rating", CLEAR_RATING, 0);
+                    button(a, ICON_LINK, "Copy Apple Music link", COPY_APPLE_LINK, 0);
+                }
                 if (!c->target.video && song_id(c->target.id))
                     option(a, ICON_PLAY, "Play lossless FLAC", "Your music sources", PLAY_FLAC, 0);
                 if (!c->target.video && song_id(c->target.id))
@@ -683,6 +690,8 @@ void open_menu(struct app *a, enum sheet type) {
             button(a, ICON_CLOSE, "Disconnect for this session", SET_SCROBBLE, i);
         else {
             button(a, ICON_USER, "Use saved desktop sharing settings", SET_SCROBBLE, i);
+            if (i != SC_MALOJA)
+                button(a, ICON_GLOBE, "Sign in via browser (OAuth)", SC_OAUTH_LOGIN, i);
             button(a, ICON_OPEN, "Load private account file for this session", OPEN, SC_FILE);
         }
         break;
@@ -877,8 +886,12 @@ void open_menu(struct app *a, enum sheet type) {
             option(a, ICON_TIMER, "Length", detail, TEXT_ONLY, 0);
         }
         if (song_id(c->target.id) && !c->target.video) {
+            option(a, ICON_LIST, "Album", c->target.album[0] ? c->target.album : "Single", TEXT_ONLY, 0);
+            option(a, ICON_LINK, "Apple Music ID", c->target.id, TEXT_ONLY, 0);
+            button(a, ICON_LINK, "Copy Apple Music link", COPY_APPLE_LINK, 0);
             button(a, ICON_MUSIC, "Go to album", GO_ALBUM, 0);
             button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
+            button(a, ICON_RADIO, "Create station from artist", CREATE_STATION, 0);
             button(a, ICON_SOUND, "Check available catalog formats", ASK_FORMATS, 0);
         }
         option(a, ICON_SOUND, "Auto Mix", a->local.automix.enabled ? "On" : "Off", EXEC, CMD_MIX);
@@ -1121,6 +1134,30 @@ static void submit(struct app *a, enum sheet sheet) {
         break;
     case SETTINGS_IMPORT:
         controls_import(a, s);
+        break;
+    case RPC_TOKEN_EDIT:
+        COPY(c->view.rpc_token, s);
+        c->changed = true;
+        show(a, *s ? "RPC token saved (restart to apply)" : "RPC token cleared");
+        break;
+    case PROXY_URL_EDIT:
+        if (!pear_proxy_valid(s)) {
+            show(a, "Use http://, https://, socks5:// or socks5h:// (no spaces)");
+            break;
+        }
+        COPY(c->view.proxy_url, s);
+        c->changed = true;
+        show(a, *s ? "Proxy updated (loopback stays direct)" : "Proxy disabled (direct)");
+        break;
+    case DISCORD_CID_EDIT:
+        if (*s && (strlen(s) < 15 || strlen(s) > 24 || strspn(s, "0123456789") != strlen(s))) {
+            show(a, "Enter a numeric Discord Application ID or leave blank");
+            break;
+        }
+        COPY(c->view.discord_client_id, s);
+        c->changed = true;
+        discord_update(a);
+        show(a, *s ? "Custom Discord Client ID saved" : "Using default Discord Client ID");
         break;
     case LYRIC_SAVE:
         lyrics_save(a, s);
