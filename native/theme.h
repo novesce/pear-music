@@ -15,3 +15,8 @@ json_t *theme_save(const struct app *);
 void theme_menu(struct app *);
 void theme_choice(struct app *, int);
 bool theme_custom(struct app *, const char *);
+enum { THEME_WATCH_TAG = 15350 };
+bool theme_watch_open(struct app *);
+void theme_watch_event(struct app *, uint64_t tag, int res);
+void theme_watch_close(struct app *);
+bool theme_select_name(struct app *, const char *name);

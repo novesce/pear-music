@@ -1258,6 +1258,8 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         a->dirty |= a->tip.action != NO_ACTION;
     } else if (tag == SLEEP_END || tag == READ_PREFS)
         controls_event(a, tag, res);
+    else if (tag == THEME_WATCH_TAG)
+        theme_watch_event(a, tag, res);
     else if (tag == CACHE_CHART || tag == CACHE_HISTORY)
         cache_event(a, tag, res);
     else if (tag == ART_DONE)
@@ -1770,6 +1772,9 @@ static bool offscreen(struct view *v, bool picture) {
         a->pointer_x = tx;
         a->pointer_y = ty;
     }
+    // PEAR_SNAPSHOT_THEME=Sumi|Washi selects a built-in palette for snapshots.
+    if (picture && getenv("PEAR_SNAPSHOT_THEME"))
+        theme_select_name(a, getenv("PEAR_SNAPSHOT_THEME"));
     // PEAR_SNAPSHOT_JUMP=n presses the nth chip of the Preferences section bar.
     if (picture && getenv("PEAR_SNAPSHOT_JUMP")) {
         compose(a);
@@ -2075,6 +2080,7 @@ int main(int argc, char **argv) {
         goto out;
     }
     if (!a->guest) {
+        theme_watch_open(a);
         gecko_open(a);
         library_open(a);
         studio_sync(a);
@@ -2135,6 +2141,7 @@ out:
         apple_api_close(a);
         art_stop(a);
         end_net(a);
+        theme_watch_close(a);
         ring_close(a->ring);
         cider_close(a);
         plugins_close(a);

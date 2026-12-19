@@ -848,6 +848,11 @@ static void rule_h(struct app *a, int x, int y, int w, uint32_t color) {
 static void accent_bar(struct app *a, int x, int y, int w) {
     if (w > 0) box(a, x, y, w, 2, 0, LIME);
 }
+static uint32_t on_accent(uint32_t c) {
+    float r = linear_rgb(c & 255), g = linear_rgb(c >> 8 & 255), b = linear_rgb(c >> 16 & 255);
+    float lum = .2126f * r + .7152f * g + .0722f * b;
+    return lum > .32f ? RGBA(17, 17, 20, 255) : RGBA(253, 250, 249, 255);
+}
 static int editorial_radius(const struct app *a, int base) {
     return a->glass ? clamp(base * a->roundness / 50, 2, base * 3 / 2) : 2;
 }
@@ -1095,7 +1100,7 @@ static void deck(struct app *a, int w, int h) {
     // inviting a press that does nothing.
     bool idle = !a->have_song && !a->pending && !a->tabs[QUEUE].n;
     knob(a, x, cy, 46 + 2 * (int)lroundf(hot - 3 * down), idle ? PAINT(TEXT_INK, 46) : LIME);
-    icon(a, x, cy, 23 - (int)lroundf(3 * down), a->playing ? ICON_PAUSE : ICON_PLAY, idle ? GRAY : DARK);
+    icon(a, x, cy, 23 - (int)lroundf(3 * down), a->playing ? ICON_PAUSE : ICON_PLAY, idle ? GRAY : on_accent(LIME));
     reg(a, x - 23, cy - 23, 46, 46, PLAY, 0);
     tool(a, x - 102, cy, ICON_SHUFFLE, a->shuffle ? LIME : GRAY, SHUFFLE, 0);
     tool(a, x - 52, cy, ICON_PREVIOUS, idle ? GRAY : WHITE, PREV, 0);
@@ -1321,7 +1326,7 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
     if (playlist >= 0)
         playlist_mark(a, playlist, cx, y + size / 2, size - 12, lit);
     else
-        icon(a, cx, y + size / 2, 18, glyph, lit ? DARK : WHITE);
+        icon(a, cx, y + size / 2, 18, glyph, lit ? on_accent(LIME) : WHITE);
     reg(a, x, y, size, size, op, arg);
 }
 static void compact_sidebar(struct app *a, int h) {
@@ -1333,7 +1338,7 @@ static void compact_sidebar(struct app *a, int h) {
     bool searching = a->page == SEARCH;
     feedback(a, FOCUS, 1, cx - 20, 24, 40, 40, 20);
     box(a, cx - 20, 24, 40, 40, 20, searching ? LIME : PAINT(TEXT_INK, 18));
-    icon(a, cx, 44, 17, ICON_SEARCH, searching ? DARK : WHITE);
+    icon(a, cx, 44, 17, ICON_SEARCH, searching ? on_accent(LIME) : WHITE);
     reg(a, cx - 20, 24, 40, 40, FOCUS, 1);
     static const enum page places[] = {DISCOVER, TOP, RADIO, VIDEOS, LIBRARY, FAVORITES, HISTORY, FILES};
     static const enum icon_id glyphs[] = {ICON_COMPASS, ICON_CHART, ICON_RADIO,   ICON_VIDEO,
@@ -1366,7 +1371,7 @@ static void compact_sidebar(struct app *a, int h) {
     int fy = bottom - 92;
     feedback(a, LOGIN, 0, cx - 20, fy, 40, 40, 20);
     box(a, cx - 16, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
-    icon(a, cx, fy + 20, 17, ICON_USER, authorized ? DARK : a->offline ? GRAY : WHITE);
+    icon(a, cx, fy + 20, 17, ICON_USER, authorized ? on_accent(LIME) : a->offline ? GRAY : WHITE);
     reg(a, cx - 20, fy, 40, 40, LOGIN, 0);
     placed |= a->page == PREFS_PAGE;
     tool(a, cx, bottom - 30, ICON_SETTINGS, a->page == PREFS_PAGE ? LIME : WHITE, PREFERENCES, 0);
@@ -1378,10 +1383,10 @@ static void sidebar(struct app *a, int w, int h) {
         return;
     }
     int sw = side_width(a, w), bottom = h - 112, left = 24, width = sw - 24;
-    int sr = editorial_radius(a, 8);
+    int sr = editorial_radius(a, 6);
     glass(a, 12, 12, sw, bottom - 12, sr, SIDE_FILL);
     ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
-    accent_bar(a, 12, 12, 54);
+    accent_bar(a, 12 + sr, 12, 54);
     // With the window controls on the left, they take the sidebar's top.
     int shift = 0;
     if (controls_left(a)) {
@@ -1429,7 +1434,7 @@ static void sidebar(struct app *a, int w, int h) {
     rule_h(a, left, fy - 5, width, RULE_SOFT);
     feedback(a, LOGIN, 0, left, fy, width - 86, 40, 20);
     box(a, left + 4, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
-    icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? DARK : a->offline ? GRAY : WHITE);
+    icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? on_accent(LIME) : a->offline ? GRAY : WHITE);
     text(a, left + 45, fy + 25, width - 135, 14, WHITE,
          a->offline ? "Offline" : authorized ? "Account" : "Sign in", true);
     reg(a, left, fy, width - 86, 40, LOGIN, 0);
@@ -3207,8 +3212,8 @@ static bool tooltip(struct app *a, int w, int h) {
     }
     by = clamp(by, 8, h - bh - 8);
     unsigned alpha = (unsigned)lroundf(238 * fade);
-    box(a, bx, by, bw, bh, 9, RGBA(22, 22, 26, alpha));
-    ring(a, bx, by, bw, bh, 9, 1, PAINT(TEXT_INK, (int)lroundf(36 * fade)));
+    box(a, bx, by, bw, bh, 3, RGBA(22, 22, 26, alpha));
+    ring(a, bx, by, bw, bh, 3, 1, PAINT(TEXT_INK, (int)lroundf(36 * fade)));
     uint32_t ink = (WHITE & 0xffffffu) | (unsigned)lroundf(255 * fade) << 24;
     uint32_t dim = (GRAY & 0xffffffu) | (unsigned)lroundf(255 * fade) << 24;
     text(a, bx + 10, by + 17, lw + 4, 12, ink, line, false);
@@ -3254,7 +3259,7 @@ static void sheet(struct app *a, int w, int h) {
         box(a, x, y, panel, high, outer, RULE_STRONG);
         box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
     }
-    accent_bar(a, x + 1, y + 1, 76);
+    accent_bar(a, x + outer, y + 1, 76);
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
     text(a, x + 25, y + 49, panel - 94, 27, WHITE, c->title, true);
     rule_h(a, x + 24, y + 60, panel - 48, RULE_SOFT);
@@ -3270,7 +3275,8 @@ static void sheet(struct app *a, int w, int h) {
     if (faders) {
         static const char *const hz[] = {"31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
         int span = panel - 44, top = y + head - 140;
-        box(a, x + 22, top - 28, span, 158, 20, FAINT);
+        box(a, x + 22, top - 28, span, 158, 2, PAINT(TEXT_INK, 10));
+        ring(a, x + 22, top - 28, span, 158, 2, 1, RULE_SOFT);
         for (int i = 0; i < 10; i++) {
             int left = x + 22 + span * i / 10, mid = left + span / 20;
             int gain = c->draft_bands[i], center = top + 54, value = center - 6 * gain;
@@ -3374,7 +3380,7 @@ static void collection_art(struct app *a, const struct list *l, int x, int y, in
         art(a, &l->songs[0], x, y, s, 0);
         return;
     }
-    int half = (s - 4) / 2, r = clamp(s / 24, 4, 9);
+    int half = (s - 4) / 2, r = 3;
     for (int k = 0; k < 4; k++) {
         struct art *im = cover(a, pick[k]);
         int tx = x + (k % 2) * (half + 4), ty = y + (k / 2) * (half + 4);
@@ -3382,6 +3388,7 @@ static void collection_art(struct app *a, const struct list *l, int x, int y, in
             tile(a, tx, ty, half, half, r, 0, im->pixels, COVER, 0);
         else
             box(a, tx, ty, half, half, r, PAINT(TEXT_INK, 20));
+        ring(a, tx, ty, half, half, r, 1, RULE_SOFT);
     }
 }
 static void collection_header(struct app *a, int x, int end, int y, int s) {
@@ -3429,7 +3436,7 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         int px = end - 92, sx = end - 44;
         box(a, px, y - 3, 44, 44, 4, LIME);
         feedback(a, ROW, 0, px, y - 3, 44, 44, 4);
-        icon(a, px + 23, y + 19, 18, ICON_PLAY, DARK);
+        icon(a, px + 23, y + 19, 18, ICON_PLAY, on_accent(LIME));
         reg(a, px, y - 3, 44, 44, ROW, 0);
         box(a, sx, y - 3, 44, 44, 4, PAINT(TEXT_INK, a->glass ? 20 : 28));
         ring(a, sx, y - 3, 44, 44, 4, 1, RULE_STRONG);
@@ -3442,8 +3449,8 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
     if (!corner) {
         box(a, tx, by, 112, 40, 4, LIME);
         feedback(a, ROW, 0, tx, by, 112, 40, 4);
-        icon(a, tx + 28, by + 20, 17, ICON_PLAY, DARK);
-        text(a, tx + 46, by + 26, 56, 15, DARK, "Play", true);
+        icon(a, tx + 28, by + 20, 17, ICON_PLAY, on_accent(LIME));
+        text(a, tx + 46, by + 26, 56, 15, on_accent(LIME), "Play", true);
         reg(a, tx, by, 112, 40, ROW, 0);
         int sx = tx + 124;
         box(a, sx, by, 128, 40, 4, PAINT(TEXT_INK, a->glass ? 20 : 28));
@@ -3564,12 +3571,16 @@ static void tracks(struct app *a, int x, int end, int h) {
         start = 182;
     }
     if (a->page == FILES) {
-        box(a, x, 158, w, 110, 18, FAINT);
+        box(a, x, 158, w, 110, 2, PAINT(TEXT_INK, a->glass ? 10 : 13));
+        ring(a, x, 158, w, 110, 2, 1, RULE_STRONG);
+        accent_bar(a, x, 158, clamp(w / 6, 56, 84));
         text(a, x + 18, 194, w - 218, 20, WHITE, "Add music", true);
-        box(a, x + 18, 211, w - 173, 39, 10, RGBA(12, 11, 16, 202));
+        box(a, x + 18, 211, w - 173, 39, 2, COLOR(PANEL_FILL));
+        ring(a, x + 18, 211, w - 173, 39, 2, 1, RULE_SOFT);
         text(a, x + 32, 236, w - 203, 14, GRAY, "Paste a direct HTTPS audio link", false);
         reg(a, x + 18, 211, w - 173, 39, OPEN_PANEL, FILE_URL);
         pill(a, end - 139, 214, 120, "Save FLAC", OPEN_PANEL, FILE_URL);
+        rule_h(a, x, 282, w, RULE_SOFT);
         text(a, x, 305, w, 24, WHITE, "Saved tracks", true);
         start = 325;
     }
@@ -3744,7 +3755,8 @@ void compose(struct app *a) {
             if (status && *status &&
                 !(a->page == PREFS_PAGE &&
                   (!strcmp(status, "Apple Music") || !strcmp(status, "Offline mode")))) {
-                box(a, x - 4, h - 139, end - x + 8, 28, 10, PAINT(PANEL_FILL, 240));
+                box(a, x - 4, h - 139, end - x + 8, 28, 2, PAINT(PANEL_FILL, 240));
+                ring(a, x - 4, h - 139, end - x + 8, 28, 2, 1, RULE_SOFT);
                 text(a, x + 7, h - 120, end - x - 18, 13, GRAY, status, false);
             }
         }

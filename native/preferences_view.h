@@ -7,7 +7,7 @@
 
 static void pref_link(struct app *a, int x, int y, int width, enum icon_id glyph, const char *label,
                       enum action act, int arg) {
-    feedback(a, act, arg, x - 6, y - 18, width + 12, 36, 12);
+    feedback(a, act, arg, x - 6, y - 18, width + 12, 36, 2);
     icon(a, x + 9, y, 17, glyph, WHITE);
     text(a, x + 25, y + 5, width - 25, 14, WHITE, label, true);
     reg(a, x - 6, y - 18, width + 12, 36, act, arg);
@@ -32,10 +32,11 @@ static void pref_switch(struct app *a, int x, int y, int width, const char *titl
     uint32_t tint = 0;
     for (int i = 0; i < 32; i += 8)
         tint |= ((((track >> i) & 255) * (256 - amount) + ((active >> i) & 255) * amount) >> 8) << i;
-    highlight(a, end - 43, y - 10, 40, 20, 10, tint);
-    feedback(a, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg, end - 43, y - 10, 40, 20, 10);
-    knob(a, end - 33 + (int)lroundf(20 * travel), y, a->glass ? 16 : 12,
-         a->glass ? 0xffffffffu : on ? DARK : WHITE);
+    highlight(a, end - 43, y - 10, 40, 20, 3, tint);
+    ring(a, end - 43, y - 10, 40, 20, 3, 1, RULE_SOFT);
+    feedback(a, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg, end - 43, y - 10, 40, 20, 3);
+    int kx = end - 40 + (int)lroundf(20 * travel);
+    box(a, kx, y - 7, 14, 14, 2, a->glass ? 0xffffffffu : on ? DARK : WHITE);
     reg(a, x, y - 16, width, 32, arg < 0 ? COMMAND : PREF_ACTION, arg < 0 ? -arg : arg);
 }
 static void pref_slider(struct app *a, int x, int y, int width, const char *title, int amount, int id) {
@@ -47,10 +48,11 @@ static void pref_slider(struct app *a, int x, int y, int width, const char *titl
     char label[12];
     snprintf(label, sizeof label, "%d%%", amount);
     text(a, x, y + 5, start - x - 9, 14, WHITE, title, false);
-    text(a, x + width - 39, y + 5, 42, 13, GRAY, label, false);
-    box(a, start, y - 2, len, 4, 2, PAINT(TEXT_INK, 51));
-    box(a, start, y - 2, pos, 4, 2, LIME);
-    knob(a, start + pos, y, 16, a->glass ? 0xffffffffu : LIME);
+    text_tab(a, x + width - 39, y + 5, 42, 13, GRAY, label, false);
+    box(a, start, y - 1, len, 2, 0, RULE_STRONG);
+    box(a, start, y - 1, pos, 2, 0, LIME);
+    box(a, start + pos - 3, y - 7, 6, 14, 1, a->glass ? 0xffffffffu : LIME);
+    ring(a, start + pos - 3, y - 7, 6, 14, 1, 1, RULE_STRONG);
     reg(a, start - 8, y - 15, len + 16, 30, PREF_SLIDER, id);
 }
 // A row of choices, one of them selected, like a segmented control.
@@ -191,7 +193,7 @@ static void pref_connections(struct app *a, int x, int y, int w) {
               f && f->authorized ? "Player account" : "Player sign-in", LOGIN, 0);
     text(a, x, y + 164, w - 150, 14, WHITE, "Firefox", false);
     pref_link(a, x + w - 132, y + 159, 132, ICON_SETTINGS, "Private Gecko", OPEN_PANEL, GECKO_PANEL);
-    pref_link(a, x + 10, y + 208, 135, ICON_SETTINGS, "Music tools", COMMAND, CMD_TOOLS);
+    pref_link(a, x, y + 208, 135, ICON_SETTINGS, "Music tools", COMMAND, CMD_TOOLS);
     char market[44];
     snprintf(market, sizeof market, "Region · %c%c", toupper(a->market[0]), toupper(a->market[1]));
     pref_link(a, x + w - 121, y + 208, 121, ICON_GLOBE, market, MARKET, 0);
@@ -220,7 +222,8 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     text(a, x, y + 150, start - x - 5, 14, WHITE, "Accent color", false);
     for (int i = 0; i < 7; i++) {
         int left = start + i * step;
-        box(a, left, y + 145 - size / 2, size, size, a->glass ? size / 2 : 3, swatches[i]);
+        box(a, left, y + 145 - size / 2, size, size, 2, swatches[i]);
+        ring(a, left, y + 145 - size / 2, size, size, 2, 1, RULE_SOFT);
         if (c->theme.original[0] == swatches[i])
             icon(a, left + size / 2, y + 145, 15, ICON_CHECK, RGBA(19, 23, 11, 255));
         reg(a, left - 2, y + 128, step, 34, PREF_ACTION, PR_COLOR + i);
@@ -230,23 +233,27 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     char hex[10];
     snprintf(hex, sizeof hex, "#%02X%02X%02X", accent & 255, accent >> 8 & 255, accent >> 16 & 255);
     int fieldw = x + w - field - (w >= 404 ? 41 : 0);
-    box(a, field, y + 124, fieldw, 42, 10, EDGE);
-    box(a, field + 1, y + 125, fieldw - 2, 40, 9, COLOR(PANEL_FILL));
-    text(a, field + 8, y + 150, fieldw - 12, 13, WHITE, hex, false);
+    box(a, field, y + 124, fieldw, 42, 2, RULE_STRONG);
+    box(a, field + 1, y + 125, fieldw - 2, 40, 1, COLOR(PANEL_FILL));
+    text_tab(a, field + 8, y + 150, fieldw - 12, 13, WHITE, hex, false);
     if (w >= 404) icon(a, x + w - 16, y + 145, 17, ICON_CHECK, WHITE);
     reg(a, field, y + 124, x + w - field, 42, OPEN_PANEL, CUSTOM_COLOR);
     text(a, x, y + 198, w - 120, 14, WHITE, "Window and text colors", false);
     pref_link(a, x + w - 109, y + 193, 109, ICON_SETTINGS, "Customize", PREF_ACTION, PR_COLORS);
     box(a, x, y + 221, w, 1, 0, FAINT);
     y += 246;
-    pref_switch(a, x, y, w, "Liquid Ass", a->glass != 0, PR_GLASS);
+    pref_switch(a, x, y, w, "Liquid Glass", a->glass != 0, PR_GLASS);
     if (a->glass) {
         int bar = y + 22;
-        highlight(a, x, bar, w, 40, 20, PAINT(TEXT_INK, 20));
+        highlight(a, x, bar, w, 40, 3, PAINT(TEXT_INK, 14));
+        ring(a, x, bar, w, 40, 3, 1, RULE_SOFT);
         for (int i = 0; i < 5; i++) {
             int left = x + 4 + (w - 8) * i / 5, len = (w - 8) * (i + 1) / 5 - (w - 8) * i / 5 - 1;
             bool on = a->glass == i + 2 || (a->glass == 1 && !i);
-            if (on) highlight(a, left, bar + 4, len, 32, 16, PAINT(TEXT_INK, 46));
+            if (on) {
+                highlight(a, left, bar + 4, len, 32, 2, PAINT(TEXT_INK, 40));
+                box(a, left, bar + 34, len, 2, 0, LIME);
+            }
             const int labelw[] = {46, 31, 47, 30, 42};
             text(a, left + (len - labelw[i]) / 2, bar + 25, len, 13, on ? WHITE : GRAY, glass_styles[i],
                  on);
@@ -279,8 +286,9 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     char scale[12];
     snprintf(scale, sizeof scale, "%d%%", p->zoom);
     text(a, x, y + 105, w - 130, 15, WHITE, "Interface scale", false);
-    highlight(a, x + w - 122, y + 83, 122, 34, 10, EDGE);
-    text(a, x + w - 111, y + 105, 74, 14, WHITE, scale, false);
+    highlight(a, x + w - 122, y + 83, 122, 34, 2, PAINT(TEXT_INK, 14));
+    ring(a, x + w - 122, y + 83, 122, 34, 2, 1, RULE_SOFT);
+    text_tab(a, x + w - 111, y + 105, 74, 14, WHITE, scale, false);
     icon(a, x + w - 18, y + 100, 15, ICON_DOWN, GRAY);
     reg(a, x + w - 122, y + 83, 122, 34, PREF_ACTION, PR_ZOOM);
     pref_slider(a, x, y + 144, w, "Scroll speed", p->scroll_speed, PR_SCROLL_SPEED);
@@ -298,12 +306,14 @@ static void pref_spatial(struct app *a, int x, int y, int w) {
     x += 21;
     w -= 42;
     const char *name = strrchr(c->impulse, '/');
-    box(a, x, y + 68, w, 32, 10, PAINT(TEXT_INK, 30));
+    box(a, x, y + 68, w, 32, 2, PAINT(TEXT_INK, 16));
+    ring(a, x, y + 68, w, 32, 2, 1, RULE_SOFT);
     text(a, x + 12, y + 89, w - 47, 14, *c->impulse ? WHITE : GRAY, name ? name + 1 : "Off", false);
     icon(a, x + w - 19, y + 84, 15, ICON_DOWN, GRAY);
     reg(a, x, y + 68, w, 32, COMMAND, CMD_STUDIO);
     pref_link(a, x + 12, y + 128, 123, ICON_OPEN, "Import WAV", PREF_ACTION, PR_WAV);
-    box(a, x + 141, y + 109, 102, 38, 19, PAINT(TEXT_INK, *c->impulse ? 18 : 48));
+    box(a, x + 141, y + 109, 102, 38, 3, PAINT(TEXT_INK, *c->impulse ? 14 : 34));
+    ring(a, x + 141, y + 109, 102, 38, 3, 1, RULE_SOFT);
     pref_link(a, x + 159, y + 128, 80, ICON_SOUND, "Bypass", PREF_ACTION, PR_BYPASS);
     text(a, x, y + 169, w, 13, GRAY, "Import a stereo impulse response up to four seconds long.", false);
     text(a, x, y + 186, w, 13, GRAY, "Choose a file to turn the effect on.", false);
@@ -323,8 +333,8 @@ static void pref_keys(struct app *a, int x, int y, int w, int count) {
     x += 21;
     w -= 42;
     text(a, x, y + 81, w, 13, GRAY, "Click a shortcut and press the new keys. Esc cancels.", false);
-    box(a, x, y + 94, w, 41, 10, c->view.filtering ? LIME : EDGE);
-    box(a, x + 1, y + 95, w - 2, 39, 9, COLOR(PANEL_FILL));
+    box(a, x, y + 94, w, 41, 2, c->view.filtering ? LIME : RULE_STRONG);
+    box(a, x + 1, y + 95, w - 2, 39, 1, COLOR(PANEL_FILL));
     text(a, x + 13, y + 120, w - 43, 14, c->view.filter[0] ? WHITE : GRAY,
          c->view.filter[0] ? c->view.filter : "Filter commands or keys", false);
     reg(a, x, y + 94, w, 41, PREF_ACTION, PR_FILTER);
@@ -335,13 +345,14 @@ static void pref_keys(struct app *a, int x, int y, int w, int count) {
 
             if (top >= 56 && top < a->ui->clip_bottom + 21) {
                 text(a, x, top + 5, w - 199, 14, WHITE, shortcuts[i].name, false);
-                box(a, x + w - 191, top - 17, 142, 34, 10, EDGE);
-                box(a, x + w - 190, top - 16, 140, 32, 9, PAINT(PANEL_FILL, 118));
+                box(a, x + w - 191, top - 17, 142, 34, 2, RULE_STRONG);
+                box(a, x + w - 190, top - 16, 140, 32, 1, PAINT(PANEL_FILL, 180));
                 const char *s = keys_label(&c->keys, i);
                 text(a, x + w - 120 - clamp(strlen(s) * 7 / 2, 12, 64), top + 5, 136, 14, WHITE, s,
                      false);
                 reg(a, x + w - 191, top - 17, 142, 34, PREF_ACTION, PR_KEY + i);
-                box(a, x + w - 37, top - 19, 37, 38, 19, EDGE);
+                box(a, x + w - 37, top - 19, 37, 38, 2, PAINT(TEXT_INK, 14));
+                ring(a, x + w - 37, top - 19, 37, 38, 2, 1, RULE_SOFT);
                 icon(a, x + w - 18, top, 16, ICON_RELOAD, c->keys.custom[i].label[0] ? LIME : WHITE);
                 reg(a, x + w - 39, top - 19, 39, 38, PREF_ACTION, PR_KEY_DEFAULT + i);
             }
@@ -426,7 +437,7 @@ static void pref_sections(struct app *a, int x, int y, int width, bool pinned, i
             box(a, cx, y, wide[i], 32, 2, PAINT(TEXT_INK, 10));
             ring(a, cx, y, wide[i], 32, 2, 1, RULE_SOFT);
         }
-        text_tab(a, cx + 13, y + 21, wide[i] - 16, 12, lit ? DARK : WHITE, section_names[i], lit);
+        text_tab(a, cx + 13, y + 21, wide[i] - 16, 12, lit ? on_accent(LIME) : WHITE, section_names[i], lit);
         reg(a, cx, y, wide[i], 32, PREF_ACTION, PR_JUMP + i);
         cx += wide[i] + 6;
     }
@@ -434,7 +445,7 @@ static void pref_sections(struct app *a, int x, int y, int width, bool pinned, i
 static void preferences_page(struct app *a, int x, int end, int h) {
     struct preferences *p = &a->controls->view;
     int y = 78, bottom = h - 125, view = bottom - y;
-    int width = end - x - 4, split = width >= 940;
+    int width = end - x - 14, split = width >= 940;
     int left = split ? (width - 16) * 55 / 100 : width, right = split ? width - left - 16 : width;
     int count = 0;
     for (int i = 0; i < CMD_COUNT; i++)
