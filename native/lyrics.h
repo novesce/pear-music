@@ -26,9 +26,14 @@ struct lyric_word {
     unsigned short at, len;
     bool space;
 };
+enum lyric_mode { LYRIC_STATIC = 0, LYRIC_LINE = 1, LYRIC_SYLLABLE = 2 };
 // Word timing for a line, or for its background vocals; 0 when unknown.
 int lyrics_words(const struct app *, int index, bool background, const struct lyric_word **);
 const char *lyrics_background(const struct app *, int index); // "" without background vocals
+const char *lyrics_romanized(const struct app *, int index, bool background);
+int lyrics_romanized_words(const struct app *, int index, bool background, const struct lyric_word **);
+const char *lyrics_translation(const struct app *, int index);
+enum lyric_mode lyrics_mode(const struct app *);
 double lyrics_end(const struct app *, int index);              // seconds, -1 if unknown
 bool lyrics_opposite(const struct app *, int index);           // sung by the second voice of a duet
 const char *lyrics_credit(const struct app *);                 // source and songwriters, or ""

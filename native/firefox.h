@@ -10,7 +10,8 @@ struct firefox;
 struct ff_state {
     bool playing, pending, authorized, ended;
     double position, duration;
-    double sampled; // CLOCK_REALTIME ms the page read position, 0 if unknown
+    double sampled;         // page performance clock ms the page read position, 0 if unknown
+    double sampled_wall_ms; // CLOCK_REALTIME ms NTP midpoint of the MEDIA read, 0 if unknown
     char message[160], favorite_id[24];
     bool favorite_on, favorite_neutral;
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
@@ -27,6 +28,8 @@ bool firefox_prepare(struct firefox *);
 void firefox_idle_policy(struct firefox *, bool quick);
 // Dolby Atmos songs as Apple's headphone mix, from the next song on.
 void firefox_spatial(struct firefox *, bool on);
+// Poll audio.currentTime every 60 ms while lyrics are visible and playing.
+void firefox_fast_poll(struct firefox *, bool active);
 const char *firefox_region(const struct firefox *);
 bool firefox_play(struct firefox *, const char *id, double volume); // Song or ra.<digits>
 bool firefox_video(struct firefox *, const char *id, double volume);

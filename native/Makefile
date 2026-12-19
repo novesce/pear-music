@@ -25,7 +25,7 @@ LDFLAGS += -Wl,--gc-sections,-O1,--as-needed,-z,relro,-z,now,-z,noexecstack
 # different JPEG sonames. Source builds keep the host's default shared library.
 JPEG_LIBS ?= $(shell pkg-config --libs libjpeg)
 LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm
-SRC = text.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c $(wildcard vk*.c)
+SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c $(wildcard vk*.c)
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
 ifeq ($(DBUS),1)
 DEPS += dbus-1
@@ -91,7 +91,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics discord mix download output plugins room scrobble cider apple_api catalog
+SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast continuous studio ring queue local folder library lyrics spicy_lyrics discord mix download output plugins room scrobble cider apple_api catalog
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -110,6 +110,7 @@ $(BUILD)/mix-test: tests/mix.c $(LOCAL_TEST)
 $(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(BUILD)/catalog.o $(BUILD)/library.o $(BUILD)/queue.o
 $(BUILD)/download-test: tests/download.c $(LOCAL_TEST) $(BUILD)/download.o $(BUILD)/catalog.o $(BUILD)/library.o
 $(BUILD)/lyrics-test: tests/lyrics.c $(BASE_TEST) $(BUILD)/lyrics.o
+$(BUILD)/spicy_lyrics-test: tests/spicy_lyrics.c $(BUILD)/spicy_lyrics.o
 $(BUILD)/apple_api-test: LDFLAGS += -Wl,--wrap=execv
 $(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(BUILD)/catalog.o $(BUILD)/player.o
 $(BUILD)/apple_api-test: tests/apple_api.c $(BASE_TEST) $(BUILD)/apple_api.o

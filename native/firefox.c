@@ -5,6 +5,7 @@
 #include "firefox.h"
 #include "app.h"
 #include "output.h"
+#include "spicy_lyrics.h"
 #include "sys.h"
 #include <curl/curl.h>
 #include <errno.h>
@@ -61,6 +62,8 @@ struct firefox {
     bool watching, timer, busy, restarting, guest, fresh, submitted;
     bool warming, quick, no_spatial;
     bool signals, wake, cancelling;
+    bool fast_poll;
+    unsigned fast_count;
     char observer[128];
     int read_seq, heart_seq;
     char heart_id[21];
@@ -70,6 +73,7 @@ struct firefox {
     int64_t store_by;
     unsigned serial, sent_serial, offset;
     double volume, seek, duration, position, speed, sampled;
+    double media_sent_ms, sampled_wall_ms;
     char route[240], body[8000];
     int64_t deadline, guest_since, play_by;
     enum step step;
@@ -500,6 +504,7 @@ static bool media(struct firefox *f) {
                                                                                              : "false",
              rate);
     f->sent_serial = f->serial;
+    f->media_sent_ms = sl_now_ms();
     return eval(f, MEDIA, code, true);
 }
 
@@ -811,6 +816,7 @@ static bool check_session(struct firefox *f, json_t *status) {
     f->state.playing = f->audio;
     f->state.position = f->position;
     f->state.sampled = f->sampled;
+    f->state.sampled_wall_ms = f->sampled_wall_ms;
     double len = f->duration;
     if (!len && f->keyed) len = json_number_value(json_object_get(status, "songDuration"));
     f->state.duration = len > 0 && len < 1000000 ? len : 0;
@@ -828,7 +834,7 @@ static bool check_session(struct firefox *f, json_t *status) {
     double remaining = f->state.duration - f->state.position;
     if (f->audio && !f->station && f->state.duration > 0 && remaining >= 0 && remaining < 1.2)
         return timeout_ms(f, 80);
-    return timeout_ms(f, f->audio ? 500 : 5000);
+    return timeout_ms(f, f->audio ? (f->fast_poll ? 60 : 500) : 5000);
 }
 
 static bool evaluated(struct firefox *f, json_t *value) {
@@ -869,7 +875,22 @@ static bool evaluated(struct firefox *f, json_t *value) {
         f->duration = json_number_value(json_object_get(value, "duration"));
         f->position = json_number_value(json_object_get(value, "position"));
         f->sampled = json_number_value(json_object_get(value, "sampled"));
+        f->sampled_wall_ms = sl_midpoint_ms(f->media_sent_ms, sl_now_ms());
         if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
+        // Publish fresh playback position immediately on the MEDIA reply without
+        // waiting for a second BiDi round-trip through kit(f) -> STATUS.
+        if (f->song[0] && f->state.authorized && !f->login && !f->state.pending && !f->blocked &&
+            (!f->audio || f->station || (!f->preview && f->keyed))) {
+            f->state.playing = f->audio;
+            f->state.position = f->position;
+            f->state.sampled = f->sampled;
+            f->state.sampled_wall_ms = f->sampled_wall_ms;
+            if (f->fast_poll && f->audio && !f->video && !f->end && !f->wake &&
+                !heart_waiting(f) && !(f->request != NONE && !f->read_seq) && !f->action[0]) {
+                if (++f->fast_count % 8 != 0)
+                    return timeout_ms(f, 60);
+            }
+        }
         return kit(f);
     case STATUS:
         if (json_is_false(value)) {
@@ -1212,6 +1233,13 @@ bool firefox_prepare(struct firefox *f) {
 
 void firefox_spatial(struct firefox *f, bool on) {
     if (f) f->no_spatial = !on;
+}
+void firefox_fast_poll(struct firefox *f, bool active) {
+    if (!f) return;
+    if (f->fast_poll != active) {
+        f->fast_poll = active;
+        f->fast_count = 0;
+    }
 }
 void firefox_idle_policy(struct firefox *f, bool quick) {
     if (!f) return;

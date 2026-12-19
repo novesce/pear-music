@@ -28,6 +28,11 @@ struct preferences {
     // Spicy Lyrics' options, with its defaults when the file is empty.
     bool no_hover_box, smooth_scroll, early_scroll, no_seek_fade, no_duet_inset, syllable_pace;
     int early_ms, fps_cap, join_words; // ms; 0 for no cap; JOIN_*
+    int lyric_style;   // 0 = Bloom (default), 1 = Spring
+    int roman_display; // 0 = Off, 1 = Under each line, 2 = Replace line
+    bool no_bg_pop;    // Background vocal pop-out (default on)
+    bool keep_overlap; // Keep overlapping lines visible in MinimalLyricsMode
+    json_t *song_offsets; // { "<song_key>": offset_ms }
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -140,8 +145,18 @@ enum {
     PR_FPS_CAP,                       // four choices follow
     PR_EARLY_MS = PR_FPS_CAP + 4,     // four choices follow, the first Off
     PR_JOIN = PR_EARLY_MS + 4,        // JOIN_COUNT follow
-    PR_SPICY_END = PR_JOIN + 4
+    PR_STYLE = PR_JOIN + 4,           // 920: Bloom, Spring (2 choices)
+    PR_ROMAN = PR_STYLE + 2,          // 922: Off, Under line, Replace (3 choices)
+    PR_BG_POP = PR_ROMAN + 3,         // 925
+    PR_KEEP_OVERLAP,                  // 926
+    PR_SONG_EARLIER,                  // 927
+    PR_SONG_LATER,                    // 928
+    PR_SONG_ON_TIME,                  // 929
+    PR_SPICY_END                      // 930 (must stay <= 940)
 };
+_Static_assert(PR_SPICY_END <= 940, "Spicy preferences overlap reserved range >= 940");
+int song_offset_ms(const struct app *);
+void song_offset_set(struct app *, int ms);
 enum { JOIN_OFF, JOIN_FULL, JOIN_STEADY, JOIN_HELD, JOIN_COUNT };
 extern const char *const join_names[JOIN_COUNT];
 extern const int fps_choices[4], early_choices[4];

@@ -2,6 +2,7 @@
 #include "app.h"
 #include "controls.h"
 #include "output.h"
+#include "spicy_lyrics.h"
 #include "sys.h"
 #include <fcntl.h>
 #include <jansson.h>
@@ -157,7 +158,7 @@ static bool spawn(struct app *a, const char *format, int audio) {
                             : p->continuous ? "--demuxer-readahead-secs=0" : NULL,
                           p->lossless_pipe ? "--demuxer-max-bytes=4MiB" : "--demuxer-max-bytes=128KiB",
                           "--demuxer-lavf-analyzeduration=0.1",
-                          "--audio-buffer=0.2",
+                          "--audio-buffer=0.08",
                           p->resume_paused ? "--pause=yes" : "--pause=no",
                           NULL};
     struct clone_args options = {
@@ -409,6 +410,7 @@ static void message(struct app *a, json_t *msg) {
             double *field = property == 2 ? &a->position : &a->duration;
             if (property == 2) {
                 a->progress_dirty |= (int)*field != (int)value;
+                a->position_wall_ms = sl_now_ms();
                 a->position_ns = monotonic_now_ns();
             }
             else

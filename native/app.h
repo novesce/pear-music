@@ -191,6 +191,7 @@ struct app {
     unsigned next_offset;
     bool getting_library;
     double position, duration, volume, speed;
+    double position_wall_ms; // CLOCK_REALTIME ms (NTP midpoint / arrival) at which position was true; 0 if unknown
     uint64_t fps_last; bool fps_held; // Limit Frame Rate: last frame, a frame waiting
     uint64_t position_ns; // CLOCK_MONOTONIC ns at which position was true; 0 if unknown
     struct seekbar seekbar;

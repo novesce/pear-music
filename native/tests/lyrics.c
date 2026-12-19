@@ -120,6 +120,41 @@ static void word_timing(const char *dir)
     assert(lyrics_words(&a, 0, false, &w) == 3 && w[2].at == 10 && w[2].end == 2600 && w[0].space);
     assert(lyrics_words(&a, 1, false, &w) == 0 && lyrics_end(&a, 1) < 0);
     assert(!unlink(ttml) && !unlink(lrc));
+
+    // TTML <transliterations>, <translations>, inline x-roman/x-translation, and itunes:timing modes.
+    char rttml[160];
+    snprintf(rttml, sizeof rttml, "%s/roman.ttml", dir);
+    put(rttml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Word\">"
+               "<head><metadata><iTunesMetadata>"
+               "<transliterations><transliteration><text for=\"L1\">"
+               "<span begin=\"0.5\" end=\"1.0\">Ko</span><span begin=\"1.0\" end=\"1.5\">ko</span>"
+               "</text></transliteration></transliterations>"
+               "<translations><translation><text for=\"L1\">Here</text></translation></translations>"
+               "</iTunesMetadata></metadata></head>"
+               "<body><div>"
+               "<p begin=\"0.5\" end=\"1.5\" itunes:key=\"L1\">"
+               "<span begin=\"0.5\" end=\"1.0\">こ</span><span begin=\"1.0\" end=\"1.5\">こ</span></p>"
+               "<p begin=\"2.0\" end=\"3.0\">"
+               "<span begin=\"2.0\" end=\"3.0\">世界</span>"
+               "<span ttm:role=\"x-roman\">sekai</span>"
+               "<span ttm:role=\"x-translation\">world</span></p>"
+               "</div></body></tt>");
+    assert(lyrics_load(&a, rttml));
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_SYLLABLE);
+    assert(!strcmp(lyrics_romanized(&a, 0, false), "Koko"));
+    assert(lyrics_romanized_words(&a, 0, false, &w) == 2 && w[0].ms == 500 && w[1].ms == 1000);
+    assert(!strcmp(lyrics_translation(&a, 0), "Here"));
+    assert(!strcmp(lyrics_romanized(&a, 1, false), "sekai"));
+    assert(!strcmp(lyrics_translation(&a, 1), "world"));
+    assert(!unlink(rttml));
+
+    put(rttml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Line\">"
+               "<body><div><p begin=\"1.0\" end=\"2.0\">Line one</p></div></body></tt>");
+    assert(lyrics_load(&a, rttml));
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_LINE);
+    assert(!unlink(rttml));
 }
 int main(void)
 {

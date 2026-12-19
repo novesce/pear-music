@@ -6,6 +6,7 @@
 #include "firefox.h"
 #include "scroll.h"
 #include "lyrics.h"
+#include "spicy_lyrics.h"
 #include <strings.h>
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
@@ -58,7 +59,9 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
             if (v >= 0 && v <= 1) a->volume = v;
         }
         p->no_history = json_is_false(json_object_get(j, "historyEnabled"));
-        p->lyric_offset = number(j, "lyricOffsetMs", -3000, 3000, 0) / 100 * 100;
+        p->lyric_offset = sl_offset_snap(number(j, "lyricOffsetMs", -SL_OFFSET_LIMIT_MS, SL_OFFSET_LIMIT_MS, 0));
+        json_t *so = json_object_get(j, "songOffsets");
+        if (json_is_object(so)) p->song_offsets = json_incref(so);
         p->autoplay = json_is_true(json_object_get(j, "autoplay"));
         p->legacy = json_is_true(json_object_get(j, "legacyRenderer"));
         p->no_auto_lyrics = json_is_false(json_object_get(j, "autoLyrics"));
@@ -112,6 +115,16 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         if (json_is_string(json_object_get(j, "syllableMerge")) &&
             !strcmp(json_string_value(json_object_get(j, "syllableMerge")), (const char *[]){"off", "full", "steady", "held"}[i]))
             p->join_words = i;
+    json_t *rs = json_object_get(j, "rendererStyle");
+    p->lyric_style = (json_is_string(rs) && !strcmp(json_string_value(rs), "spring")) ? SL_STYLE_SPRING : SL_STYLE_BLOOM;
+    json_t *rm = json_object_get(j, "romanizationDisplay");
+    p->roman_display = SL_ROMAN_OFF;
+    if (json_is_string(rm)) {
+        if (!strcmp(json_string_value(rm), "underLine")) p->roman_display = SL_ROMAN_UNDER;
+        else if (!strcmp(json_string_value(rm), "replace")) p->roman_display = SL_ROMAN_REPLACE;
+    }
+    p->no_bg_pop = json_is_false(json_object_get(j, "bgVocalPop"));
+    p->keep_overlap = json_is_true(json_object_get(j, "keepOverlappingLines"));
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
     p->sidebar = number(j, "sidebarOpacity", 0, 100, 50);
@@ -185,6 +198,10 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("animationFpsCapEnabled", p->fps_cap > 0);
     NUM("animationFpsCap", p->fps_cap > 0 ? p->fps_cap : 60);
     json_object_set_new(j, "syllableMerge", json_string((const char *[]){"off", "full", "steady", "held"}[clamp(p->join_words, 0, JOIN_COUNT - 1)]));
+    json_object_set_new(j, "rendererStyle", json_string(p->lyric_style == SL_STYLE_SPRING ? "spring" : "bloom"));
+    json_object_set_new(j, "romanizationDisplay", json_string((const char *[]){"off", "underLine", "replace"}[clamp(p->roman_display, 0, 2)]));
+    FLAG("bgVocalPop", !p->no_bg_pop);
+    FLAG("keepOverlappingLines", p->keep_overlap);
 #undef NUM
 #undef FLAG
 }
@@ -203,13 +220,41 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "volumeStep", json_integer(p->volume_step));
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
+    if (p->song_offsets) json_object_set(j, "songOffsets", p->song_offsets);
+}
+static const char *song_offset_key(const struct app *a) {
+    if (!a || !a->have_song) return NULL;
+    if (a->current.id[0]) return a->current.id;
+    if (a->current.path && a->current.path[0]) return a->current.path;
+    return NULL;
+}
+int song_offset_ms(const struct app *a) {
+    if (!a || !a->controls || !a->controls->view.song_offsets) return 0;
+    const char *k = song_offset_key(a);
+    if (!k) return 0;
+    json_t *v = json_object_get(a->controls->view.song_offsets, k);
+    return json_is_integer(v) ? sl_offset_clamp((int)json_integer_value(v)) : 0;
+}
+void song_offset_set(struct app *a, int ms) {
+    if (!a || !a->controls) return;
+    const char *k = song_offset_key(a);
+    if (!k) return;
+    struct preferences *p = &a->controls->view;
+    ms = sl_offset_snap(ms);
+    if (!ms) {
+        if (p->song_offsets) json_object_del(p->song_offsets, k);
+        return;
+    }
+    if (!p->song_offsets) p->song_offsets = json_object();
+    if (p->song_offsets) json_object_set_new(p->song_offsets, k, json_integer(ms));
 }
 void preferences_close(struct app *a) {
     struct controls *c = a->controls;
     if (!c) return;
     json_decref(c->view.profiles);
     json_decref(c->view.desktop_profiles);
-    c->view.profiles = c->view.desktop_profiles = NULL;
+    json_decref(c->view.song_offsets);
+    c->view.profiles = c->view.desktop_profiles = c->view.song_offsets = NULL;
 }
 static const char *profile_name(json_t *j) {
     const char *n = json_string_value(json_object_get(j, "name"));
@@ -413,7 +458,28 @@ static void spicy_action(struct app *a, int id) {
         p->join_words = id - PR_JOIN;
         return;
     }
+    if (id >= PR_STYLE && id < PR_STYLE + 2) {
+        p->lyric_style = id - PR_STYLE;
+        return;
+    }
+    if (id >= PR_ROMAN && id < PR_ROMAN + 3) {
+        p->roman_display = id - PR_ROMAN;
+        return;
+    }
     switch (id) {
+    case PR_BG_POP:
+        p->no_bg_pop = !p->no_bg_pop;
+        break;
+    case PR_KEEP_OVERLAP:
+        p->keep_overlap = !p->keep_overlap;
+        break;
+    case PR_SONG_EARLIER:
+    case PR_SONG_LATER:
+        song_offset_set(a, song_offset_ms(a) + (id == PR_SONG_EARLIER ? SL_OFFSET_STEP_MS : -SL_OFFSET_STEP_MS));
+        break;
+    case PR_SONG_ON_TIME:
+        song_offset_set(a, 0);
+        break;
     case PR_HOVER_BOX:
         p->no_hover_box = !p->no_hover_box;
         break;
@@ -555,7 +621,7 @@ void preferences_action(struct app *a, int id) {
             break;
         case PR_EARLIER:
         case PR_LATER:
-            p->lyric_offset = clamp(p->lyric_offset + (id == PR_EARLIER ? 100 : -100), -3000, 3000);
+            p->lyric_offset = sl_offset_clamp(p->lyric_offset + (id == PR_EARLIER ? SL_OFFSET_STEP_MS : -SL_OFFSET_STEP_MS));
             break;
         case PR_ON_TIME:
             p->lyric_offset = 0;

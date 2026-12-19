@@ -5,6 +5,7 @@
 #include "queue.h"
 #include "studio.h"
 #include "download.h"
+#include "spicy_lyrics.h"
 #include <math.h>
 #include <string.h>
 
@@ -74,6 +75,8 @@ static void play(struct app *a, enum page p, int i, bool automatic) {
     l->selected = i;
     if (i < l->first || i >= l->first + a->visible) l->first = i;
     a->position = 0;
+    a->position_wall_ms = 0;
+    a->position_ns = 0;
     a->duration = s->duration;
     a->playing = false;
     a->have_song = a->pending = true;
@@ -106,6 +109,8 @@ void player_stop(struct app *a) {
     a->queue_index = -1;
     a->current = (struct song){0};
     a->position = a->duration = 0;
+    a->position_wall_ms = 0;
+    a->position_ns = 0;
     a->dirty = true;
     a->status[0] = 0;
 }
@@ -272,6 +277,7 @@ static void continuous(struct app *a) {
         p->base = p->next.start;
         p->seek = 0;
         a->position = fmax(0, p->stream_time - p->base);
+        a->position_wall_ms = sl_now_ms();
         a->position_ns = monotonic_now_ns();
         a->duration = p->next.duration > 0 ? p->next.duration : a->current.duration;
         p->next_path = NULL;
@@ -339,8 +345,10 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             // Only a new sample from the page moves the position: the
             // state is read again on every Firefox event, and stamping an old
             // sample afresh would set the lyrics back.
-            if (s->sampled != old.sampled || s->position != old.position || !a->position_ns) {
+            if (s->sampled_wall_ms != old.sampled_wall_ms || s->sampled != old.sampled ||
+                s->position != old.position || !a->position_wall_ms) {
                 a->position = s->position;
+                a->position_wall_ms = s->sampled_wall_ms > 0 ? s->sampled_wall_ms : sl_now_ms();
                 a->position_ns = page_sample_ns(s->sampled);
             }
             if (station)
