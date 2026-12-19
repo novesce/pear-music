@@ -114,7 +114,13 @@ enum sheet {
     DIAGNOSTICS,
     RPC_TOKEN_EDIT,
     PROXY_URL_EDIT,
-    DISCORD_CID_EDIT
+    DISCORD_CID_EDIT,
+    FM_PANEL,
+    FM_ADD_STATION,
+    COMMUNITY_PANEL,
+    COMMUNITY_CONFIRM,
+    ROOM_RELAY_EDIT,
+    LYRIC_PUBLISH_CONFIRM
 };
 struct choice {
     char title[132], detail[128];
@@ -157,7 +163,7 @@ struct controls {
     char developer[PATH_MAX], user_token[PATH_MAX], team[11], key_id[11];
     struct mix_options draft;
     bool scene_draft, playback_access, queue_access;
-    char copy_review[4096], address[64];
+    char copy_review[4096], address[64], community_install_id[65];
     int band, decoder;
     int8_t bands[10], draft_bands[10];
     bool scene, scene_paused; // paused: sitting out Apple's headphone mix of an Atmos song

@@ -39,6 +39,7 @@ struct preferences {
     char discord_client_id[32];
     int discord_mode; // 0=Track/Artist, 1=Artist/Track, 2=Track/Album
     bool discord_no_timestamps, discord_buttons;
+    char room_relay_url[256], catalog_registry_url[256], widget_webhook_url[256];
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };

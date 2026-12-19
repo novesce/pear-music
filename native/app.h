@@ -159,6 +159,7 @@ struct app {
     struct cider *cider;
     struct apple_api *api;
     struct room *room;
+    struct fm *fm;
     struct scrobble *scrobble;
     struct tray *tray;
     struct desktop *desktop;

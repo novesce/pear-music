@@ -257,6 +257,135 @@ static void lyricsplus_upgrade(const char *dir)
     assert(!closedir(dp) && saw_ttml);
     assert(!unlink(line_ttml));
 }
+struct mock_lrclib_state {
+    int calls;
+    char prefix[64];
+    char target[65];
+    char received_token[128];
+    char received_body[4096];
+};
+
+static bool mock_lrclib_post(const char *url, const char *publish_token, const char *json_body,
+                             char *resp_buf, size_t resp_cap, int *http_status, void *ctx)
+{
+    struct mock_lrclib_state *st = ctx;
+    st->calls++;
+    if (strstr(url, "/api/request-challenge")) {
+        assert(!publish_token);
+        snprintf(resp_buf, resp_cap, "{\"prefix\":\"%s\",\"target\":\"%s\"}", st->prefix, st->target);
+        *http_status = 200;
+        return true;
+    }
+    if (strstr(url, "/api/publish")) {
+        assert(publish_token && *publish_token);
+        COPY(st->received_token, publish_token);
+        COPY(st->received_body, json_body ? json_body : "");
+        // Verify the solved PoW token matches prefix:nonce and passes SHA-256 target check.
+        const char *colon = strchr(publish_token, ':');
+        assert(colon && (size_t)(colon - publish_token) == strlen(st->prefix) &&
+               !strncmp(publish_token, st->prefix, strlen(st->prefix)));
+        uint64_t nonce = strtoull(colon + 1, NULL, 10);
+        assert(lyrics_lrclib_verify_token(st->prefix, st->target, nonce));
+        snprintf(resp_buf, resp_cap, "{\"ok\":true}");
+        *http_status = 201;
+        return true;
+    }
+    *http_status = 404;
+    return false;
+}
+
+static void community_lyrics_tests(const char *dir)
+{
+    // 1. LRCLIB PoW solver & verification (fast 1-byte leading zero target: 00ff...)
+    const char *prefix = "pear-test-prefix";
+    const char *target = "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    uint64_t nonce = 0;
+    char token[128] = {0};
+    assert(lyrics_lrclib_solve_challenge(prefix, target, 100000, &nonce, token, sizeof token));
+    assert(lyrics_lrclib_verify_token(prefix, target, nonce));
+    assert(strstr(token, "pear-test-prefix:"));
+    assert(!lyrics_lrclib_solve_challenge("", target, 100, &nonce, token, sizeof token));
+    assert(!lyrics_lrclib_solve_challenge(prefix, "badhex", 100, &nonce, token, sizeof token));
+
+    // Load a clean timed draft for publish + variation store tests.
+    char sample_lrc[160];
+    snprintf(sample_lrc, sizeof sample_lrc, "%s/community.lrc", dir);
+    put(sample_lrc, "[00:01.00]First line\n[00:05.50]Second line\n");
+    a.have_song = true;
+    a.offline = false;
+    a.guest = false;
+    a.current = (struct song){.id = "99001", .name = "Starlight", .artist = "Pear Band", .album = "Orbit"};
+    a.duration = 185.0;
+    lyrics_track(&a);
+    assert(lyrics_load(&a, sample_lrc));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 2);
+
+    // 2. LRCLIB publish flow requires explicit user confirmation
+    struct mock_lrclib_state mock = {.calls = 0};
+    COPY(mock.prefix, prefix);
+    COPY(mock.target, target);
+    char err[160] = {0};
+    assert(!lyrics_lrclib_publish_with_transport(&a, "https://lrclib.example", false,
+                                                 mock_lrclib_post, &mock, err, sizeof err));
+    assert(mock.calls == 0 && strstr(err, "confirmation"));
+    assert(lyrics_lrclib_publish_with_transport(&a, "https://lrclib.example", true,
+                                                mock_lrclib_post, &mock, err, sizeof err));
+    assert(mock.calls == 2 && strstr(mock.received_body, "\"trackName\":\"Starlight\"") &&
+           strstr(mock.received_body, "[00:01.00] First line"));
+
+    // 3. Variation store create / list / suggestion submit / accept / reject / apply
+    char vid[33] = {0};
+    assert(lyrics_variation_create(&a, "Community JP/EN", "en", "translation", "alice", vid));
+    assert(strlen(vid) == 32);
+    struct lyric_variation vars[8];
+    assert(lyrics_variation_list(&a, vars, 8) == 1 && !strcmp(vars[0].id, vid) &&
+           vars[0].line_count == 2);
+
+    char sid_acc[33] = {0}, sid_rej[33] = {0};
+    assert(lyrics_suggestion_submit(&a, vid, 0, 1250, "First line (fixed)", "bob", "fix timing",
+                                    sid_acc));
+    assert(lyrics_suggestion_submit(&a, vid, 1, 5600, "Bad edit", "mallory", "nope", sid_rej));
+    struct lyric_suggestion sugs[8];
+    assert(lyrics_suggestion_list(&a, vid, sugs, 8) == 2);
+    assert(sugs[0].status == LYRIC_SUG_PENDING && sugs[1].status == LYRIC_SUG_PENDING);
+
+    assert(lyrics_suggestion_accept(&a, sid_acc));
+    assert(!lyrics_suggestion_accept(&a, sid_acc)); // cannot double-accept
+    assert(lyrics_suggestion_reject(&a, sid_rej));
+    assert(lyrics_suggestion_list(&a, vid, sugs, 8) == 2);
+    assert(sugs[0].status == LYRIC_SUG_ACCEPTED && sugs[1].status == LYRIC_SUG_REJECTED);
+
+    // Apply variation as local override and verify accepted edit took effect (and rejected did not)
+    assert(lyrics_variation_apply(&a, vid));
+    assert(lyrics_count(&a) == 2);
+    assert(!strcmp(lyrics_text(&a, 0), "First line (fixed)") && fabs(lyrics_time(&a, 0) - 1.25) < 1e-6);
+    assert(!strcmp(lyrics_text(&a, 1), "Second line"));
+
+    // 4. Bundle export (.json, .lrc, .ttml) and import back into store
+    char exp_json[160], exp_lrc[160], exp_ttml[160];
+    snprintf(exp_json, sizeof exp_json, "%s/bundle.json", dir);
+    snprintf(exp_lrc, sizeof exp_lrc, "%s/bundle.lrc", dir);
+    snprintf(exp_ttml, sizeof exp_ttml, "%s/bundle.ttml", dir);
+    assert(lyrics_bundle_export(&a, vid, "json", exp_json));
+    assert(lyrics_bundle_export(&a, vid, "lrc", exp_lrc));
+    assert(lyrics_bundle_export(&a, vid, "ttml", exp_ttml));
+
+    char imp_json_id[33] = {0}, imp_ttml_id[33] = {0};
+    assert(lyrics_bundle_import(&a, exp_json, imp_json_id) && strlen(imp_json_id) == 32);
+    assert(lyrics_bundle_import(&a, exp_ttml, imp_ttml_id) && strlen(imp_ttml_id) == 32);
+    assert(lyrics_variation_list(&a, vars, 8) == 3);
+    assert(lyrics_variation_delete(&a, imp_ttml_id) && lyrics_variation_list(&a, vars, 8) == 2);
+
+    // Clean up temporary files and lyrics-community store dir
+    char comm_dir[PATH_MAX], comm_key[65], comm_file[PATH_MAX];
+    assert(lyrics_community_track_key(&a.current, comm_key));
+    snprintf(comm_dir, sizeof comm_dir, "%s/lyrics-community", dir);
+    snprintf(comm_file, sizeof comm_file, "%s/%s.json", comm_dir, comm_key);
+    assert(!unlink(comm_file) && !rmdir(comm_dir));
+    assert(!unlink(sample_lrc) && !unlink(exp_json) && !unlink(exp_lrc) && !unlink(exp_ttml));
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pear-native-lyrics-XXXXXX";
@@ -319,6 +448,7 @@ int main(void)
     online();
     word_timing(dir);
     lyricsplus_upgrade(dir);
+    community_lyrics_tests(dir);
     a.have_song = false;
     lyrics_track(&a);
     assert(!lyrics_count(&a) && !lyrics_add(&a, "No track"));

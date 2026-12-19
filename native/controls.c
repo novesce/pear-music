@@ -11,6 +11,7 @@
 #include "cider.h"
 #include "apple_api.h"
 #include "room.h"
+#include "fm.h"
 #include "queue.h"
 #include "scrobble.h"
 #include "output.h"
@@ -422,6 +423,13 @@ void open_menu(struct app *a, enum sheet type) {
         option(a, ICON_RADIO, "Google Cast", cast_busy(a) ? cast_status(a) : "Chromecast", OPEN,
                CAST_PANEL);
         cmd(a, ICON_LINK, CMD_ROOM);
+        {
+            int fm_n = fm_active_listener_count(a);
+            snprintf(detail, sizeof detail, "%d listener%s", fm_n, fm_n == 1 ? "" : "s");
+            option(a, ICON_RADIO, "Community FM & Radio", detail, OPEN, FM_PANEL);
+        }
+        option(a, ICON_GLOBE, "Community catalog & widget", "Themes, plugins, Discord/OBS", OPEN,
+               COMMUNITY_PANEL);
         cmd(a, ICON_CHART, CMD_LASTFM);
         option(a, ICON_PLAY, "Playback speed", "Songs & videos", OPEN, SPEEDS);
         option(a, ICON_TIMER, "Sleep timer", c->sleep ? "On" : "Off", OPEN, TIMER);
@@ -726,6 +734,18 @@ void open_menu(struct app *a, enum sheet type) {
         if (room_active(a)) {
             option(a, ICON_PLAY, "Guest playback controls", room_controls(a) ? "On" : "Off",
                    GUEST_CONTROL, 0);
+            button(a, ICON_LINK, "Mint guest invite link (pear://room)", ROOM_MINT_INVITE, 0);
+            int peers = room_peer_count(a);
+            if (peers > 0) {
+                snprintf(detail, sizeof detail, "%d connected", peers);
+                option(a, ICON_USER, "Participants", detail, TEXT_ONLY, 0);
+                for (int i = 0; i < peers; i++) {
+                    const struct room_peer *p = room_peer_at(a, i);
+                    if (!p) continue;
+                    option(a, ICON_USER, p->name, "Kick participant", ROOM_KICK_PEER, i);
+                    option(a, ICON_CLOSE, p->name, "Ban participant", ROOM_BAN_PEER, i);
+                }
+            }
             int n = room_request_count(a);
             if (!n) button(a, ICON_QUEUE, "No pending song requests", TEXT_ONLY, 0);
             for (int i = 0; i < n; i++) {
@@ -743,6 +763,8 @@ void open_menu(struct app *a, enum sheet type) {
                 button(a, ICON_CLOSE, "Decline request", DECLINE_REQUEST, r->ticket);
             }
         }
+        option(a, ICON_GLOBE, "Custom relay URL",
+               *room_relay_url(a) ? room_relay_url(a) : "Local / LAN only", OPEN, ROOM_RELAY_EDIT);
         break;
     case AUDIO_OUTPUTS:
         COPY(c->title, "Audio output");
@@ -839,6 +861,11 @@ void open_menu(struct app *a, enum sheet type) {
         }
         button(a, ICON_PLUS, "Time a new line", OPEN, LYRIC_ADD);
         button(a, ICON_DOWNLOAD, "Save LRC as…", OPEN, LYRIC_SAVE);
+        if (lyrics_count(a)) {
+            button(a, ICON_LIST, "Save community variation", LYRIC_VAR_SAVE, 0);
+            if (!a->offline)
+                button(a, ICON_GLOBE, "Publish to LRCLIB…", OPEN, LYRIC_PUBLISH_CONFIRM);
+        }
         break;
     case LYRIC_CONFIRM:
         COPY(c->title, "Look up timed lyrics?");
@@ -1159,6 +1186,54 @@ static void submit(struct app *a, enum sheet sheet) {
         discord_update(a);
         show(a, *s ? "Custom Discord Client ID saved" : "Using default Discord Client ID");
         break;
+    case ROOM_RELAY_EDIT:
+        if (!room_relay_url_valid(s)) {
+            show(a, "Use https:// or wss:// (or empty for local/LAN only)");
+            break;
+        }
+        COPY(c->view.room_relay_url, s);
+        room_set_relay_url(a, s);
+        c->changed = true;
+        show(a, *s ? "Listening room relay URL saved" : "Listening room set to local/LAN only");
+        open_menu(a, ROOM_PANEL);
+        break;
+    case FM_ADD_STATION: {
+        if (!a->fm) break;
+        int imported = 0;
+        if (*s == '{' || *s == '[') {
+            if (fm_manifest_import(a->fm, s, strlen(s), &imported)) {
+                fm_sync_radio_tab(a);
+                show(a, "Imported custom FM station manifest");
+                open_menu(a, FM_PANEL);
+            } else
+                show(a, "Invalid FM station manifest JSON");
+        } else {
+            const char *sep = strchr(s, '|');
+            struct fm_station st = {0};
+            if (sep && sep > s && sep[1]) {
+                size_t nlen = (size_t)(sep - s);
+                if (nlen >= sizeof st.name) nlen = sizeof st.name - 1;
+                memcpy(st.name, s, nlen);
+                st.name[nlen] = 0;
+                COPY(st.stream_url, sep + 1);
+            } else {
+                COPY(st.name, "Custom FM Station");
+                COPY(st.stream_url, s);
+            }
+            snprintf(st.id, sizeof st.id, "fm-user-%ld", (long)time(NULL));
+            COPY(st.genre, "Custom");
+            st.kind = strcasestr(st.stream_url, ".m3u8") ? FM_STREAM_HLS : FM_STREAM_ICECAST;
+            st.custom = true;
+            char err[128] = {0};
+            if (fm_station_validate(&st, err, sizeof err) && fm_station_add(a->fm, &st)) {
+                fm_sync_radio_tab(a);
+                show(a, "Added custom FM station");
+                open_menu(a, FM_PANEL);
+            } else
+                show(a, err[0] ? err : "Invalid FM station URL");
+        }
+        break;
+    }
     case LYRIC_SAVE:
         lyrics_save(a, s);
         break;

@@ -62,7 +62,18 @@ enum panel_op {
     CLEAR_RATING,
     ADD_APPLE_LIB,
     CREATE_STATION,
-    SC_OAUTH_LOGIN
+    SC_OAUTH_LOGIN,
+    FM_TUNE,
+    FM_BROADCAST,
+    ROOM_MINT_INVITE,
+    ROOM_KICK_PEER,
+    ROOM_BAN_PEER,
+    COMMUNITY_PICK,
+    COMMUNITY_INSTALL,
+    WIDGET_COPY_JSON,
+    WIDGET_COPY_SVG,
+    LYRIC_PUBLISH,
+    LYRIC_VAR_SAVE
 };
 void option(struct app *, enum icon_id, const char *, const char *, int, int);
 void button(struct app *, enum icon_id, const char *, int, int);
