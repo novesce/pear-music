@@ -108,6 +108,8 @@
                 playing, ended, blocked, status,
                 protectedAudio: !!a?.mediaKeys,
                 position: a?.currentTime || 0,
+                // When the position was read, so the player can allow for the trip.
+                sampled: performance.timeOrigin + performance.now(),
                 duration: Number.isFinite(a?.duration) ? a.duration : 0,
                 preview: !!a && (!!visible('[data-testid="preview-badge"]') ||
                     (status === 'guest' && !a.mediaKeys))

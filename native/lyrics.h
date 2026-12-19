@@ -8,6 +8,8 @@ enum { LRC_READ = 620, LRC_WRITE, LRC_END, LRC_LOOKUP = ART + 1 };
 void lyrics_track(struct app *);
 void lyrics_event(struct app *, uint64_t tag, int result);
 void lyrics_close(struct app *); // after ring_close
+int lyrics_forget(struct app *);  // deletes kept lyrics, reloads the song's; returns files removed
+void lyrics_reload(struct app *); // looks up the song's lyrics again
 bool lyrics_load(struct app *, const char *absolute_path);
 bool lyrics_save(struct app *, const char *absolute_path);
 bool lyrics_add(struct app *, const char *line);

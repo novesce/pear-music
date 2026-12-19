@@ -68,7 +68,7 @@ struct firefox {
     char region[3];
     int64_t store_by;
     unsigned serial, sent_serial, offset;
-    double volume, seek, duration, position, speed;
+    double volume, seek, duration, position, speed, sampled;
     char route[240], body[8000];
     int64_t deadline, guest_since, play_by;
     enum step step;
@@ -749,6 +749,7 @@ static bool check_session(struct firefox *f, json_t *status) {
         f->preview = yes(video, "preview");
         f->keyed = yes(video, "protectedAudio");
         f->position = json_number_value(json_object_get(video, "position"));
+        f->sampled = json_number_value(json_object_get(video, "sampled"));
         f->duration = json_number_value(json_object_get(video, "duration"));
         if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
         if (yes(video, "speedUnsupported")) message(f, "Video speed unavailable");
@@ -804,6 +805,7 @@ static bool check_session(struct firefox *f, json_t *status) {
     }
     f->state.playing = f->audio;
     f->state.position = f->position;
+    f->state.sampled = f->sampled;
     double len = f->duration;
     if (!len && f->keyed) len = json_number_value(json_object_get(status, "songDuration"));
     f->state.duration = len > 0 && len < 1000000 ? len : 0;
@@ -861,6 +863,7 @@ static bool evaluated(struct firefox *f, json_t *value) {
         f->blocked = yes(value, "blocked");
         f->duration = json_number_value(json_object_get(value, "duration"));
         f->position = json_number_value(json_object_get(value, "position"));
+        f->sampled = json_number_value(json_object_get(value, "sampled"));
         if (!(f->position >= 0 && f->position < 1000000)) f->position = 0;
         return kit(f);
     case STATUS:

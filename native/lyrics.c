@@ -12,7 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <time.h>
 
 // Match LyricLine.Parse and LyricStore in src/Listening.cs. Store one
@@ -54,7 +57,10 @@ struct lyrics {
     bool reading, stale, manual, writing, pending, edited;
     bool quiet, searched; // an automatic lookup; its search fallback was sent
     bool apple, apple_words; // Apple's lyrics are on their way, word timing first
-    char apple_id[24], source[24];
+    bool from_copy;          // reading a kept copy of Apple's lyrics
+    unsigned char find;      // the next place to look for this song's lyrics
+    unsigned apple_revision;
+    char apple_id[24], source[24], copy[PATH_MAX];
     int head[MAX_CUES]; // the first cue of each shown line
     struct {
         char title[240], artist[192], album[192];
@@ -601,7 +607,75 @@ static bool schedule(struct app *a, const char *path, bool manual) {
     l->manual = manual;
     return l->reading;
 }
-static void automatic(struct app *a);
+// Where a song's lyrics come from, best first. Apple Music's own lyrics win
+// over anything else: a kept copy of them, then Apple itself, word by word
+// before line by line. Only when Apple has none do a file beside the song,
+// an older saved copy and LRCLIB follow.
+enum { FIND_COPY, FIND_APPLE, FIND_LRC, FIND_TTML, FIND_SAVED, FIND_LRCLIB, FIND_DONE };
+// Apple's lyrics are kept three days, as Spicy Lyrics keeps them.
+enum { COPY_SECONDS = 3 * 24 * 3600 };
+static bool apple_start(struct app *a);
+static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet);
+static bool apple_song(const struct song *s) {
+    return !s->video && *s->id && s->id[0] != '0' && strspn(s->id, "0123456789") == strlen(s->id) &&
+           strlen(s->id) < 21;
+}
+static bool sidecar(struct app *a, const char *ext) {
+    const char *path = a->current.path, *dot = path ? strrchr(path, '.') : NULL;
+    char name[PATH_MAX];
+    if (!dot || dot - path >= PATH_MAX - 6) return false;
+    memcpy(name, path, (size_t)(dot - path));
+    strcpy(name + (dot - path), ext);
+    return schedule(a, name, false);
+}
+static void find_next(struct app *a) {
+    struct lyrics *l = a->lyrics;
+    if (!l || !*l->key || l->edited || l->sheet->n) return;
+    const struct song *s = &a->current;
+    while (l->find < FIND_DONE) {
+        switch (l->find++) {
+        case FIND_COPY: {
+            struct stat st;
+            if (!*l->copy || lstat(l->copy, &st) || !S_ISREG(st.st_mode)) break;
+            if (time(NULL) - st.st_mtime > COPY_SECONDS) {
+                unlink(l->copy);
+                break;
+            }
+            if (schedule(a, l->copy, false)) {
+                l->from_copy = true;
+                return;
+            }
+            break;
+        }
+        case FIND_APPLE:
+            if (apple_start(a)) return;
+            break;
+        case FIND_LRC:
+            if (s->path && sidecar(a, ".lrc")) return;
+            break;
+        case FIND_TTML:
+            if (s->path && sidecar(a, ".ttml")) return;
+            break;
+        case FIND_SAVED:
+            if (*l->cache && schedule(a, l->cache, false)) return;
+            break;
+        case FIND_LRCLIB:
+            if (auto_lyrics(a) && !s->path && lookup(a, fetch, true)) return;
+            break;
+        }
+    }
+}
+static void kept_path(struct app *a, char *out, size_t cap, const char *kind, const char *value, const char *ext) {
+    char key[PATH_MAX + 16];
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    *out = 0;
+    snprintf(key, sizeof key, "%s/%s", kind, value);
+    if (!a->root[0] || !SHA256((const unsigned char *)key, strlen(key), digest)) return;
+    char hex[65];
+    for (int i = 0; i < 32; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    int n = snprintf(out, cap, "%s/lyrics/%s%s", a->root, hex, ext);
+    if (n < 0 || (size_t)n >= cap) *out = 0;
+}
 void lyrics_track(struct app *a) {
     if (!a->have_song && !a->lyrics) return;
     if (!ensure(a)) return;
@@ -612,38 +686,58 @@ void lyrics_track(struct app *a) {
         a->have_song && !s->video && (catalog || s->path) ? (catalog ? s->id : s->path) : "";
     if (!strcmp(value, l->key)) return;
     COPY(l->key, value);
-    l->pending = l->edited = false;
+    l->pending = l->edited = l->from_copy = false;
     ++l->revision;
     l->stale = l->reading;
-    l->next[0] = l->cache[0] = l->source[0] = 0;
+    l->next[0] = l->cache[0] = l->copy[0] = l->source[0] = 0;
+    l->find = FIND_COPY;
     clear(l->sheet);
     l->groups = 0;
     a->dirty = true;
     if (!*value) return;
-    char key[PATH_MAX + 16];
-    snprintf(key, sizeof key, "%s/%s", catalog ? "catalog" : "source", value);
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    if (a->root[0] && SHA256((const unsigned char *)key, strlen(key), digest)) {
-        char hex[65];
-        for (int i = 0; i < 32; ++i)
-            snprintf(hex + i * 2, 3, "%02x", digest[i]);
-        int n = snprintf(l->cache, sizeof l->cache, "%s/lyrics/%s.lrc", a->root, hex);
-        if (n < 0 || n >= PATH_MAX) l->cache[0] = 0;
-    }
-    if (s->path) {
-        char sidecar[PATH_MAX];
-        const char *dot = strrchr(s->path, '.');
-        if (dot && dot - s->path < PATH_MAX - 4) {
-            memcpy(sidecar, s->path, (size_t)(dot - s->path));
-            strcpy(sidecar + (dot - s->path), ".lrc");
-            if (schedule(a, sidecar, false)) return;
-            strcpy(sidecar + (dot - s->path), ".ttml");
-            if (schedule(a, sidecar, false)) return;
+    kept_path(a, l->cache, sizeof l->cache, catalog ? "catalog" : "source", value, ".lrc");
+    if (apple_song(s)) kept_path(a, l->copy, sizeof l->copy, "apple", s->id, ".ttml");
+    find_next(a);
+}
+// Keeps Apple's lyrics for the song, written whole before they replace an
+// older copy, so a reader never sees half a file.
+static void keep_copy(struct app *a, const char *ttml, size_t n) {
+    struct lyrics *l = a->lyrics;
+    if (!*l->copy) return;
+    char dir[PATH_MAX], temp[PATH_MAX + 8];
+    if (snprintf(dir, sizeof dir, "%s/lyrics", a->root) >= (int)sizeof dir) return;
+    mkdir(dir, 0700);
+    if (snprintf(temp, sizeof temp, "%s.part", l->copy) >= (int)sizeof temp) return;
+    FILE *f = fopen(temp, "wx");
+    if (!f) return;
+    bool ok = fwrite(ttml, 1, n, f) == n;
+    ok &= fclose(f) == 0;
+    if (!ok || rename(temp, l->copy)) unlink(temp);
+}
+// Removes every kept copy of lyrics and looks up the song in play again.
+int lyrics_forget(struct app *a) {
+    char dir[PATH_MAX];
+    int removed = 0;
+    if (a->root[0] && snprintf(dir, sizeof dir, "%s/lyrics", a->root) < (int)sizeof dir) {
+        DIR *d = opendir(dir);
+        for (struct dirent *e; d && (e = readdir(d));) {
+            size_t n = strlen(e->d_name);
+            bool kept = n == 68 && !strcmp(e->d_name + 64, ".lrc");
+            kept |= (n == 69 && !strcmp(e->d_name + 64, ".ttml")) || (n == 74 && !strcmp(e->d_name + 64, ".ttml.part"));
+            if (kept && e->d_type != DT_DIR && !unlinkat(dirfd(d), e->d_name, 0)) removed++;
         }
+        if (d) closedir(d);
     }
-    bool cached = *l->cache && schedule(a, l->cache, false);
-    l->cache[0] = 0;
-    if (!cached && catalog) automatic(a);
+    lyrics_reload(a);
+    return removed;
+}
+// Drops the song's lyrics from memory so they load again.
+void lyrics_reload(struct app *a) {
+    struct lyrics *l = a->lyrics;
+    if (!l || l->edited) return;
+    l->key[0] = 0;
+    l->apple = false;
+    lyrics_track(a);
 }
 
 bool lyrics_load(struct app *a, const char *path) {
@@ -743,16 +837,18 @@ void lyrics_event(struct app *a, uint64_t tag, int result) {
             l->temp = old;
             index_lines(l);
             l->edited = false;
-            l->source[0] = 0;
+            if (l->from_copy) COPY(l->source, "Apple Music");
+            else l->source[0] = 0;
+            l->from_copy = false;
             a->dirty = true;
             if (l->manual) note(a, "Loaded timed lyrics.");
             return;
         } else if (l->manual) {
             note(a, "Choose UTF-8 lyrics with timestamps such as [00:12.34] Words.");
+            return;
         }
-        bool cached = *l->cache && schedule(a, l->cache, false);
-        l->cache[0] = 0;
-        if (!cached && !l->manual && !l->sheet->n) automatic(a);
+        l->from_copy = false;
+        find_next(a);
     }
 }
 void lyrics_close(struct app *a) {
@@ -785,15 +881,14 @@ static bool say(struct app *a, const char *s) {
     if (a->lyrics && a->lyrics->quiet) return false;
     return note(a, s);
 }
-static bool lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned), bool quiet);
-// Apple's own lyrics come first: word by word, then by line. LRCLIB
-// follows when Apple has none.
+// Apple's own lyrics: word by word, then by line. The rest follow only
+// when Apple has none.
 static void apple_done(void *opaque, json_t *page) {
     struct app *a = opaque;
     struct lyrics *l = a->lyrics;
     if (!l || !l->apple) return;
     l->apple = false;
-    if (strcmp(l->apple_id, l->key) || l->reading || l->edited || l->sheet->n) return;
+    if (l->apple_revision != l->revision || l->reading || l->edited || l->sheet->n) return;
     json_t *value = json_object_get(page, "ttml");
     size_t n = json_string_length(value);
     if (n && n <= MAX_BYTES) {
@@ -804,6 +899,7 @@ static void apple_done(void *opaque, json_t *page) {
             l->temp = old;
             index_lines(l);
             COPY(l->source, "Apple Music");
+            keep_copy(a, json_string_value(value), n);
             a->dirty = true;
             return;
         }
@@ -813,19 +909,18 @@ static void apple_done(void *opaque, json_t *page) {
         l->apple_words = false;
         return;
     }
-    lookup(a, fetch, true);
+    find_next(a);
 }
-static void automatic(struct app *a) {
+static bool apple_start(struct app *a) {
     struct lyrics *l = a->lyrics;
-    if (!auto_lyrics(a) || !l) return;
     const struct song *s = &a->current;
-    if (a->ff && !a->offline && !a->native_test && !l->apple && !s->path && !s->video && !strcmp(s->id, l->key) &&
-        strlen(s->id) < sizeof l->apple_id && firefox_lyrics(a->ff, s->id, true, apple_done, a)) {
-        l->apple = l->apple_words = true;
-        COPY(l->apple_id, s->id);
-        return;
-    }
-    lookup(a, fetch, true);
+    if (!auto_lyrics(a) || !a->ff || a->offline || a->native_test || l->apple || !apple_song(s) ||
+        strlen(s->id) >= sizeof l->apple_id || !firefox_lyrics(a->ff, s->id, true, apple_done, a))
+        return false;
+    l->apple = l->apple_words = true;
+    l->apple_revision = l->revision;
+    COPY(l->apple_id, s->id);
+    return true;
 }
 bool lyrics_lookup(struct app *a, bool (*get)(struct app *, const char *, int, unsigned)) {
     return lookup(a, get, false);

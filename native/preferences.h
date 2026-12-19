@@ -24,6 +24,9 @@ struct preferences {
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
     bool autoplay, natural_volume, legacy, no_auto_lyrics, share_media_keys;
     int volume_step; // 2, 5 or 10 percent
+    // Spicy Lyrics' options, with its defaults when the file is empty.
+    bool no_hover_box, smooth_scroll, early_scroll, no_seek_fade, no_duet_inset, syllable_pace;
+    int early_ms, fps_cap, join_words; // ms; 0 for no cap; JOIN_*
     char filter[96];
     json_t *profiles, *desktop_profiles;
 };
@@ -120,6 +123,26 @@ void preferences_submit(struct app *, int, const char *);
 extern const char *const glass_styles[];
 extern const uint32_t swatches[];
 _Static_assert(PR_JUMP_END <= PR_LOOK, "Preferences actions overlap the look range");
+// Spicy Lyrics' options, past every other range. preferences_action takes
+// them first.
+enum {
+    PR_SPICY = 900,
+    PR_HOVER_BOX = PR_SPICY,
+    PR_SMOOTH_SCROLL,
+    PR_EARLY_SCROLL,
+    PR_SEEK_FADE,
+    PR_DUET_INSET,
+    PR_SYLLABLE_PACE,
+    PR_FORGET_LYRICS,
+    PR_RELOAD_LYRICS,
+    PR_FPS_CAP,                       // four choices follow
+    PR_EARLY_MS = PR_FPS_CAP + 4,     // four choices follow, the first Off
+    PR_JOIN = PR_EARLY_MS + 4,        // JOIN_COUNT follow
+    PR_SPICY_END = PR_JOIN + 4
+};
+enum { JOIN_OFF, JOIN_FULL, JOIN_STEADY, JOIN_HELD, JOIN_COUNT };
+extern const char *const join_names[JOIN_COUNT];
+extern const int fps_choices[4], early_choices[4];
 // Pages Pear can open at startup, in the order Preferences lists them.
 enum { START_DISCOVER, START_TOP, START_LIBRARY, START_FAVORITES, START_HISTORY, START_FILES, START_LAST,
        START_COUNT };

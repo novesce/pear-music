@@ -22,6 +22,24 @@ static inline uint64_t seekbar_now(void) {
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
+// CLOCK_MONOTONIC in nanoseconds, the base for position reports.
+static inline uint64_t monotonic_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+// A page's clock reading (CLOCK_REALTIME milliseconds, as Date.now()) turned
+// into CLOCK_MONOTONIC nanoseconds by the kernel's current offset between
+// the two. Readings from the future or over two seconds old count as now.
+static inline uint64_t monotonic_from_realtime_ms(double realtime_ms) {
+    struct timespec wall;
+    clock_gettime(CLOCK_REALTIME, &wall);
+    uint64_t now = monotonic_now_ns();
+    double age = (double)wall.tv_sec * 1e3 + (double)wall.tv_nsec * 1e-6 - realtime_ms;
+    if (!(realtime_ms > 0) || !(age >= 0) || age > 2000) return now;
+    return now - (uint64_t)(age * 1e6);
+}
+
 static inline double seekbar_fraction(int x, int left, int width) {
     if (width <= 0) return 0;
     double f = (double)(x - left) / width;

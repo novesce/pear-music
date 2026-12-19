@@ -407,8 +407,10 @@ static void message(struct app *a, json_t *msg) {
                 value = fmax(0, value - p->base + p->seek);
             }
             double *field = property == 2 ? &a->position : &a->duration;
-            if (property == 2)
+            if (property == 2) {
                 a->progress_dirty |= (int)*field != (int)value;
+                a->position_ns = monotonic_now_ns();
+            }
             else
                 a->dirty |= *field != value;
             *field = value;

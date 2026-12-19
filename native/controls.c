@@ -818,6 +818,7 @@ void open_menu(struct app *a, enum sheet type) {
         if (lyrics_count(a)) button(a, ICON_MUSIC, "Show synced lyrics", OPEN, WORDS);
         button(a, ICON_OPEN, "Load LRC file", OPEN, LYRIC_LOAD);
         if (!a->offline) button(a, ICON_GLOBE, "Find timed lyrics on LRCLIB", OPEN, LYRIC_CONFIRM);
+        button(a, ICON_RELOAD, "Reload lyrics", APPLY_PREF, PR_RELOAD_LYRICS);
         if (lyrics_count(a)) {
             button(a, ICON_MUSIC, "Immersive lyrics", OPEN, IMMERSIVE);
             button(a, ICON_LEFT, "All lyrics 100 ms earlier", LYRIC_OFFSET, -100);

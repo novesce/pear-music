@@ -272,6 +272,7 @@ static void continuous(struct app *a) {
         p->base = p->next.start;
         p->seek = 0;
         a->position = fmax(0, p->stream_time - p->base);
+        a->position_ns = monotonic_now_ns();
         a->duration = p->next.duration > 0 ? p->next.duration : a->current.duration;
         p->next_path = NULL;
         p->cue = false;
@@ -311,6 +312,7 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             a->playing = s->playing;
             a->pending = s->pending;
             a->position = s->position;
+            a->position_ns = monotonic_from_realtime_ms(s->sampled);
             if (station)
                 a->duration = 0;
             else if (s->duration > 0)

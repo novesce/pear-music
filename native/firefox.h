@@ -10,6 +10,7 @@ struct firefox;
 struct ff_state {
     bool playing, pending, authorized, ended;
     double position, duration;
+    double sampled; // CLOCK_REALTIME ms the page read position, 0 if unknown
     char message[160], favorite_id[24];
     bool favorite_on, favorite_neutral;
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];

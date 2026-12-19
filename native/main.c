@@ -279,7 +279,11 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
         break;
     case LYRICS_LINE:
-        if (a->duration > 0) player_action(a, SEEK, lyrics_time(a, h.data) / a->duration);
+        // Seek Fade-in Compensation: 0.3 s early, so the fade-in after a
+        // seek does not swallow the line's first syllable.
+        if (a->duration > 0)
+            player_action(a, SEEK, fmax(0, lyrics_time(a, h.data) - (a->controls->view.no_seek_fade ? 0 : .3)) /
+                                       a->duration);
         break;
     case GLASS:
         a->controls->changed = true;
@@ -1024,6 +1028,19 @@ static bool present(struct view *v) {
     if ((!a->dirty && !a->progress_dirty && !animate) || !v->configured || v->frame ||
         v->sync_file >= 0 || v->retry)
         return true;
+    // Limit Frame Rate: an animation-only frame waits for its turn on a
+    // kernel timer (an io_uring timeout) instead of the next refresh.
+    int cap = a->controls->view.fps_cap;
+    if (cap > 0 && animate && !a->dirty && !a->progress_dirty) {
+        uint64_t gap = 1000000000ull / (unsigned)cap, now = monotonic_ns();
+        if (a->fps_held) return true;
+        if (now - a->fps_last < gap) {
+            unsigned wait = (unsigned)((gap - (now - a->fps_last)) / 1000000) + 1;
+            a->fps_held = ring_timeout(a->ring, wait, FPS_TIMER, false);
+            if (a->fps_held) return true;
+        }
+    }
+    a->fps_last = monotonic_ns();
     // Start browser IPC and socket work before blocking this thread on the frame.
     if (a->dirty && !ring_flush(a->ring)) return false;
     if (!v->gpu && !v->soft) {
@@ -1235,6 +1252,8 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
     else if (tag >= 680 && tag < 700) {
         if (output_event(a, tag, res, more) && a->controls->sheet == AUDIO_OUTPUTS)
             open_menu(a, AUDIO_OUTPUTS);
+    } else if (tag == FPS_TIMER) {
+        a->fps_held = false;
     } else if (tag == TIP_TIMER) {
         a->dirty |= a->tip.action != NO_ACTION;
     } else if (tag == SLEEP_END || tag == READ_PREFS)
@@ -1755,6 +1774,13 @@ static bool offscreen(struct view *v, bool picture) {
     if (picture && getenv("PEAR_SNAPSHOT_JUMP")) {
         compose(a);
         preferences_action(a, PR_JUMP + abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % 9);
+        // PEAR_SNAPSHOT_PREFS_AT=px then scrolls on from that card.
+        if (getenv("PEAR_SNAPSHOT_PREFS_AT")) {
+            struct preferences *p = &a->controls->view;
+            int target = p->anchors[abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % 9] + atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
+            target = target < 0 ? 0 : target > p->maximum ? p->maximum : target;
+            if (!scroll_glide_to(a, target, scroll_clock())) p->scroll = target;
+        }
     }
     uint32_t *pixels = take(&a->storage, (size_t)w * h * 4);
     if (!pixels) return false;

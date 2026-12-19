@@ -43,6 +43,7 @@ void preferences_defaults(struct app *a) {
     p->lyric_size = 1;
     p->backdrop = 50;
     p->volume_step = 5;
+    p->early_ms = 250;
     a->diffusion = 50;
 }
 void preferences_read(struct app *a, json_t *j, bool initial) {
@@ -95,6 +96,20 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->bold = json_is_true(json_object_get(j, "boldText"));
     p->contrast = json_is_true(json_object_get(j, "highContrast"));
     p->sharp_lyrics = json_is_false(json_object_get(j, "softLyrics"));
+    // Spicy Lyrics' options under its own names.
+    p->no_hover_box = json_is_false(json_object_get(j, "lineHoverBackground"));
+    p->smooth_scroll = json_is_true(json_object_get(j, "smoothScrolling"));
+    p->early_scroll = json_is_true(json_object_get(j, "scrollLeadEnabled"));
+    p->early_ms = number(j, "scrollLeadMs", 50, 1000, 250);
+    p->no_seek_fade = json_is_false(json_object_get(j, "seekFadeCompensation"));
+    p->no_duet_inset = json_is_false(json_object_get(j, "duetLinePadding"));
+    p->syllable_pace = json_is_true(json_object_get(j, "syllablePace"));
+    p->fps_cap = json_is_true(json_object_get(j, "animationFpsCapEnabled")) ? number(j, "animationFpsCap", 15, 240, 60) : 0;
+    p->join_words = JOIN_OFF;
+    for (int i = 0; i < JOIN_COUNT; i++)
+        if (json_is_string(json_object_get(j, "syllableMerge")) &&
+            !strcmp(json_string_value(json_object_get(j, "syllableMerge")), (const char *[]){"off", "full", "steady", "held"}[i]))
+            p->join_words = i;
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
     p->sidebar = number(j, "sidebarOpacity", 0, 100, 50);
@@ -157,6 +172,16 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("boldText", p->bold);
     FLAG("highContrast", p->contrast);
     FLAG("softLyrics", !p->sharp_lyrics);
+    FLAG("lineHoverBackground", !p->no_hover_box);
+    FLAG("smoothScrolling", p->smooth_scroll);
+    FLAG("scrollLeadEnabled", p->early_scroll);
+    NUM("scrollLeadMs", p->early_ms);
+    FLAG("seekFadeCompensation", !p->no_seek_fade);
+    FLAG("duetLinePadding", !p->no_duet_inset);
+    FLAG("syllablePace", p->syllable_pace);
+    FLAG("animationFpsCapEnabled", p->fps_cap > 0);
+    NUM("animationFpsCap", p->fps_cap > 0 ? p->fps_cap : 60);
+    json_object_set_new(j, "syllableMerge", json_string((const char *[]){"off", "full", "steady", "held"}[clamp(p->join_words, 0, JOIN_COUNT - 1)]));
 #undef NUM
 #undef FLAG
 }
@@ -365,11 +390,68 @@ int start_page(const struct app *a) {
     }
     return p->start_page > 0 && p->start_page < (int)LEN(pages) ? pages[p->start_page] : -1;
 }
+const char *const join_names[JOIN_COUNT] = {"Off", "All words", "Evenly sung words", "Long held words"};
+const int fps_choices[4] = {0, 30, 60, 120}, early_choices[4] = {0, 250, 500, 1000};
+// Spicy Lyrics' options.
+static void spicy_action(struct app *a, int id) {
+    struct controls *c = a->controls;
+    struct preferences *p = &c->view;
+    c->changed = true;
+    if (id >= PR_FPS_CAP && id < PR_FPS_CAP + 4) {
+        p->fps_cap = fps_choices[id - PR_FPS_CAP];
+        return;
+    }
+    if (id >= PR_EARLY_MS && id < PR_EARLY_MS + 4) {
+        p->early_scroll = id > PR_EARLY_MS;
+        if (p->early_scroll) p->early_ms = early_choices[id - PR_EARLY_MS];
+        return;
+    }
+    if (id >= PR_JOIN && id < PR_JOIN + JOIN_COUNT) {
+        p->join_words = id - PR_JOIN;
+        return;
+    }
+    switch (id) {
+    case PR_HOVER_BOX:
+        p->no_hover_box = !p->no_hover_box;
+        break;
+    case PR_SMOOTH_SCROLL:
+        p->smooth_scroll = !p->smooth_scroll;
+        break;
+    case PR_EARLY_SCROLL:
+        p->early_scroll = !p->early_scroll;
+        break;
+    case PR_SEEK_FADE:
+        p->no_seek_fade = !p->no_seek_fade;
+        break;
+    case PR_DUET_INSET:
+        p->no_duet_inset = !p->no_duet_inset;
+        break;
+    case PR_SYLLABLE_PACE:
+        p->syllable_pace = !p->syllable_pace;
+        break;
+    case PR_FORGET_LYRICS: {
+        c->changed = false;
+        int n = lyrics_forget(a);
+        snprintf(a->status, sizeof a->status, "Cleared %d saved %s. Looking up this song's again.", n,
+                 n == 1 ? "lyric file" : "lyric files");
+        break;
+    }
+    case PR_RELOAD_LYRICS:
+        c->changed = false;
+        lyrics_reload(a);
+        COPY(a->status, "Loading this song's lyrics again…");
+        break;
+    }
+}
 void preferences_action(struct app *a, int id) {
     struct controls *c = a->controls;
     struct preferences *p = &c->view;
     a->dirty = true;
     a->status[0] = 0;
+    if (id >= PR_SPICY && id < PR_SPICY_END) {
+        spicy_action(a, id);
+        return;
+    }
     if (id >= PR_DESKTOP_PROFILE) {
         apply(a, json_object_get(json_array_get(p->desktop_profiles, id - PR_DESKTOP_PROFILE), "style"));
         return;

@@ -233,7 +233,11 @@
             playing: !video.paused && !video.ended && video.readyState > 0,
             ended, blocked,
             duration: duration(m, video),
-            position: Number.isFinite(m.currentPlaybackTime) ? seconds(m.currentPlaybackTime) : seconds(video.currentTime),
+            // The element's clock is exact; MusicKit's may be whole seconds.
+            position: Number.isFinite(video.currentTime) && video.currentTime > 0 &&
+                (!Number.isFinite(m.currentPlaybackTime) || Math.abs(video.currentTime - m.currentPlaybackTime) < 1.5)
+                ? seconds(video.currentTime) : Number.isFinite(m.currentPlaybackTime) ? seconds(m.currentPlaybackTime) : seconds(video.currentTime),
+            sampled: performance.timeOrigin + performance.now(),
             title: text(a?.name), artist: text(a?.artistName), album: text(a?.albumName), artwork: artwork(a?.artwork?.url),
             protectedAudio: !!video.mediaKeys,
             preview: !video.mediaKeys && (!m.isAuthorized || m.previewOnly === true || m.nowPlayingItem.isPreview === true),

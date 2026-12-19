@@ -30,6 +30,7 @@ enum event {
     WRITE_PREFS,
     ART_DONE,
     TIP_TIMER,
+    FPS_TIMER, // the frame rate limit lets the next lyric frame through
     NET_TIMER = 100,
     NET_START = 110,
     NET_END = 210,
@@ -190,6 +191,8 @@ struct app {
     unsigned next_offset;
     bool getting_library;
     double position, duration, volume, speed;
+    uint64_t fps_last; bool fps_held; // Limit Frame Rate: last frame, a frame waiting
+    uint64_t position_ns; // CLOCK_MONOTONIC ns at which position was true; 0 if unknown
     struct seekbar seekbar;
     int equalizer;
     uint32_t accent;
