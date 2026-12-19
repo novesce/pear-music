@@ -3084,6 +3084,21 @@ static uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull;
 // Draws a line's words into a mask for either Spring (default) or Bloom style.
 // Uses grapheme/virama/ZWJ-aware sl_split_letters() so Thai combining marks,
 // Indic conjuncts, and Arabic cursive shaping stay intact.
+static double sl_glow_spring_step(struct sl_spring *s, double goal, double rise_freq, double rise_damp, double dt) {
+    if (goal < s->p) {
+        // Smooth critically-damped release so lyrics unglow gracefully instead of
+        // slamming through zero with underdamped overshoot.
+        if (s->v > 0.0) s->v *= 0.5;
+        sl_spring_set_frequency(s, 0.52);
+        sl_spring_set_damping(s, 1.0);
+    } else {
+        sl_spring_set_frequency(s, rise_freq);
+        sl_spring_set_damping(s, rise_damp);
+    }
+    sl_spring_set_goal(s, goal, false);
+    double v = sl_spring_step(s, dt);
+    return v > 0.0 ? v : 0.0;
+}
 static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct ink *letters_glow, float *glow_max,
                        float *letter_max, const struct verse *v, int pad, int span, int inset, int device, int small,
                        int line, int size, double ms, int state, int sung_at_ms, float line_scale, bool bloom,
@@ -3339,20 +3354,22 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             sl_spring_init(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, init_pct), 1.18, 0.56, sl_spline_at(&sp->word_glow, init_pct));
         }
         if (!d->letters) {
-            float scale, lift, shine;
+            float scale, lift, raw_shine, shine;
             if (deterministic || n >= LAID) {
                 scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, to, clock);
                 lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, to, clock) * device * lift_share;
-                shine = (float)sl_spring_eval_follow(&sp->word_glow, 1.18, 0.56, 1e9, from, to, clock) * glow_share;
+                raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->word_glow, 0.65, 1.0, 1e9, from, to, clock));
+                shine = raw_shine * glow_share;
                 if (clock < to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
             } else {
                 double pct = clock < from ? 0.0 : clock >= to ? 1.0 : (clock - from) / (to - from);
                 sl_spring_set_goal(&sl_anim.word[n].scale, sl_spline_at(&sp->word_scale, pct), false);
                 sl_spring_set_goal(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, pct), false);
-                sl_spring_set_goal(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, pct), false);
                 scale = (float)sl_spring_step(&sl_anim.word[n].scale, anim_dt);
                 lift = (float)sl_spring_step(&sl_anim.word[n].y, anim_dt) * device * lift_share;
-                shine = (float)sl_spring_step(&sl_anim.word[n].glow, anim_dt) * glow_share;
+                raw_shine = (float)sl_glow_spring_step(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, pct),
+                                                       1.18, 0.56, anim_dt);
+                shine = raw_shine * glow_share;
                 if (!sl_spring_can_sleep(&sl_anim.word[n].scale) ||
                     !sl_spring_can_sleep(&sl_anim.word[n].y) ||
                     !sl_spring_can_sleep(&sl_anim.word[n].glow) ||
@@ -3380,7 +3397,7 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 q.lit = 1 << 24;
                 q.bright = q.dim = (int)(255 * fminf(shine * .35f, 1));
                 ink_text(a, glow, left, baseline, d->s, d->e, px, &q);
-                float radius = (4 + 2 * shine) * dpr;
+                float radius = (4 + 2 * fminf(raw_shine, 1.2f)) * dpr;
                 if (radius > *glow_max) *glow_max = radius;
             }
             continue;
@@ -3420,7 +3437,6 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
         }
         float wcx = left + width / 2.f, wcy = baseline - .35f * px;
         int x = 0;
-        bool word_active = (clock >= from && clock < end);
         for (int i = 0; i < count; i++) {
             const char *p = d->s + clusters[i].at, *q = p + clusters[i].len;
             int wide = advance(a, p, q, px);
@@ -3435,22 +3451,24 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 ls = ps + (pe - ps) * (i - before) / pn_cnt;
                 le = ps + (pe - ps) * (i - before + 1) / pn_cnt;
             }
-            float lsc, llift, shine;
+            float lsc, llift, raw_shine, shine;
             if (deterministic || lslot < 0) {
                 lsc = (float)sl_spring_eval_follow(&sp->letter_scale, 0.88, 0.80, 1e9, ls, le, clock);
                 llift = 2 * (float)sl_spring_eval_follow(&sp->letter_y, 1.45, 0.75, 1e9, ls, le, clock) * device * lift_share;
-                shine = (float)sl_spring_eval_follow(&sp->letter_glow, 1.18, 0.56, 1.0, ls, end, clock) * glow_share;
+                raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->letter_glow, 0.65, 1.0, 1.0, ls, to, clock));
+                shine = raw_shine * glow_share;
                 if (clock < to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
             } else {
                 double lpct = clock < ls ? 0.0 : clock >= le ? 1.0 : (clock - ls) / (le - ls > 1 ? le - ls : 1);
-                double lglow_pct = clock < ls ? 0.0 : clock >= end ? 1.0 : (clock - ls) / (end - ls > 1 ? end - ls : 1);
+                double lglow_pct = clock < ls ? 0.0 : clock >= to ? 1.0 : (clock - ls) / (to - ls > 1 ? to - ls : 1);
                 double lglow_goal = fmin(1.0, sl_spline_at(&sp->letter_glow, lglow_pct));
                 sl_spring_set_goal(&sl_anim.letter_pool[lslot].scale[i], sl_spline_at(&sp->letter_scale, lpct), false);
                 sl_spring_set_goal(&sl_anim.letter_pool[lslot].y[i], sl_spline_at(&sp->letter_y, lpct), false);
-                sl_spring_set_goal(&sl_anim.letter_pool[lslot].glow[i], lglow_goal, false);
                 lsc = (float)sl_spring_step(&sl_anim.letter_pool[lslot].scale[i], anim_dt);
                 llift = 2 * (float)sl_spring_step(&sl_anim.letter_pool[lslot].y[i], anim_dt) * device * lift_share;
-                shine = (float)sl_spring_step(&sl_anim.letter_pool[lslot].glow[i], anim_dt) * glow_share;
+                raw_shine = (float)sl_glow_spring_step(&sl_anim.letter_pool[lslot].glow[i], lglow_goal,
+                                                       1.18, 0.56, anim_dt);
+                shine = raw_shine * glow_share;
                 if (!sl_spring_can_sleep(&sl_anim.letter_pool[lslot].scale[i]) ||
                     !sl_spring_can_sleep(&sl_anim.letter_pool[lslot].y[i]) ||
                     !sl_spring_can_sleep(&sl_anim.letter_pool[lslot].glow[i]))
@@ -3471,7 +3489,7 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 gq.lit = 1 << 24;
                 gq.bright = gq.dim = (int)(255 * fminf(shine * (float)(SL_SPRING_LETTER_GLOW_MULT / 100.0), 1));
                 ink_text(a, letters_glow, left + x, baseline, p, q, px, &gq);
-                float radius = (4 + 8 * shine) * dpr;
+                float radius = (4 + 8 * fminf(raw_shine, 1.2f)) * dpr;
                 if (radius > *letter_max) *letter_max = radius;
             }
             x += wide;
@@ -3637,8 +3655,13 @@ static double lyric_scroll(int at, double ms, bool spring, const double *top,
     }
     return sl_scroll.smooth_spring.p;
 }
-static bool verse_springs_settled(const struct verse *v, bool bloom, bool deterministic) {
+static bool verse_springs_settled(int verse_idx, const struct verse *v, bool bloom, bool deterministic) {
     if (deterministic || bloom) return true;
+    for (int p = 0; p < SL_LINE_GLOW_POOL; p++) {
+        if (sl_anim.line_glow_pool[p].gen == sl_anim.gen && sl_anim.line_glow_pool[p].verse_idx == verse_idx &&
+            !sl_spring_can_sleep(&sl_anim.line_glow_pool[p].glow))
+            return false;
+    }
     for (int idx = 0; idx < v->words; idx++) {
         int n = v->word + idx;
         if (n >= LAID) continue;
@@ -4006,7 +4029,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
         int last = sung_at > lead_end ? sung_at : lead_end;
         for (int n = v->word; n < v->word + v->words; n++) last = lay.word[n].end > last ? lay.word[n].end : last;
         bool still = (!timed || state == NOT_SUNG || (state == SUNG && proc_ms >= last + SL_SPRING_SETTLE_MS)) &&
-                     verse_springs_settled(v, bloom, deterministic);
+                     verse_springs_settled(j, v, bloom, deterministic);
         bool active_glow = timed && !still;
         int blur_px = (int)lroundf(blur * dpr * 4);
         int text_px = v->is_bg ? small : device;
@@ -4057,10 +4080,10 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                     int i = v->row + r, at = v->opposite ? span + inset - lay.row_width[i] : 0;
                     ink_text(a, &k, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &pn);
                 }
-                if (!bloom && mode == LYRIC_LINE && state == ACTIVE && halo.px) {
-                    float lg;
+                if (!bloom && mode == LYRIC_LINE && (state == ACTIVE || state == SUNG) && halo.px) {
+                    float raw_lg;
                     if (deterministic) {
-                        lg = (float)sl_spring_eval_follow(&sp_curves->line_glow, 1.0, 0.5, 1e9, start, end, proc_ms);
+                        raw_lg = (float)fmax(0.0, sl_spring_eval_follow(&sp_curves->line_glow, 0.65, 1.0, 1e9, start, end, proc_ms));
                     } else {
                         int gslot = sl_line_glow_slot(j);
                         if (sl_anim.line_glow_pool[gslot].gen != sl_anim.gen) {
@@ -4068,11 +4091,12 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                             sl_spring_init(&sl_anim.line_glow_pool[gslot].glow, 0.0, 1.0, 0.5, 0.0);
                         }
                         double pct = (proc_ms - start) / (end > start ? end - start : 1);
-                        sl_spring_set_goal(&sl_anim.line_glow_pool[gslot].glow, sl_spline_at(&sp_curves->line_glow, pct), false);
-                        lg = (float)sl_spring_step(&sl_anim.line_glow_pool[gslot].glow, sl_anim.dt_s);
+                        double goal = state == ACTIVE ? sl_spline_at(&sp_curves->line_glow, pct) : 0.0;
+                        raw_lg = (float)sl_glow_spring_step(&sl_anim.line_glow_pool[gslot].glow, goal,
+                                                            1.0, 0.5, sl_anim.dt_s);
                         if (!sl_spring_can_sleep(&sl_anim.line_glow_pool[gslot].glow)) moving = true;
                     }
-                    lg *= p->lyric_glow / 50.f;
+                    float lg = raw_lg * (p->lyric_glow / 50.f);
                     if (lg > 0.01f) {
                         struct pen gq = pn;
                         gq.bright = gq.dim = (int)(255 * fminf(lg * 0.45f, 1.0f));
@@ -4080,7 +4104,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                             int i = v->row + r, at = v->opposite ? span + inset - lay.row_width[i] : 0;
                             ink_text(a, &halo, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &gq);
                         }
-                        halo_max = (4 + 8 * lg) * dpr;
+                        halo_max = (4 + 8 * fminf(raw_lg, 1.2f)) * dpr;
                     }
                 }
             } else {
