@@ -153,6 +153,7 @@ struct app {
     struct download *download;
     struct output *output;
     struct cast *cast;
+    struct airplay2 *airplay2;
     struct studio *studio;
     struct gecko *gecko;
     struct plugins *plugins;

@@ -17,6 +17,8 @@
 #include "panels.h"
 #include "studio.h"
 #include "cast.h"
+#include "cast_wire.h"
+#include "airplay2.h"
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
@@ -748,6 +750,9 @@ void open_menu(struct app *a, enum sheet type) {
         COPY(c->title, "Audio output");
         option(a, ICON_RADIO, "Google Cast", cast_busy(a) ? cast_status(a) : "Chromecast", OPEN,
                CAST_PANEL);
+        option(a, ICON_RADIO, "AirPlay 2 (Native HAP/PTP)",
+               airplay2_busy(a) ? airplay2_status(a) : "PIN pairing · PTP · metadata", OPEN,
+               AIRPLAY2_PANEL);
         if (a->studio) button(a, ICON_CLOSE, "Stop Audio Studio and stream effects", STUDIO_OFF, 0);
         option(a, ICON_RADIO,
                output_discovering(a) ? "Stop AirPlay discovery" : "Discover AirPlay speakers",
@@ -1201,6 +1206,27 @@ static void submit(struct app *a, enum sheet sheet) {
         }
         COPY(c->address, s);
         open_menu(a, CAST_CONFIRM);
+        break;
+    case CAST_APP_ID:
+        if (!*s) {
+            cast_set_receiver(a, CAST_DEFAULT_APP_ID, CAST_NS_PEAR);
+            show(a, "Reset Cast receiver to Default Media Receiver (CC1AD845)");
+        } else if (cast_app_id_valid(s)) {
+            const char *ns = !strcasecmp(s, CAST_CIDER_APP_ID) ? CAST_NS_CIDER : CAST_NS_PEAR;
+            cast_set_receiver(a, s, ns);
+            show(a, "Updated Cast receiver App ID");
+        } else {
+            show(a, "App ID must be 8 hexadecimal characters");
+        }
+        open_menu(a, CAST_PANEL);
+        break;
+    case AIRPLAY2_PIN:
+        if (!airplay2_pair_finish(a, s)) show(a, "Could not submit AirPlay 2 PIN");
+        open_menu(a, AIRPLAY2_PANEL);
+        break;
+    case AIRPLAY2_ADDRESS:
+        airplay2_connect_address(a, s, airplay2_timing_pref(a));
+        open_menu(a, AIRPLAY2_PANEL);
         break;
     case CIDER_PATH:
         cider_load(a, s);

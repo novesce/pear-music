@@ -114,7 +114,11 @@ enum sheet {
     DIAGNOSTICS,
     RPC_TOKEN_EDIT,
     PROXY_URL_EDIT,
-    DISCORD_CID_EDIT
+    DISCORD_CID_EDIT,
+    AIRPLAY2_PANEL,
+    AIRPLAY2_PIN,
+    AIRPLAY2_ADDRESS,
+    CAST_APP_ID
 };
 struct choice {
     char title[132], detail[128];

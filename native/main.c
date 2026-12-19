@@ -17,6 +17,7 @@
 #include "download.h"
 #include "output.h"
 #include "cast.h"
+#include "airplay2.h"
 #include "studio.h"
 #include "gecko.h"
 #include "plugins.h"
@@ -1279,6 +1280,13 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         if (cast_event(a, tag, res, more) &&
             (a->controls->sheet == CAST_PANEL || a->controls->sheet == AUDIO_OUTPUTS))
             open_menu(a, a->controls->sheet);
+    } else if (tag >= AIRPLAY2_START && tag < AIRPLAY2_END) {
+        if (airplay2_event(a, tag, res, more)) {
+            if (airplay2_pairing(a) && strstr(airplay2_status(a), "PIN"))
+                open_menu(a, AIRPLAY2_PIN);
+            else if (a->controls->sheet == AIRPLAY2_PANEL || a->controls->sheet == AUDIO_OUTPUTS)
+                open_menu(a, a->controls->sheet);
+        }
     } else if (tag >= STUDIO_NOTICE && tag < STUDIO_END) {
         if (studio_event(a, tag, res, more) && a->controls->sheet == STUDIO) open_menu(a, STUDIO);
     } else if (tag >= CIDER_START && tag < CIDER_END) {
@@ -1370,6 +1378,7 @@ static bool run(struct view *v) {
         if (a->desktop) desktop_update(a->desktop);
         if (a->rpc) rpc_update(a->rpc);
         if (a->cast) cast_update_metadata(a);
+        if (a->airplay2) airplay2_update_playback(a);
 #ifdef PEAR_DBUS
         if (v->media && a->dirty) media_publish(v->media);
 #endif
@@ -2213,6 +2222,7 @@ out:
         cider_stop(a);
         studio_close(a);
         cast_close(a);
+        airplay2_close(a);
         output_close(a);
         download_free(a);
         folder_free(a);
