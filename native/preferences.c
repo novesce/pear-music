@@ -240,6 +240,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->start_page = number(j, "startPage", 0, START_COUNT - 1, 0);
     p->last_page = number(j, "lastPage", 0, PAGES - 1, DISCOVER);
     p->hidden_places = (unsigned)number(j, "hiddenSidebarItems", 0, 255, 0);
+    p->sidebar_collapsed = (unsigned)number(j, "collapsedSidebarSections", 0, 7, 0);
     p->lyric_glow = number(j, "lyricGlow", 0, 100, 50);
     p->lyric_lift = number(j, "lyricLift", 0, 100, 50);
     p->player_round = number(j, "playerRoundness", 0, 100, 74);
@@ -359,6 +360,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("startPage", p->start_page);
     NUM("lastPage", a->page == PREFS_PAGE || a->page == SEARCH || a->page == CATALOG ? p->last_page : (int)a->page);
     NUM("hiddenSidebarItems", (int)p->hidden_places);
+    NUM("collapsedSidebarSections", (int)p->sidebar_collapsed);
     NUM("lyricGlow", p->lyric_glow);
     NUM("lyricLift", p->lyric_lift);
     NUM("playerRoundness", p->player_round);

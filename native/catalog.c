@@ -267,6 +267,26 @@ static void locate_favorites(struct app *a,json_t *items,unsigned next) {
     fetch_library(a);
 }
 
+static void fill_meta(struct song *s, json_t *d, json_t *related) {
+    if (!s) return;
+    const char *rel = label(d, related, "releaseDate");
+    if (*rel) {
+        size_t n = strlen(rel);
+        if (n >= 10 && rel[4] == '-' && rel[7] == '-')
+            snprintf(s->year, sizeof s->year, "%.10s", rel);
+        else
+            snprintf(s->year, sizeof s->year, "%.4s", rel);
+    }
+    json_t *gn = get(d, "genreNames");
+    if (!json_is_array(gn)) gn = get(related, "genreNames");
+    const char *genre = json_is_array(gn) ? json_string_value(json_array_get(gn, 0)) : NULL;
+    if (!genre || !*genre) genre = label(d, related, "primaryGenreName");
+    if (genre && *genre) COPY(s->genre, genre);
+    const char *cr = label(d, related, "contentRating");
+    const char *ex = label(d, related, "trackExplicitness");
+    if (!strcasecmp(cr, "explicit") || !strcasecmp(ex, "explicit")) s->explicit_flag = true;
+}
+
 static void library_page(void *arg, json_t *page) {
     struct app *a = arg;
     a->getting_library = false;
@@ -333,6 +353,7 @@ static void library_page(void *arg, json_t *page) {
             COPY(entry->name,name);
             COPY(entry->artist,*artist?artist:label(d,related,"curatorName"));
             COPY(entry->art,art);
+            fill_meta(entry, d, related);
             continue;
         }
         if (strcmp(type,"songs") && strcmp(type,"library-songs")) continue;
@@ -342,6 +363,7 @@ static void library_page(void *arg, json_t *page) {
         struct song *entry = add(l, id, name, artist, art, duration, fav || apple_favorite(a, id));
         if (!entry) continue;
         if (!*entry->album) COPY(entry->album, label(d, related, "albumName"));
+        fill_meta(entry, d, related);
         // A later duplicate may be the first row with an Apple favorite flag.
         if (fav) player_favorite(a, id, true);
     }
@@ -384,6 +406,41 @@ void catalog_open(struct app *a, const char *route, const char *title) {
     struct list *l = &a->tabs[LIBRARY];
     l->n = l->first = l->selected = 0;
     a->page = LIBRARY;
+    // Genres groups Library Songs (or Top 50 fallback if unsigned/offline); Podcasts searches iTunes podcasts.
+    if (!strcmp(route, "genres")) {
+        if (a->offline || a->guest) {
+            const struct list *src = a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];
+            l->n = src->n;
+            memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
+            COPY(a->status, l->n ? "" : "No tracks available to group by genre.");
+            a->dirty = true;
+            return;
+        }
+        a->getting_library = true;
+        COPY(a->status, "Loading library genres…");
+        if (!apple_api_collection(a, "songs", 0, library_page, a)) {
+            a->getting_library = false;
+            const struct list *src = a->tabs[TOP].n ? &a->tabs[TOP] : &a->tabs[FAVORITES];
+            l->n = src->n;
+            memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
+            COPY(a->status, l->n ? "Showing catalog genres (sign in for Library genres)" : "Sign in to load your library");
+        }
+        return;
+    }
+    if (!strcmp(route, "podcasts")) {
+        COPY(a->status, "Podcasts — use Search or Apple Podcasts links");
+        a->dirty = true;
+        return;
+    }
+    if (!strcmp(route, "recently-added") && (a->offline || a->guest)) {
+        const struct list *src = a->tabs[HISTORY].n ? &a->tabs[HISTORY] :
+                                 a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];
+        l->n = src->n;
+        memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
+        COPY(a->status, "");
+        a->dirty = true;
+        return;
+    }
     refresh(a);
 }
 // Album and artist pages come from the public catalog lookup, which needs
@@ -515,7 +572,10 @@ void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, 
             id_of(id, v, "trackId");
             struct song *s = add(l, id, str(v, "trackName"), str(v, "artistName"), str(v, "artworkUrl100"),
                                  seconds(get(v, "trackTimeMillis")), apple_favorite(a, id));
-            if (s) COPY(s->album, str(v, "collectionName"));
+            if (s) {
+                COPY(s->album, str(v, "collectionName"));
+                fill_meta(s, v, NULL);
+            }
         }
         a->status[0] = 0;
         if (!l->n) COPY(a->status, "No playable songs in the Apple catalog for this region.");
@@ -884,7 +944,10 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
         int count = l->n;
         add(l, id, str(v, search ? "trackName" : "name"), str(v, "artistName"), str(v, "artworkUrl100"),
             seconds(get(v, "trackTimeMillis")), request != -3 && apple_favorite(a, id));
-        if (l->n > count) COPY(l->songs[count].album, str(v, "collectionName"));
+        if (l->n > count) {
+            COPY(l->songs[count].album, str(v, "collectionName"));
+            fill_meta(&l->songs[count], v, NULL);
+        }
     }
     if (request == -3)
         for (int j = 0; j < l->n; j++)

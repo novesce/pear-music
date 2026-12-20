@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "controls.h"
+#define PEAR_CIDER_VIEWS_NAV_TABLE
+#include "cider_views_gen.h"
 #include "motion.h"
 #include "frame_clock.h"
 #include "raster.h"
@@ -283,8 +285,77 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         break;
     case CLEAR_SEARCH:
         a->query[0] = 0;
+        a->cider_view.search_artist_off = 0;
+        a->cider_view.search_album_off = 0;
         navigate(a, a->page == VIDEOS ? VIDEOS : SEARCH);
         a->dirty = true;
+        break;
+    case SIDE_SECTION:
+        if (h.data >= 0 && h.data < CIDER_NAV_SECTION_COUNT) {
+            a->controls->view.sidebar_collapsed ^= (1u << h.data);
+            a->controls->changed = true;
+        }
+        break;
+    case SIDE_NAV:
+        if (h.data >= 0 && h.data < CIDER_NAV_ITEM_COUNT) {
+            const struct cider_nav_spec *it = &cider_nav_items[h.data];
+            if (it->kind == CIDER_NAV_TAB) {
+                navigate(a, (enum page)it->target);
+            } else if (it->kind == CIDER_NAV_LIBRARY) {
+                a->cider_view.lib_favs_only = false;
+                catalog_open(a, it->route, it->label);
+            } else if (it->kind == CIDER_NAV_COMMAND) {
+                command(a, it->target);
+            } else if (it->kind == CIDER_NAV_QUERY) {
+                COPY(a->query, it->route);
+                a->cider_view.search_artist_off = 0;
+                a->cider_view.search_album_off = 0;
+                navigate(a, SEARCH);
+                a->typing = false;
+                refresh(a);
+            }
+        }
+        break;
+    case CIDER_VIEW_OP:
+        switch (h.data) {
+        case 0:
+            a->cider_view.lib_favs_only = !a->cider_view.lib_favs_only;
+            break;
+        case 1:
+            a->cider_view.lib_list_mode = !a->cider_view.lib_list_mode;
+            break;
+        case 2:
+            a->cider_view.lib_sort = (a->cider_view.lib_sort + 1) % CIDER_SORT_COUNT;
+            snprintf(a->status, sizeof a->status, "Sorted by %s (%s)",
+                     cider_sort_names[a->cider_view.lib_sort], a->cider_view.lib_desc ? "desc" : "asc");
+            break;
+        case 3:
+            a->cider_view.lib_desc = !a->cider_view.lib_desc;
+            break;
+        case 20:
+            if (a->cider_view.search_artist_off > 0) a->cider_view.search_artist_off--;
+            break;
+        case 21:
+            a->cider_view.search_artist_off++;
+            break;
+        case 22:
+            if (a->cider_view.search_album_off > 0) a->cider_view.search_album_off--;
+            break;
+        case 23:
+            a->cider_view.search_album_off++;
+            break;
+        default:
+            if (h.data >= 10 && h.data < 10 + CIDER_SORT_COUNT) {
+                int k = h.data - 10;
+                if (a->cider_view.lib_sort == k)
+                    a->cider_view.lib_desc = !a->cider_view.lib_desc;
+                else {
+                    a->cider_view.lib_sort = k;
+                    a->cider_view.lib_desc = false;
+                }
+            }
+            break;
+        }
         break;
     case CATALOG_ARTIST:
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
@@ -798,6 +869,20 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     else if (!mods && sym == XKB_KEY_g) {
         preferences_action(a, PR_GLASS);
         a->controls->changed = true;
+    } else if (mods == 1 && sym == XKB_KEY_1) {
+        catalog_open(a, "recently-added", "Recently Added");
+    } else if (mods == 1 && sym == XKB_KEY_2) {
+        catalog_open(a, "songs", "Songs");
+    } else if (mods == 1 && sym == XKB_KEY_3) {
+        catalog_open(a, "albums", "Albums");
+    } else if (mods == 1 && sym == XKB_KEY_4) {
+        catalog_open(a, "artists", "Artists");
+    } else if (mods == 1 && xkb_keysym_to_lower(sym) == XKB_KEY_h) {
+        navigate(a, DISCOVER);
+    } else if (mods == 1 && xkb_keysym_to_lower(sym) == XKB_KEY_n) {
+        navigate(a, TOP);
+    } else if (mods == 1 && xkb_keysym_to_lower(sym) == XKB_KEY_p) {
+        command(a, CMD_IMMERSIVE);
     }
 }
 static void repeat(void *d, struct wl_keyboard *k, int rate, int delay) {

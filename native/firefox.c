@@ -1381,7 +1381,8 @@ bool firefox_library(struct firefox *f, unsigned offset, void (*done)(void *, js
 static bool collection_route(const char *route) {
     if (!route) return false;
     static const char *const roots[] = {"songs",     "albums",   "artists",
-                                        "playlists", "editable", "favorite-playlists"};
+                                        "playlists", "editable", "favorite-playlists",
+                                        "recently-added"};
     for (size_t i = 0; i < LEN(roots); i++)
         if (!strcmp(route, roots[i])) return true;
     const char *s;

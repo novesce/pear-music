@@ -26,6 +26,7 @@ struct preferences {
     bool no_atmos; // Dolby Atmos songs in stereo instead of Apple's headphone mix
     int start_page, last_page; // a START_* choice; the page open when Pear closed
     unsigned hidden_places;    // sidebar items turned off, one bit per place
+    unsigned sidebar_collapsed; // collapsible Cider sidebar sections (bit 0=Apple Music, 1=Library, 2=Playlists)
     int lyric_glow, lyric_lift; // percent; 50 is the default strength
     int anchors[9];             // scroll offsets of the sections the bar jumps to
     bool drop_sung, no_times, hide_empty, bold, contrast, sharp_lyrics;

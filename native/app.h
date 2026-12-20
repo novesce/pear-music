@@ -108,7 +108,10 @@ enum action {
     SAVE_COPY,
     SHUFFLE_PLAY,
     CATALOG_ARTIST,
-    CLEAR_SEARCH
+    CLEAR_SEARCH,
+    SIDE_SECTION,
+    SIDE_NAV,
+    CIDER_VIEW_OP
 };
 struct hit {
     int x, y, w, h;
@@ -118,9 +121,10 @@ struct hit {
 enum library_view { ALL_ROWS, FAVORITE_ROWS, LOCATE_FAVORITES, FAVORITE_TRACKS, EDITABLE_ROWS };
 struct song {
     char id[25], name[240], artist[192], album[192], art[768], collection[130];
+    char year[12], genre[40];
     const char *path;
     int duration;
-    bool favorite, video, local_favorite;
+    bool favorite, video, local_favorite, explicit_flag;
 };
 // ART cover slots hold a whole chart, so scrolling back never downloads and
 // decodes a cover again. Their pixels fault in only as covers arrive.
@@ -140,6 +144,7 @@ struct area {
     size_t size, used;
 };
 #include "local.h"
+#include "cider_views_gen.h"
 struct app {
     struct ring *ring;
     struct folder *folder;
@@ -212,6 +217,7 @@ struct app {
     bool backdrop_changed;
     bool hide_side, decorated;
     char library_route[176], library_title[128];
+    struct cider_view_state cider_view;
     // The album or artist page: what it shows and the artist's albums.
     char catalog_title[240], catalog_artist[192], catalog_artist_id[24], catalog_year[8];
     int catalog_mode, catalog_albums_n;
