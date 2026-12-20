@@ -702,8 +702,13 @@ struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,
     g->fill=1.f;
     g->optics=(struct glass_optics){
         .refraction=1.f, .dispersion=-1.f, .specular=1.f, .fresnel=1.f,
-        .key_x=-0.57357644f, .key_y=-0.81915204f, .saturation=1.f, .outer_catch=-1.f,
-        .shadow=0.f, .caustic=0.f, .rim_width=1.f, .magnify=0.f };
+        .key_x=0.f, .key_y=-1.f, .saturation=1.f, .outer_catch=-1.f,
+        .shadow=0.f, .caustic=0.f, .rim_width=1.f, .magnify=0.f,
+        .kf_m0={0.97120714f, -0.16421387f, -0.016494242f, 0.12749985f},
+        .kf_m1={-0.048786223f, 0.85587746f, -0.016592238f, 0.12749985f},
+        .kf_m2={-0.048844453f, -0.1640854f, 1.0034289f, 0.12749985f},
+        .kf_lobe0={1.0f, 0.17364818f, 0.0f, 0.75f},
+        .kf_lobe1={8.0f, 0.6156615f, 11.333333f, 0.0f} };
     gpu_glass(g,2,100,100,1);
     for (unsigned i=0;i<DMA_COUNT;i++) g->slots[i].fd=-1;
     if (request_direct && display) {

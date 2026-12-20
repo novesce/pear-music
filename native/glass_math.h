@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Stripped Apple 26A434 Liquid Glass math (derived from SaMaili/liquid-glass-renderer
-// material/recipe.rs & material/spec.rs) lowered to branchless SIMD assembly.
+// Stripped Apple 26A434 / 26B123 Liquid Glass math (derived 1:1 from
+// SaMaili/liquid-glass-renderer material/recipe.rs, material/spec.rs,
+// material/color.rs, and controls.rs) lowered to branchless SIMD assembly.
 #ifndef PEAR_GLASS_MATH_H
 #define PEAR_GLASS_MATH_H
 #include <stdint.h>
@@ -26,6 +27,18 @@ struct pear_glass_26a434 {
 };
 _Static_assert(sizeof(struct pear_glass_26a434) == 32, "26A434 SIMD struct layout");
 
+// Exact 26A434/26B123 CASDFKeyFillHighlightEffect payload (recipe.rs:14-76).
+// 96 bytes, 16-byte aligned: 3x4 YCC (+ DodgeFill) matrix, ctrl, and 2 lobes.
+struct pear_glass_kf {
+    float m0[4];    // [m00, m01, m02, m04] highlight matrix row 0
+    float m1[4];    // [m10, m11, m12, m14] highlight matrix row 1
+    float m2[4];    // [m20, m21, m22, m24] highlight matrix row 2
+    float ctrl[4];  // [keyDir.x, keyDir.y, clampMax, opacity]
+    float lobe0[4]; // [sharpHeight, cos(80 deg), 1/0.5 - 2, curvature (0.75)]
+    float lobe1[4]; // [diffuseHeight, cos(52 deg), 1/0.075 - 2, inset (0.0)]
+};
+_Static_assert(sizeof(struct pear_glass_kf) == 96, "KeyFillHighlight SIMD struct layout");
+
 // Branchless 4-wide SIMD resolver matching SdrRecipe + MaterialSpec::resolve()
 // with zero Rust std/Result/panic overhead.
 void pear_glass_resolve_26a434(struct pear_glass_26a434 *out, unsigned role,
@@ -34,5 +47,17 @@ void pear_glass_resolve_26a434(struct pear_glass_26a434 *out, unsigned role,
 // Vectorized 4-wide 26A434 circular-arc convex dome profile:
 // out[i] = 1 - sqrt(clamp((2 - t) * t, 0, 1)), t = clamp(d[i] / max(bevel, 1e-4), 0, 1).
 void pear_glass_dome_profile4(float out[4], const float d[4], float bevel);
+
+// Branchless SIMD table lookup for bit-exact KeyFillHighlight::for_recipe(role, dark).
+void pear_glass_key_fill_26a434(struct pear_glass_kf *out, unsigned role, unsigned dark);
+
+// Branchless 4-wide SIMD evaluation of sdf_diffuse_kf_highlight (controls.rs:2841-2871).
+// Evaluates 4 pixels simultaneously (d_in[4], dot_k[4]) with aa_w = 1/scale.
+void pear_glass_kf_alpha4(float out_alpha[4], const float d_in[4], const float dot_k[4],
+                          float aa_w, const struct pear_glass_kf *kf);
+
+// Branchless SIMD evaluation of backdrop_aware_vibrant_color_matrix_sover (controls.rs:2877-2892).
+// Transforms linear rgb[0..2] by kf->m0..m2, clamps [-0.75, clampMax], blends by alpha in-place.
+void pear_glass_kf_blend1(float rgb[4], float alpha, const struct pear_glass_kf *kf);
 
 #endif

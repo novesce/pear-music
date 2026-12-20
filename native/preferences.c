@@ -15,6 +15,7 @@
 #include "room.h"
 #include "community.h"
 #include "vk.h"
+#include "glass_math.h"
 #include <math.h>
 #include <strings.h>
 #define PEAR_CIDER_OPTIONS_IMPL
@@ -43,8 +44,8 @@ struct glass_recipe_spec {
     int caustic, fresnel, outer, shadow, fill, sat, magnify, angle;
 };
 static const struct glass_recipe_spec glass_recipe_table[GLASS_RECIPE_COUNT] = {
-    // 0: Apple 26 (authentic macOS 26 Tahoe baseline)
-    {2, 70, 50, 50, 55, 50, 22, 55, 50, 28, 50, 48, 36, 45, 50, 0, 65},
+    // 0: Apple 26 (authentic macOS 26 Tahoe 26A434/26B123 baseline, keyAngle = 0 deg -> (0, -1))
+    {2, 70, 50, 50, 55, 50, 22, 50, 50, 0, 50, 48, 36, 45, 50, 0, 75},
     // 1: Liquid (wet convex watery lensing, glossy rim, low frost)
     {3, 95, 18, 88, 92, 84, 48, 88, 72, 82, 86, 88, 62, 12, 82, 45, 63},
     // 2: Glass (thick 3D beveled glassmorphism with crisp double-rim caustic)
@@ -96,11 +97,21 @@ static void apply_glass_recipe(struct app *a, int idx) {
 }
 void preferences_glass_optics(const struct app *a, struct glass_optics *out) {
     const struct preferences *p = a && a->controls ? &a->controls->view : NULL;
+    struct pear_glass_kf kf;
+    unsigned dark = (a && a->controls) ? !a->controls->theme.light : 1u;
+    unsigned role = PEAR_ROLE_REGULAR;
+    if (a && (a->glass == 3 || a->glass == 6)) role = PEAR_ROLE_CLEAR;
+    pear_glass_key_fill_26a434(&kf, role, dark);
     if (!p) {
         *out = (struct glass_optics){
             .refraction = 1.f, .dispersion = -1.f, .specular = 1.f, .fresnel = 1.f,
-            .key_x = -0.57357644f, .key_y = -0.81915204f, .saturation = 1.f, .outer_catch = -1.f,
+            .key_x = kf.ctrl[0], .key_y = kf.ctrl[1], .saturation = 1.f, .outer_catch = -1.f,
             .shadow = 0.f, .caustic = 0.f, .rim_width = 1.f, .magnify = 0.f};
+        memcpy(out->kf_m0, kf.m0, sizeof kf.m0);
+        memcpy(out->kf_m1, kf.m1, sizeof kf.m1);
+        memcpy(out->kf_m2, kf.m2, sizeof kf.m2);
+        memcpy(out->kf_lobe0, kf.lobe0, sizeof kf.lobe0);
+        memcpy(out->kf_lobe1, kf.lobe1, sizeof kf.lobe1);
         return;
     }
     float ref = p->glass_refract <= 50 ? p->glass_refract * 0.02f
@@ -122,8 +133,13 @@ void preferences_glass_optics(const struct app *a, struct glass_optics *out) {
     out->outer_catch = p->glass_outer * 0.01f;
     out->shadow = p->glass_shadow * 0.01f;
     out->caustic = p->glass_caustic * 0.01f;
-    out->rim_width = 0.45f + p->glass_rim_w * 0.016f;
+    out->rim_width = 0.50f + p->glass_rim_w * 0.01f; // 50 -> exact 1.0x (1.0pt sharp / 8.0pt diffuse)
     out->magnify = p->glass_magnify * 0.0014f;
+    memcpy(out->kf_m0, kf.m0, sizeof kf.m0);
+    memcpy(out->kf_m1, kf.m1, sizeof kf.m1);
+    memcpy(out->kf_m2, kf.m2, sizeof kf.m2);
+    memcpy(out->kf_lobe0, kf.lobe0, sizeof kf.lobe0);
+    memcpy(out->kf_lobe1, kf.lobe1, sizeof kf.lobe1);
 }
 static int number(json_t *p, const char *k, int low, int high, int fallback) {
     json_t *v = json_object_get(p, k);

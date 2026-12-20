@@ -51,6 +51,16 @@ OpMemberDecorate %Lenses 3 Offset 8224
 OpMemberDecorate %Lenses 3 NonWritable
 OpMemberDecorate %Lenses 4 Offset 8240
 OpMemberDecorate %Lenses 4 NonWritable
+OpMemberDecorate %Lenses 5 Offset 8256
+OpMemberDecorate %Lenses 5 NonWritable
+OpMemberDecorate %Lenses 6 Offset 8272
+OpMemberDecorate %Lenses 6 NonWritable
+OpMemberDecorate %Lenses 7 Offset 8288
+OpMemberDecorate %Lenses 7 NonWritable
+OpMemberDecorate %Lenses 8 Offset 8304
+OpMemberDecorate %Lenses 8 NonWritable
+OpMemberDecorate %Lenses 9 Offset 8320
+OpMemberDecorate %Lenses 9 NonWritable
 OpDecorate %Params Block
 OpMemberDecorate %Params 3 Offset 48
 OpMemberDecorate %Params 0 Offset 0
@@ -62,12 +72,14 @@ OpMemberDecorate %Params 4 Offset 56
 %kernel = OpTypeFunction %void
 %bool = OpTypeBool
 %b2 = OpTypeVector %bool 2
+%b3 = OpTypeVector %bool 3
 %u = OpTypeInt 32 0
 %u2 = OpTypeVector %u 2
 %u3 = OpTypeVector %u 3
 %u4 = OpTypeVector %u 4
 %f = OpTypeFloat 32
 %f2 = OpTypeVector %f 2
+%f3 = OpTypeVector %f 3
 %f4 = OpTypeVector %f 4
 %coord = OpTypePointer Input %u3
 %gid = OpVariable %coord Input
@@ -79,7 +91,7 @@ OpMemberDecorate %Params 4 Offset 56
 %maxLenses = OpConstant %u 256
 %LensArray = OpTypeArray %Lens %maxLenses
 %Masks = OpTypeRuntimeArray %u
-%Lenses = OpTypeStruct %LensArray %f4 %f4 %f4 %Masks
+%Lenses = OpTypeStruct %LensArray %f4 %f4 %f4 %f4 %f4 %f4 %f4 %f4 %Masks
 %LensList = OpTypePointer PhysicalStorageBuffer %Lenses
 %LensPtr = OpTypePointer PhysicalStorageBuffer %Lens
 %Vec4Ptr = OpTypePointer PhysicalStorageBuffer %f4
@@ -111,7 +123,11 @@ OpMemberDecorate %Params 4 Offset 56
 %uint2 = OpConstant %u 2
 %uint3 = OpConstant %u 3
 %uint4 = OpConstant %u 4
+%uint5 = OpConstant %u 5
+%uint6 = OpConstant %u 6
 %uint7 = OpConstant %u 7
+%uint8 = OpConstant %u 8
+%uint9 = OpConstant %u 9
 %uint32 = OpConstant %u 32
 %zero = OpConstant %f 0
 %half = OpConstant %f 0.5
@@ -121,11 +137,15 @@ OpMemberDecorate %Params 4 Offset 56
 %three = OpConstant %f 3
 %negativeHalf = OpConstant %f -0.5
 %epsilon = OpConstant %f 0.00001
+%eps1e6 = OpConstant %f 0.000001
 %epsSq = OpConstant %f 0.0000000001
 %safeDenomMin = OpConstant %f 0.0001
 %center = OpConstantComposite %f2 %half %half
 %zero2 = OpConstantComposite %f2 %zero %zero
 %one2 = OpConstantComposite %f2 %one %one
+%zero3 = OpConstantComposite %f3 %zero %zero %zero
+%one3 = OpConstantComposite %f3 %one %one %one
+%eps3 = OpConstantComposite %f3 %eps1e6 %eps1e6 %eps1e6
 %axisX = OpConstantComposite %f2 %one %zero
 %axisY = OpConstantComposite %f2 %zero %one
 
@@ -188,31 +208,70 @@ OpMemberDecorate %Params 4 Offset 56
 %quadMix = OpConstant %f 0.35
 %headroomMix = OpConstant %f 0.65
 
-; Apple 26A434 dual-lobe Key + Fill specular highlight (recipe.rs:57-75, background-all.frag:100-115).
-%keyLightX = OpConstant %f -0.57357644    ; angled top-left key (35 deg)
-%keyLightY = OpConstant %f -0.81915204
-%keyLight = OpConstantComposite %f2 %keyLightX %keyLightY
+; Apple 26A434/26B123 CASDFKeyFillHighlightEffect defaults & exact sRGB transfer constants (recipe.rs:426-444).
+%keyLightX = OpConstant %f 0.0
+%keyLightY = OpConstant %f -1.0
 %defaultOpt0 = OpConstantComposite %f4 %one %negOne %one %one
 %defaultOpt1 = OpConstantComposite %f4 %keyLightX %keyLightY %one %negOne
 %defaultOpt2 = OpConstantComposite %f4 %zero %zero %one %zero
+; Default Regular KeyFillHighlight YCC+DodgeFill matrix & lobes
+%defM0x = OpConstant %f 0.97120714
+%defM0y = OpConstant %f -0.16421387
+%defM0z = OpConstant %f -0.016494242
+%defM0w = OpConstant %f 0.12749985
+%defM1x = OpConstant %f -0.048786223
+%defM1y = OpConstant %f 0.85587746
+%defM1z = OpConstant %f -0.016592238
+%defM2x = OpConstant %f -0.048844453
+%defM2y = OpConstant %f -0.1640854
+%defM2z = OpConstant %f 1.0034289
+%defKfM0 = OpConstantComposite %f4 %defM0x %defM0y %defM0z %defM0w
+%defKfM1 = OpConstantComposite %f4 %defM1x %defM1y %defM1z %defM0w
+%defKfM2 = OpConstantComposite %f4 %defM2x %defM2y %defM2z %defM0w
+%sharpCos = OpConstant %f 0.17364818       ; cos(80 deg)
+%diffCos = OpConstant %f 0.6156615         ; cos(52 deg)
+%curvature = OpConstant %f 0.75
+%diffHeightDef = OpConstant %f 8.0
+%diffAmtDef = OpConstant %f 11.333333
+%defKfLobe0 = OpConstantComposite %f4 %one %sharpCos %zero %curvature
+%defKfLobe1 = OpConstantComposite %f4 %diffHeightDef %diffCos %diffAmtDef %zero
+; Exact recipe.rs:426-444 sRGB <-> linear transfer constants (IEEE-754 bit-exact)
+%srgbDecThresh = OpConstant %f 0.040449936     ; 0x3d25aee6
+%srgbDecLin = OpConstant %f 0.0773993805       ; 0x3d9e8391 (1/12.92)
+%srgbDecMul = OpConstant %f 0.94786733         ; 0x3f72a76f (1/1.055)
+%srgbDecAdd = OpConstant %f 0.05213270         ; 0x3d55891a (0.055/1.055)
+%srgbDecPow = OpConstant %f 2.4
+%srgbEncThresh = OpConstant %f 0.00313080495   ; 0x3b4d2e1c
+%srgbEncLin = OpConstant %f 12.92
+%srgbEncPow = OpConstant %f 0.4166666567       ; 0x3ed55555 (1/2.4)
+%srgbEncMul = OpConstant %f 1.055
+%srgbEncSub = OpConstant %f -0.055
+%srgbDecThresh3 = OpConstantComposite %f3 %srgbDecThresh %srgbDecThresh %srgbDecThresh
+%srgbDecLin3 = OpConstantComposite %f3 %srgbDecLin %srgbDecLin %srgbDecLin
+%srgbDecMul3 = OpConstantComposite %f3 %srgbDecMul %srgbDecMul %srgbDecMul
+%srgbDecAdd3 = OpConstantComposite %f3 %srgbDecAdd %srgbDecAdd %srgbDecAdd
+%srgbDecPow3 = OpConstantComposite %f3 %srgbDecPow %srgbDecPow %srgbDecPow
+%srgbEncThresh3 = OpConstantComposite %f3 %srgbEncThresh %srgbEncThresh %srgbEncThresh
+%srgbEncLin3 = OpConstantComposite %f3 %srgbEncLin %srgbEncLin %srgbEncLin
+%srgbEncPow3 = OpConstantComposite %f3 %srgbEncPow %srgbEncPow %srgbEncPow
+%srgbEncMul3 = OpConstantComposite %f3 %srgbEncMul %srgbEncMul %srgbEncMul
+%srgbEncSub3 = OpConstantComposite %f3 %srgbEncSub %srgbEncSub %srgbEncSub
+%neg075 = OpConstant %f -0.75
+%neg0753 = OpConstantComposite %f3 %neg075 %neg075 %neg075
+; Exact 26A434 background-all.frag:23-31 shadowProfile cubic-odd polynomial constants
+%shP3 = OpConstant %f 0.00590896606   ; half 0x1A0D
+%shP2 = OpConstant %f -0.0344543457   ; half 0xA869
+%shP1 = OpConstant %f 0.168212891     ; half 0x3162
+%shP0 = OpConstant %f -0.560546875    ; half 0xB87C
+%quarter = OpConstant %f 0.25
+%four = OpConstant %f 4.0
+%negTwo = OpConstant %f -2.0
 %shadowSpanK = OpConstant %f 16.0
 %shadowAlphaK = OpConstant %f 0.44
 %edgeWallK = OpConstant %f 6.0
 %caustAngK = OpConstant %f 0.22
 %caustFillK = OpConstant %f 0.55
-%rimWidth = OpConstant %f 1.6
-%diffWidth = OpConstant %f 4.5
-%sharpCos = OpConstant %f 0.17364818       ; cos(80 deg)
-%sharpInvSpan = OpConstant %f 1.21013837   ; 1 / (1 - cos(80 deg))
-%diffCos = OpConstant %f 0.61566148        ; cos(52 deg)
-%diffInvSpan = OpConstant %f 2.60187293    ; 1 / (1 - cos(52 deg))
-%curvature = OpConstant %f 0.75
-%fillBounce = OpConstant %f 0.68
-%rimAmbient = OpConstant %f 0.055
-%rimLobeGain = OpConstant %f 0.30
-%diffLobeGain = OpConstant %f 0.075
-%fresnelSheen = OpConstant %f 0.045
-%maxRefl = OpConstant %f 0.92
+%fresnelSheen = OpConstant %f 0.035
 
 %main = OpFunction %void None %kernel
 %begin = OpLabel
@@ -283,17 +342,27 @@ OpBranchConditional %hasGlass %lookup %setup
 %opt0Ptr = OpAccessChain %Vec4Ptr %lenses %uint1
 %opt1Ptr = OpAccessChain %Vec4Ptr %lenses %uint2
 %opt2Ptr = OpAccessChain %Vec4Ptr %lenses %uint3
+%kfM0Ptr = OpAccessChain %Vec4Ptr %lenses %uint4
+%kfM1Ptr = OpAccessChain %Vec4Ptr %lenses %uint5
+%kfM2Ptr = OpAccessChain %Vec4Ptr %lenses %uint6
+%kfL0Ptr = OpAccessChain %Vec4Ptr %lenses %uint7
+%kfL1Ptr = OpAccessChain %Vec4Ptr %lenses %uint8
 %opt0Load = OpLoad %f4 %opt0Ptr Aligned 16
 %opt1Load = OpLoad %f4 %opt1Ptr Aligned 16
 %opt2Load = OpLoad %f4 %opt2Ptr Aligned 16
+%kfM0Load = OpLoad %f4 %kfM0Ptr Aligned 16
+%kfM1Load = OpLoad %f4 %kfM1Ptr Aligned 16
+%kfM2Load = OpLoad %f4 %kfM2Ptr Aligned 16
+%kfL0Load = OpLoad %f4 %kfL0Ptr Aligned 16
+%kfL1Load = OpLoad %f4 %kfL1Ptr Aligned 16
 %width = OpCompositeExtract %u %size 0
 %ceilWidth = OpIAdd %u %width %uint7
 %cols = OpShiftRightLogical %u %ceilWidth %uint3
 %col = OpShiftRightLogical %u %fgX %uint3
 %row = OpShiftRightLogical %u %fgY %uint3
 %rowOffset = OpIAdd %u %cols %row
-%colPtr = OpAccessChain %MaskPtr %lenses %uint4 %col
-%rowPtr = OpAccessChain %MaskPtr %lenses %uint4 %rowOffset
+%colPtr = OpAccessChain %MaskPtr %lenses %uint9 %col
+%rowPtr = OpAccessChain %MaskPtr %lenses %uint9 %rowOffset
 %colBits = OpLoad %u %colPtr Aligned 4
 %rowBits = OpLoad %u %rowPtr Aligned 4
 %candidates = OpBitwiseAnd %u %colBits %rowBits
@@ -304,6 +373,11 @@ OpBranch %setup
 %opt0 = OpPhi %f4 %defaultOpt0 %render %opt0Load %lookup
 %opt1 = OpPhi %f4 %defaultOpt1 %render %opt1Load %lookup
 %opt2 = OpPhi %f4 %defaultOpt2 %render %opt2Load %lookup
+%kfM0 = OpPhi %f4 %defKfM0 %render %kfM0Load %lookup
+%kfM1 = OpPhi %f4 %defKfM1 %render %kfM1Load %lookup
+%kfM2 = OpPhi %f4 %defKfM2 %render %kfM2Load %lookup
+%kfL0 = OpPhi %f4 %defKfLobe0 %render %kfL0Load %lookup
+%kfL1 = OpPhi %f4 %defKfLobe1 %render %kfL1Load %lookup
 %optRefract = OpCompositeExtract %f %opt0 0
 %optDisp = OpCompositeExtract %f %opt0 1
 %optSpec = OpCompositeExtract %f %opt0 2
@@ -323,19 +397,48 @@ OpBranch %setup
 %shadowSpan0 = OpFMul %f %shadowSpanK %scale
 %shadowSpan = OpFMul %f %shadowSpan0 %optShadow
 %shadowLimit = OpFAdd %f %half %shadowSpan
-%rimPixelsBase = OpFMul %f %rimWidth %scale
-%rimPixelsOpt = OpFMul %f %rimPixelsBase %optRimW
-%diffPixelsBase = OpFMul %f %diffWidth %scale
-%diffPixelsOpt = OpFMul %f %diffPixelsBase %optRimW
+; Hoist all KeyFillHighlight reciprocals & thresholds ONCE outside the lens loop
+%invScale = OpFDiv %f %one %scale
+%kfH0 = OpCompositeExtract %f %kfL0 0
+%kfH1 = OpFMul %f %kfH0 %optRimW
+%kfH = OpExtInst %f %gl FMax %kfH1 %safeDenomMin
+%invKfH = OpFDiv %f %one %kfH
+%kfS = OpCompositeExtract %f %kfL0 1
+%kfSpanS0 = OpFSub %f %one %kfS
+%kfSpanS = OpExtInst %f %gl FMax %kfSpanS0 %eps1e6
+%invKfSpreadS = OpFDiv %f %one %kfSpanS
+%kfAmtS = OpCompositeExtract %f %kfL0 2
+%kfCurv = OpCompositeExtract %f %kfL0 3
+%kfHD0 = OpCompositeExtract %f %kfL1 0
+%kfHD1 = OpFMul %f %kfHD0 %optRimW
+%kfHD = OpExtInst %f %gl FMax %kfHD1 %safeDenomMin
+%invKfHD = OpFDiv %f %one %kfHD
+%kfSD = OpCompositeExtract %f %kfL1 1
+%kfSpanD0 = OpFSub %f %one %kfSD
+%kfSpanD = OpExtInst %f %gl FMax %kfSpanD0 %eps1e6
+%invKfSpreadD = OpFDiv %f %one %kfSpanD
+%kfAmtD = OpCompositeExtract %f %kfL1 2
+%kfInset = OpCompositeExtract %f %kfL1 3
+%kfMaxDist = OpFAdd %f %kfHD %invScale
 %edgeWallBase = OpFMul %f %edgeWallK %scale
 %edgeWallOpt = OpFMul %f %edgeWallBase %optRimW
+%hasCaustic = OpFOrdGreaterThan %bool %optCaustic %epsilon
+%allowSpecPos = OpFOrdGreaterThan %bool %optSpec %epsilon
 %allowSpecCrystal = OpFOrdGreaterThan %bool %optSpec %one
-%showSpec = OpLogicalOr %bool %notCrystal %allowSpecCrystal
+%showSpecLook = OpLogicalOr %bool %notCrystal %allowSpecCrystal
+%allowSpec = OpLogicalAnd %bool %showSpecLook %allowSpecPos
 %satOver0 = OpFSub %f %optSat %one
 %satOver = OpExtInst %f %gl FMax %satOver0 %zero
 %satExtra = OpFMul %f %satOver %satExtraK
 %bleedGainBase = OpFMul %f %bleedStrength %optFresnel
 %fresnelScaled = OpFMul %f %fresnelSheen %optFresnel
+; Pre-extract KeyFillHighlight 3x4 rows for single-cycle FMA dot products
+%kfM0xyz = OpVectorShuffle %f3 %kfM0 %kfM0 0 1 2
+%kfM0w = OpCompositeExtract %f %kfM0 3
+%kfM1xyz = OpVectorShuffle %f3 %kfM1 %kfM1 0 1 2
+%kfM1w = OpCompositeExtract %f %kfM1 3
+%kfM2xyz = OpVectorShuffle %f3 %kfM2 %kfM2 0 1 2
+%kfM2w = OpCompositeExtract %f %kfM2 3
 OpBranch %loop
 
 %loop = OpLabel
@@ -456,13 +559,20 @@ OpSelectionMerge %shadowDone None
 OpBranchConditional %doShadow %shadowPass %shadowDone
 
 %shadowPass = OpLabel
+; Exact 26A434 shadowProfile(d) cubic-odd polynomial (background-all.frag:23-31).
 %shDist = OpFSub %f %sdf %half
 %shDen = OpExtInst %f %gl FMax %shadowSpan %safeDenomMin
-%shT0 = OpFDiv %f %shDist %shDen
-%shT = OpExtInst %f %gl FClamp %shT0 %zero %one
-%shInv = OpFSub %f %one %shT
-%shInv2 = OpFMul %f %shInv %shInv
-%shFall = OpFMul %f %shInv2 %shInv
+%shNorm = OpFDiv %f %shDist %shDen
+%shD = OpFMul %f %shNorm %two
+%shU0 = OpExtInst %f %gl Fma %shD %quarter %half
+%shU = OpExtInst %f %gl FClamp %shU0 %zero %one
+%shX = OpExtInst %f %gl Fma %shU %four %negTwo
+%shX2 = OpFMul %f %shX %shX
+%shQ0 = OpExtInst %f %gl Fma %shP3 %shX2 %shP2
+%shQ1 = OpExtInst %f %gl Fma %shQ0 %shX2 %shP1
+%shQ2 = OpExtInst %f %gl Fma %shQ1 %shX2 %shP0
+%shProf0 = OpExtInst %f %gl Fma %shQ2 %shX %half
+%shFall = OpExtInst %f %gl FClamp %shProf0 %zero %one
 %shOp = OpExtInst %f %gl FClamp %opacity %zero %one
 %shA0 = OpFMul %f %shFall %optShadow
 %shA1 = OpFMul %f %shA0 %shadowAlphaK
@@ -719,86 +829,173 @@ OpBranch %afterBleed
 %afterBleed = OpLabel
 %body = OpPhi %f4 %body0 %tintFace %bodyBleed %bleedPass
 
-; --- Stage 5: Exact Apple 26A434 Dual-Lobe Key + Fill Specular Highlight ---
-%angle = OpDot %f %optKey %n
-%negAngle = OpFNegate %f %angle
+; --- Stage 5: Exact 1:1 26A434/26B123 CASDFKeyFillHighlightEffect ---
+; (sdf_diffuse_kf_highlight + backdrop_aware_vibrant_color_matrix_sover in linear RGB,
+;  controls.rs:2841-2892 & recipe.rs:25-76,426-444).
+; Early-out skips all 4-lobe reflection & sRGB<->linear Pow ALU on interior pixels!
+%dPt0 = OpFMul %f %d %invScale
+%dPt = OpFSub %f %dPt0 %kfInset
+%inKfDist = OpFOrdLessThanEqual %bool %dPt %kfMaxDist
+%doKfSpec = OpLogicalAnd %bool %allowSpec %inKfDist
+%inEdgeWall = OpFOrdLessThan %bool %d %edgeWallOpt
+%doCaustic = OpLogicalAnd %bool %hasCaustic %inEdgeWall
+%doReflPass = OpLogicalOr %bool %doKfSpec %doCaustic
+OpSelectionMerge %reflDone None
+OpBranchConditional %doReflPass %kfPass %reflDone
 
-; Sharp 80-degree rim lobe (profile = mix(step, ramp, 0.75), curvature = 0.75)
-%rimDiv = OpFDiv %f %d %rimPixelsOpt
-%rimClamp = OpExtInst %f %gl FClamp %rimDiv %zero %one
-%rimRamp = OpFSub %f %one %rimClamp
-%rimNonZero = OpFOrdGreaterThan %bool %rimRamp %zero
-%rimStep = OpSelect %f %rimNonZero %one %zero
-%rimProf = OpExtInst %f %gl FMix %rimStep %rimRamp %curvature
+%kfPass = OpLabel
+%outerAA0 = OpExtInst %f %gl Fma %dPt %scale %half
+%outerAA = OpExtInst %f %gl FClamp %outerAA0 %zero %one
+%dotK = OpDot %f %optKey %n
+%dotF = OpFNegate %f %dotK
 
-%kRaw0 = OpFSub %f %angle %sharpCos
-%kRaw1 = OpFMul %f %kRaw0 %sharpInvSpan
-%kClamp = OpExtInst %f %gl FClamp %kRaw1 %zero %one
-%kMask = OpFMul %f %kClamp %rimProf
-%kInv = OpFSub %f %one %kMask
-%kDen = OpExtInst %f %gl Fma %curvature %kInv %one
-%kLobe = OpFDiv %f %kMask %kDen
+; Exact Sharp key & fill lobes (controls.rs:2853-2857, 2867-2868)
+%tS0 = OpFMul %f %dPt %invKfH
+%tS = OpExtInst %f %gl FClamp %tS0 %zero %one
+%tSLt1 = OpFOrdLessThan %bool %tS %one
+%negCurv = OpFNegate %f %kfCurv
+%profS0 = OpExtInst %f %gl Fma %negCurv %tS %one
+%profS = OpSelect %f %tSLt1 %profS0 %zero
+%hMinusD = OpFSub %f %kfH %dPt
+%innerAAS0 = OpExtInst %f %gl Fma %hMinusD %scale %half
+%innerAAS = OpExtInst %f %gl FClamp %innerAAS0 %zero %one
+%edgeS0 = OpFMul %f %outerAA %innerAAS
+%edgeS = OpFMul %f %edgeS0 %profS
 
-%fRaw0 = OpFSub %f %negAngle %sharpCos
-%fRaw1 = OpFMul %f %fRaw0 %sharpInvSpan
-%fClamp = OpExtInst %f %gl FClamp %fRaw1 %zero %one
-%fMask = OpFMul %f %fClamp %rimProf
-%fInv = OpFSub %f %one %fMask
-%fDen = OpExtInst %f %gl Fma %curvature %fInv %one
-%fLobe0 = OpFDiv %f %fMask %fDen
-%fLobe = OpFMul %f %fLobe0 %fillBounce
+%kAngS0 = OpFSub %f %dotK %kfS
+%kAngS1 = OpFMul %f %kAngS0 %invKfSpreadS
+%kAngS = OpExtInst %f %gl FClamp %kAngS1 %zero %one
+%kRaw = OpFMul %f %edgeS %kAngS
 
-%sharpSum = OpFAdd %f %kLobe %fLobe
-%ambRim = OpFMul %f %rimProf %rimAmbient
-%rimTotal = OpExtInst %f %gl Fma %sharpSum %rimLobeGain %ambRim
+%fAngS0 = OpFSub %f %dotF %kfS
+%fAngS1 = OpFMul %f %fAngS0 %invKfSpreadS
+%fAngS = OpExtInst %f %gl FClamp %fAngS1 %zero %one
+%fRaw = OpFMul %f %edgeS %fAngS
 
-; Soft diffuse 52-degree secondary lobe (recipe.rs:62-63)
-%diffDiv = OpFDiv %f %d %diffPixelsOpt
-%diffClamp = OpExtInst %f %gl FClamp %diffDiv %zero %one
-%diffRamp = OpFSub %f %one %diffClamp
-%dk0 = OpFSub %f %angle %diffCos
-%dk1 = OpFMul %f %dk0 %diffInvSpan
-%dk = OpExtInst %f %gl FClamp %dk1 %zero %one
-%df0 = OpFSub %f %negAngle %diffCos
-%df1 = OpFMul %f %df0 %diffInvSpan
-%df = OpExtInst %f %gl FClamp %df1 %zero %one
-%dBoth = OpExtInst %f %gl Fma %df %half %dk
-%dMasked = OpFMul %f %dBoth %diffRamp
-%spec0 = OpExtInst %f %gl Fma %dMasked %diffLobeGain %rimTotal
-%specScaled = OpFMul %f %spec0 %optSpec
+%oneMinusKR = OpFSub %f %one %kRaw
+%kDen0 = OpExtInst %f %gl Fma %kfAmtS %oneMinusKR %one
+%kDen = OpExtInst %f %gl FMax %kDen0 %eps1e6
+%kSharp = OpFDiv %f %kRaw %kDen
 
-; Smooth monotonic curved-bevel gloss (no dark trough or second outline ring).
+%oneMinusFR = OpFSub %f %one %fRaw
+%fDen0 = OpExtInst %f %gl Fma %kfAmtS %oneMinusFR %one
+%fDen = OpExtInst %f %gl FMax %fDen0 %eps1e6
+%fSharp = OpFDiv %f %fRaw %fDen
+
+; Exact Diffuse key & fill lobes (controls.rs:2860-2862, 2869-2870)
+%tD0 = OpFMul %f %dPt %invKfHD
+%tD = OpExtInst %f %gl FClamp %tD0 %zero %one
+%profD = OpFSub %f %one %tD
+%hdMinusD = OpFSub %f %kfHD %dPt
+%innerAAD0 = OpExtInst %f %gl Fma %hdMinusD %scale %half
+%innerAAD = OpExtInst %f %gl FClamp %innerAAD0 %zero %one
+%edgeD0 = OpFMul %f %outerAA %innerAAD
+%edgeD = OpFMul %f %edgeD0 %profD
+
+%kAngD0 = OpFSub %f %dotK %kfSD
+%kAngD1 = OpFMul %f %kAngD0 %invKfSpreadD
+%kAngD = OpExtInst %f %gl FClamp %kAngD1 %zero %one
+%kdRaw = OpFMul %f %edgeD %kAngD
+
+%fAngD0 = OpFSub %f %dotF %kfSD
+%fAngD1 = OpFMul %f %fAngD0 %invKfSpreadD
+%fAngD = OpExtInst %f %gl FClamp %fAngD1 %zero %one
+%fdRaw = OpFMul %f %edgeD %fAngD
+
+%oneMinusKDR = OpFSub %f %one %kdRaw
+%kdDen0 = OpExtInst %f %gl Fma %kfAmtD %oneMinusKDR %one
+%kdDen = OpExtInst %f %gl FMax %kdDen0 %eps1e6
+%kDiff = OpFDiv %f %kdRaw %kdDen
+
+%oneMinusFDR = OpFSub %f %one %fdRaw
+%fdDen0 = OpExtInst %f %gl Fma %kfAmtD %oneMinusFDR %one
+%fdDen = OpExtInst %f %gl FMax %fdDen0 %eps1e6
+%fDiff = OpFDiv %f %fdRaw %fdDen
+
+; Combined KeyFillHighlight alpha (controls.rs:2871)
+%kfSum0 = OpFAdd %f %kSharp %fSharp
+%kfSum1 = OpFAdd %f %kDiff %fDiff
+%kfSum = OpFAdd %f %kfSum0 %kfSum1
+%kfAlpha0 = OpExtInst %f %gl FClamp %kfSum %zero %one
+%kfAlpha1 = OpFMul %f %kfAlpha0 %optSpec
+%kfAlpha = OpExtInst %f %gl FClamp %kfAlpha1 %zero %one
+
+; Optional user bevel gloss for Clear Ice / Glass / Prism recipes (zero when optCaustic == 0)
 %edgeT0 = OpFDiv %f %d %edgeWallOpt
 %edgeT = OpExtInst %f %gl FClamp %edgeT0 %zero %one
 %edgeFall = OpFSub %f %one %edgeT
 %edgeFall2 = OpFMul %f %edgeFall %edgeFall
 %edgeFall3 = OpFMul %f %edgeFall2 %edgeFall
-%caKey = OpExtInst %f %gl FMax %angle %zero
-%caFill = OpExtInst %f %gl FMax %negAngle %zero
+%caKey = OpExtInst %f %gl FMax %dotK %zero
+%caFill = OpExtInst %f %gl FMax %dotF %zero
 %caDir = OpExtInst %f %gl Fma %caFill %caustFillK %caKey
 %caBand0 = OpFMul %f %edgeFall3 %caDir
 %caBand1 = OpFMul %f %caBand0 %caustAngK
 %caTotal = OpFMul %f %caBand1 %optCaustic
 
-; Circular-arc Fresnel grazing sheen
+%anyHl0 = OpFAdd %f %kfAlpha %caTotal
+%applyHl = OpFOrdGreaterThan %bool %anyHl0 %epsilon
+OpSelectionMerge %kfApplyDone None
+OpBranchConditional %applyHl %kfApply %kfApplyDone
+
+%kfApply = OpLabel
+; Exact recipe.rs:426-434 original_decode (display sRGB -> linear RGB)
+%bodyRgb = OpVectorShuffle %f3 %body %body 0 1 2
+%bClamp = OpExtInst %f3 %gl FClamp %bodyRgb %zero3 %one3
+%bLo = OpFMul %f3 %bClamp %srgbDecLin3
+%bHiBase0 = OpExtInst %f3 %gl Fma %bClamp %srgbDecMul3 %srgbDecAdd3
+%bHiBase = OpExtInst %f3 %gl FMax %bHiBase0 %eps3
+%bHi = OpExtInst %f3 %gl Pow %bHiBase %srgbDecPow3
+%isDecLo = OpFOrdLessThanEqual %b3 %bClamp %srgbDecThresh3
+%bodyLin = OpSelect %f3 %isDecLo %bLo %bHi
+
+; Exact controls.rs:2880-2887 3x4 KeyFillHighlight YCC+DodgeFill matrix multiply
+%mr0 = OpDot %f %bodyLin %kfM0xyz
+%mr1 = OpFAdd %f %mr0 %kfM0w
+%mg0 = OpDot %f %bodyLin %kfM1xyz
+%mg1 = OpFAdd %f %mg0 %kfM1w
+%mb0 = OpDot %f %bodyLin %kfM2xyz
+%mb1 = OpFAdd %f %mb0 %kfM2w
+%mappedRaw = OpCompositeConstruct %f3 %mr1 %mg1 %mb1
+%mappedLin = OpExtInst %f3 %gl FClamp %mappedRaw %neg0753 %one3
+
+; Exact controls.rs:2888-2891 linear source-over blend: mapped * alpha + body * (1 - alpha)
+%kfAlpha3 = OpCompositeConstruct %f3 %kfAlpha %kfAlpha %kfAlpha
+%blendedLin0 = OpExtInst %f3 %gl FMix %bodyLin %mappedLin %kfAlpha3
+
+; Optional user bevel gloss in linear space (zero for Apple 26 default)
+%ca3 = OpCompositeConstruct %f3 %caTotal %caTotal %caTotal
+%blendedLin = OpFAdd %f3 %blendedLin0 %ca3
+
+; Exact recipe.rs:436-444 original_encode (linear RGB -> display sRGB)
+%linPos = OpExtInst %f3 %gl FClamp %blendedLin %zero3 %one3
+%eLo = OpFMul %f3 %linPos %srgbEncLin3
+%eSafe = OpExtInst %f3 %gl FMax %linPos %eps3
+%ePow = OpExtInst %f3 %gl Pow %eSafe %srgbEncPow3
+%eHi = OpExtInst %f3 %gl Fma %ePow %srgbEncMul3 %srgbEncSub3
+%isEncLo = OpFOrdLessThanEqual %b3 %linPos %srgbEncThresh3
+%litRgb = OpSelect %f3 %isEncLo %eLo %eHi
+%litR = OpCompositeExtract %f %litRgb 0
+%litG = OpCompositeExtract %f %litRgb 1
+%litB = OpCompositeExtract %f %litRgb 2
+%litApplied = OpCompositeConstruct %f4 %litR %litG %litB %one
+OpBranch %kfApplyDone
+
+%kfApplyDone = OpLabel
+%litPass = OpPhi %f4 %body %kfPass %litApplied %kfApply
+OpBranch %reflDone
+
+%reflDone = OpLabel
+%lit0 = OpPhi %f4 %body %afterBleed %litPass %kfApplyDone
+
+; Subtle circular-arc Fresnel meniscus (scales with user optFresnel; off on pure Crystal)
 %prof2 = OpFMul %f %profIn %profIn
 %prof3 = OpFMul %f %prof2 %profIn
-%spec1 = OpExtInst %f %gl Fma %prof3 %fresnelScaled %specScaled
-%spec2 = OpFAdd %f %spec1 %caTotal
-%specClamped = OpExtInst %f %gl FClamp %spec2 %zero %maxRefl
-%reflection = OpSelect %f %showSpec %specClamped %zero
-
-; Exact 26A434 quadratic highlight response blended with dark-surface headroom:
-; quad = body * (3 - 2 * body), response = mix(1 - body, quad, 0.35)
-%twoBody = OpFMul %f4 %body %negTwo4
-%threeMinus2B = OpFSub %f4 %three4 %twoBody
-%quadResp = OpFMul %f4 %body %threeMinus2B
-%rest = OpFSub %f4 %white %body
-%respDiff = OpFSub %f4 %quadResp %rest
-%respBlend = OpVectorTimesScalar %f4 %respDiff %quadMix
-%hlResponse = OpFAdd %f4 %rest %respBlend
-%sparkle = OpVectorTimesScalar %f4 %hlResponse %reflection
-%lit = OpFAdd %f4 %body %sparkle
+%fresAmt0 = OpFMul %f %prof3 %fresnelScaled
+%fresAmt = OpSelect %f %allowSpec %fresAmt0 %zero
+%restF = OpFSub %f4 %white %lit0
+%fresAdd = OpVectorTimesScalar %f4 %restF %fresAmt
+%lit = OpFAdd %f4 %lit0 %fresAdd
 
 ; Anti-aliased edge coverage & lens composition
 %coverage = OpExtInst %f %gl SmoothStep %negativeHalf %half %d
@@ -811,7 +1008,7 @@ OpBranch %afterBleed
 OpBranch %join
 
 %join = OpLabel
-%result = OpPhi %f4 %afterShadow %shadowDone %composited %afterBleed
+%result = OpPhi %f4 %afterShadow %shadowDone %composited %reflDone
 OpBranch %advance
 
 %advance = OpLabel
