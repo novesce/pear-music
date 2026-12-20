@@ -4,7 +4,7 @@
 
 #ifndef PEAR_CIDER_OPTIONS_TYPES_H
 #define PEAR_CIDER_OPTIONS_TYPES_H
-#define CIDER_OPT_COUNT 54
+#define CIDER_OPT_COUNT 56
 #define CIDER_OPT_TABS 5
 
 // Flat POD fields embedded directly into struct preferences (zero heap/JS overhead).
@@ -33,6 +33,8 @@
     int cider_vibrant_bass; \
     bool cider_atmos_badge; \
     bool cider_spl_volume; \
+    int cider_player_layout; \
+    int cider_home_layout; \
     int cider_appearance; \
     int cider_palette_contrast; \
     bool cider_aura; \
@@ -92,38 +94,40 @@ enum {
     PR_CO_VIBRANT_BASS = 1230, // audio.equalizer.vibrantBass
     PR_CO_ATMOS_BADGE = 1231, // audio.showAtmosBadge
     PR_CO_SPL_VOL = 1232, // audio.volumeDisplaySPL.enabled
-    PR_CO_APPEARANCE = 1233, // 3 choices (visual.appearance)
-    PR_CO_PALETTE_CONTRAST = 1236, // 3 choices (visual.paletteContrast)
-    PR_CO_AURA = 1239, // visual.aura
-    PR_CO_MATCH_PAGE = 1240, // visual.matchPageToArtwork
-    PR_CO_VIEW_TRANS = 1241, // visual.viewTransitions
-    PR_CO_PAUSE_BLUR = 1242, // visual.pauseAnimatedOnBlur
-    PR_CO_IMM_BG = 1243, // 4 choices (visual.immersive.backgroundType)
-    PR_CO_IMM_ANIM_BG = 1247, // visual.immersive.useAnimatedBackground
-    PR_CO_IMM_FULL = 1248, // visual.immersive.startFullscreen
-    PR_CO_IMM_TAB = 1249, // 3 choices (components.Immersive.StartTab)
-    PR_CO_IMM_CTRL = 1252, // components.Immersive.KeepControlsVisible
-    PR_CO_IMM_GLOW = 1253, // components.Immersive.ArtworkHighlight
-    PR_CO_PROG_ACCENT = 1254, // components.AMProgressBar.useAccentColor
-    PR_CO_BAR_VIS = 1255, // 4 choices (components.PlayerBarVisualizer.Look)
-    PR_CO_WORDMARK = 1259, // components.Sidebar.ShowWordmark
-    PR_CO_SIDE_PROFILE = 1260, // components.SidebarProfile.Enabled
-    PR_CO_QUICK_ACT = 1261, // components.MojaveLayouts.ShowQuickActions
-    PR_CO_CHAR_FLOW = 1262, // lyrics.characterFlow
-    PR_CO_LINE_STAGGER = 1263, // lyrics.lineStaggering
-    PR_CO_LYR_TRANS = 1264, // lyrics.translationEnabled
-    PR_CO_LYR_DUAL = 1265, // lyrics.showDualLanguage
-    PR_CO_PARENS_BG = 1266, // lyrics.parenthesesAsBackground
-    PR_CO_PREF_USER_LYR = 1267, // lyrics.preferUserLyrics
-    PR_CO_DISC_PAUSE = 1268, // connectivity.discord.clearOnPause
-    PR_CO_DISC_ALBUM = 1269, // connectivity.discord.showAlbum
-    PR_CO_DISC_ARTIST = 1270, // connectivity.discord.showArtist
-    PR_CO_SCR_NP = 1271, // connectivity.scrobbler.settings.updateNowPlaying
-    PR_CO_SCR_CLEAN = 1272, // connectivity.scrobbler.settings.cleanRemaster
-    PR_CO_SCR_LOVE = 1273, // connectivity.scrobbler.settings.loveSync
-    PR_CO_PARTIES = 1274, // connectivity.parties.enabled
-    PR_CO_CAST_LYRICS = 1275, // casting.chromecast.lyrics
-    PR_CIDER_OPT_END = 1276
+    PR_CO_PLAYER_LAYOUT = 1233, // 2 choices (components.MojaveLayouts.PlayerType)
+    PR_CO_HOME_LAYOUT = 1235, // 2 choices (appleMusic.home.layoutMode)
+    PR_CO_APPEARANCE = 1237, // 3 choices (visual.appearance)
+    PR_CO_PALETTE_CONTRAST = 1240, // 3 choices (visual.paletteContrast)
+    PR_CO_AURA = 1243, // visual.aura
+    PR_CO_MATCH_PAGE = 1244, // visual.matchPageToArtwork
+    PR_CO_VIEW_TRANS = 1245, // visual.viewTransitions
+    PR_CO_PAUSE_BLUR = 1246, // visual.pauseAnimatedOnBlur
+    PR_CO_IMM_BG = 1247, // 4 choices (visual.immersive.backgroundType)
+    PR_CO_IMM_ANIM_BG = 1251, // visual.immersive.useAnimatedBackground
+    PR_CO_IMM_FULL = 1252, // visual.immersive.startFullscreen
+    PR_CO_IMM_TAB = 1253, // 3 choices (components.Immersive.StartTab)
+    PR_CO_IMM_CTRL = 1256, // components.Immersive.KeepControlsVisible
+    PR_CO_IMM_GLOW = 1257, // components.Immersive.ArtworkHighlight
+    PR_CO_PROG_ACCENT = 1258, // components.AMProgressBar.useAccentColor
+    PR_CO_BAR_VIS = 1259, // 4 choices (components.PlayerBarVisualizer.Look)
+    PR_CO_WORDMARK = 1263, // components.Sidebar.ShowWordmark
+    PR_CO_SIDE_PROFILE = 1264, // components.SidebarProfile.Enabled
+    PR_CO_QUICK_ACT = 1265, // components.MojaveLayouts.ShowQuickActions
+    PR_CO_CHAR_FLOW = 1266, // lyrics.characterFlow
+    PR_CO_LINE_STAGGER = 1267, // lyrics.lineStaggering
+    PR_CO_LYR_TRANS = 1268, // lyrics.translationEnabled
+    PR_CO_LYR_DUAL = 1269, // lyrics.showDualLanguage
+    PR_CO_PARENS_BG = 1270, // lyrics.parenthesesAsBackground
+    PR_CO_PREF_USER_LYR = 1271, // lyrics.preferUserLyrics
+    PR_CO_DISC_PAUSE = 1272, // connectivity.discord.clearOnPause
+    PR_CO_DISC_ALBUM = 1273, // connectivity.discord.showAlbum
+    PR_CO_DISC_ARTIST = 1274, // connectivity.discord.showArtist
+    PR_CO_SCR_NP = 1275, // connectivity.scrobbler.settings.updateNowPlaying
+    PR_CO_SCR_CLEAN = 1276, // connectivity.scrobbler.settings.cleanRemaster
+    PR_CO_SCR_LOVE = 1277, // connectivity.scrobbler.settings.loveSync
+    PR_CO_PARTIES = 1278, // connectivity.parties.enabled
+    PR_CO_CAST_LYRICS = 1279, // casting.chromecast.lyrics
+    PR_CIDER_OPT_END = 1280
 };
 #endif // PEAR_CIDER_OPTIONS_TYPES_H
 
@@ -154,6 +158,8 @@ static void cider_options_defaults(struct preferences *p) {
     p->cider_vibrant_bass = 0;
     p->cider_atmos_badge = true;
     p->cider_spl_volume = false;
+    p->cider_player_layout = 0;
+    p->cider_home_layout = 0;
     p->cider_appearance = 0;
     p->cider_palette_contrast = 0;
     p->cider_aura = true;
@@ -306,6 +312,26 @@ static void cider_options_read(struct preferences *p, json_t *j) {
     { json_t *v = json_object_get(j, "ciderVolumeDisplaySPL");
       if (!v) v = cider_opt_nested(j, "audio.volumeDisplaySPL.enabled");
       if (json_is_boolean(v)) p->cider_spl_volume = json_is_true(v); }
+    { json_t *v = json_object_get(j, "ciderPlayerLayout");
+      if (!v) v = cider_opt_nested(j, "components.MojaveLayouts.PlayerType");
+      if (json_is_integer(v)) {
+          int iv = (int)json_integer_value(v);
+          p->cider_player_layout = iv < 0 ? 0 : iv > 1 ? 1 : iv;
+      } else if (json_is_string(v)) {
+          const char *sv = json_string_value(v);
+          if (!strcasecmp(sv, "glass-compact")) p->cider_player_layout = 0;
+          else if (!strcasecmp(sv, "mojave-top")) p->cider_player_layout = 1;
+      } }
+    { json_t *v = json_object_get(j, "ciderHomeLayout");
+      if (!v) v = cider_opt_nested(j, "appleMusic.home.layoutMode");
+      if (json_is_integer(v)) {
+          int iv = (int)json_integer_value(v);
+          p->cider_home_layout = iv < 0 ? 0 : iv > 1 ? 1 : iv;
+      } else if (json_is_string(v)) {
+          const char *sv = json_string_value(v);
+          if (!strcasecmp(sv, "classic")) p->cider_home_layout = 0;
+          else if (!strcasecmp(sv, "bento")) p->cider_home_layout = 1;
+      } }
     { json_t *v = json_object_get(j, "ciderAppearance");
       if (!v) v = cider_opt_nested(j, "visual.appearance");
       if (json_is_integer(v)) {
@@ -467,6 +493,8 @@ static void cider_options_write(const struct preferences *p, json_t *j) {
     json_object_set_new(j, "ciderVibrantBass", json_integer(p->cider_vibrant_bass));
     json_object_set_new(j, "ciderShowAtmosBadge", json_boolean(p->cider_atmos_badge));
     json_object_set_new(j, "ciderVolumeDisplaySPL", json_boolean(p->cider_spl_volume));
+    json_object_set_new(j, "ciderPlayerLayout", json_integer(p->cider_player_layout));
+    json_object_set_new(j, "ciderHomeLayout", json_integer(p->cider_home_layout));
     json_object_set_new(j, "ciderAppearance", json_integer(p->cider_appearance));
     json_object_set_new(j, "ciderPaletteContrast", json_integer(p->cider_palette_contrast));
     json_object_set_new(j, "ciderAmbientAura", json_boolean(p->cider_aura));
@@ -529,6 +557,14 @@ static bool cider_options_action(struct preferences *p, int id) {
     }
     if (id >= PR_CO_SPEED_RATE && id < PR_CO_SPEED_RATE + 4) {
         p->cider_speed_rate = id - PR_CO_SPEED_RATE;
+        return true;
+    }
+    if (id >= PR_CO_PLAYER_LAYOUT && id < PR_CO_PLAYER_LAYOUT + 2) {
+        p->cider_player_layout = id - PR_CO_PLAYER_LAYOUT;
+        return true;
+    }
+    if (id >= PR_CO_HOME_LAYOUT && id < PR_CO_HOME_LAYOUT + 2) {
+        p->cider_home_layout = id - PR_CO_HOME_LAYOUT;
         return true;
     }
     if (id >= PR_CO_APPEARANCE && id < PR_CO_APPEARANCE + 3) {
@@ -604,7 +640,7 @@ static bool cider_options_action(struct preferences *p, int id) {
 #if defined(PEAR_CIDER_OPTIONS_VIEW) && !defined(PEAR_CIDER_OPTIONS_VIEW_DONE)
 #define PEAR_CIDER_OPTIONS_VIEW_DONE
 static const char *const cider_opt_tabs[CIDER_OPT_TABS] = {"Playback", "Audio", "Visual", "Lyrics", "Social"};
-static const int cider_opt_tab_rows[CIDER_OPT_TABS] = {9, 14, 17, 6, 8};
+static const int cider_opt_tab_rows[CIDER_OPT_TABS] = {9, 14, 19, 6, 8};
 static int cider_options_height(const struct app *a) {
     int tab = clamp(a->controls->view.cider_opt_tab, 0, CIDER_OPT_TABS - 1);
     return 134 + cider_opt_tab_rows[tab] * 40;
@@ -705,6 +741,12 @@ static void pref_cider_options(struct app *a, int x, int y, int w) {
         break;
     }
     case 2: {
+        { static const char *const ch[] = {"Bottom dock", "Top LCD"};
+          pref_choice(a, x, row, w, "Player layout", ch, 2, clamp(p->cider_player_layout, 0, 1), PR_CO_PLAYER_LAYOUT); }
+        row += 40;
+        { static const char *const ch[] = {"Editorial", "Bento"};
+          pref_choice(a, x, row, w, "Home layout", ch, 2, clamp(p->cider_home_layout, 0, 1), PR_CO_HOME_LAYOUT); }
+        row += 40;
         { static const char *const ch[] = {"Dark", "Light", "Auto"};
           pref_choice(a, x, row, w, "Appearance mode", ch, 3, clamp(p->cider_appearance, 0, 2), PR_CO_APPEARANCE); }
         row += 40;

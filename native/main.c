@@ -1943,6 +1943,12 @@ static bool offscreen(struct view *v, bool picture) {
         a->controls->view.fine = true;
         a->controls->view.glass_pro = true;
     }
+    if (picture && getenv("PEAR_SNAPSHOT_MOJAVE")) a->controls->view.cider_player_layout = 1;
+    if (picture && getenv("PEAR_SNAPSHOT_BENTO")) a->controls->view.cider_home_layout = 1;
+    if (picture && getenv("PEAR_SNAPSHOT_VIS"))
+        a->controls->view.cider_bar_vis = abs(atoi(getenv("PEAR_SNAPSHOT_VIS"))) % 4;
+    if (picture && getenv("PEAR_SNAPSHOT_IMM_BG"))
+        a->controls->view.cider_imm_bg = abs(atoi(getenv("PEAR_SNAPSHOT_IMM_BG"))) % 4;
     // PEAR_SNAPSHOT_JUMP=n presses the nth chip of the Preferences section bar.
     if (picture && getenv("PEAR_SNAPSHOT_JUMP")) {
         compose(a);

@@ -96,6 +96,12 @@ OPTIONS: tuple[CiderOpt, ...] = (
              "audio.volumeDisplaySPL.enabled", "Show volume in SPL / dB", 0),
 
     # --- Tab 2: Visual, Layout & Immersive (visual.*, components.*) ---
+    CiderOpt(2, "choice", "cider_player_layout", "PR_CO_PLAYER_LAYOUT", "ciderPlayerLayout",
+             "components.MojaveLayouts.PlayerType", "Player layout", 0, 0, 1,
+             ("Bottom dock", "Top LCD"), ("glass-compact", "mojave-top")),
+    CiderOpt(2, "choice", "cider_home_layout", "PR_CO_HOME_LAYOUT", "ciderHomeLayout",
+             "appleMusic.home.layoutMode", "Home layout", 0, 0, 1,
+             ("Editorial", "Bento"), ("classic", "bento")),
     CiderOpt(2, "choice", "cider_appearance", "PR_CO_APPEARANCE", "ciderAppearance",
              "visual.appearance", "Appearance mode", 0, 0, 2,
              ("Dark", "Light", "Auto"), ("dark", "light", "auto")),

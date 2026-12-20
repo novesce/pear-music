@@ -918,6 +918,68 @@ static void stamp(char out[16], double seconds) {
     int n = isfinite(seconds) ? clamp((int)fmin(86400, fmax(0, seconds)), 0, 86400) : 0;
     snprintf(out, 16, "%d:%02d", n / 60, n % 60);
 }
+static bool top_lcd_mode(const struct app *a) {
+    return a->controls && a->controls->view.cider_player_layout == 1 && !a->mini;
+}
+static int foot_reserve(const struct app *a) { return top_lcd_mode(a) ? 12 : 112; }
+// Live spectrum energy in [0..1] for band i of n: uses Studio's real 28-band
+// DSP FFT when active, or rhythmic multi-harmonic playback motion when streaming.
+static float vis_band(struct app *a, int i, int n) {
+    if (n <= 0) return 0.f;
+    bool have_dsp = false;
+    for (int k = 0; k < 28; k++)
+        if (a->controls && a->controls->spectrum[k] > 2) {
+            have_dsp = true;
+            break;
+        }
+    if (have_dsp) {
+        int idx = clamp(i * 28 / n, 0, 27);
+        return clamp(a->controls->spectrum[idx], 0, 255) / 255.f;
+    }
+    double t = a->playing ? seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now()) : 0.7;
+    float u = (i + 0.5f) / (float)n;
+    float env = 0.45f + 0.55f * sinf(u * 3.14159265f);
+    float w1 = 0.5f + 0.5f * sinf((float)(t * 5.2 + i * 0.78));
+    float w2 = 0.5f + 0.5f * cosf((float)(t * 8.9 - i * 1.31));
+    float w3 = 0.5f + 0.5f * sinf((float)(t * 3.1 + i * 0.41));
+    float v = env * (0.45f * w1 + 0.35f * w2 + 0.20f * w3);
+    return a->playing ? port_clamp(v, 0.08f, 1.0f) : port_clamp(v * 0.42f, 0.06f, 0.45f);
+}
+// Cider PlayerBarVisualizer (Bars / Wave / Glow) styled in Japanese Editorial accent ink.
+static void player_visualizer(struct app *a, int x, int y, int w, int h) {
+    int look = a->controls ? a->controls->view.cider_bar_vis : 0;
+    if (look <= 0 || w < 48 || h < 8) return;
+    if (look == 1) { // Bars
+        int n = clamp(w / 10, 12, 32);
+        int gap = 3, bw = clamp((w - (n - 1) * gap) / n, 2, 7);
+        int total = n * bw + (n - 1) * gap, sx = x + (w - total) / 2;
+        for (int i = 0; i < n; i++) {
+            float v = vis_band(a, i, n);
+            int bh = clamp((int)lroundf(v * (h - 2)), 2, h - 2);
+            int bx = sx + i * (bw + gap), by = y + h - bh;
+            box(a, bx, by, bw, bh, 1, PAINT(ACCENT_INK, 155));
+            box(a, bx, by, bw, 2, 0, LIME);
+        }
+    } else if (look == 2) { // Wave
+        int n = clamp(w / 6, 18, 56);
+        int step = w / n;
+        int cy = y + h / 2;
+        for (int i = 0; i < n; i++) {
+            float v = vis_band(a, i, n);
+            int hh = clamp((int)lroundf(v * (h / 2 - 1)), 1, h / 2);
+            int bx = x + i * step;
+            box(a, bx, cy - hh, clamp(step - 1, 2, 4), hh * 2, 1, PAINT(ACCENT_INK, 120));
+            box(a, bx, cy - 1, clamp(step - 1, 2, 4), 2, 0, LIME);
+        }
+    } else { // Glow
+        float bass = vis_band(a, 2, 16), mid = vis_band(a, 7, 16);
+        int a1 = clamp((int)(34 + 54 * bass), 16, 110);
+        int a2 = clamp((int)(20 + 40 * mid), 10, 80);
+        int gw = clamp((int)(w * (0.45f + 0.45f * bass)), 40, w);
+        box(a, x + (w - gw) / 2, y + h - 5, gw, 5, 2, PAINT(ACCENT_INK, a1));
+        box(a, x + w / 8, y + h - 2, w * 3 / 4, 2, 1, PAINT(ACCENT_INK, a2));
+    }
+}
 static int seek_width(int w) { return clamp(w - 850, 200, 360); }
 static void timeline(struct app *a, int x, int y) {
     int bw = seek_width(ui_coord(a, a->width / a->scale)), left = x - bw / 2, mid = y + 25;
@@ -936,19 +998,21 @@ static void timeline(struct app *a, int x, int y) {
         lift = fmaxf(lift, hover);
     }
     int th = 2 + (int)lroundf(2 * lift), top = mid - th / 2;
+    uint32_t bar_col = a->controls && a->controls->view.cider_progress_accent ? LIME : WHITE;
     box(a, left, top, bw, th, 0, RULE_STRONG);
     if (a->duration > 0) {
         int fill = (int)lround(fmin(1, fmax(0, shown / a->duration)) * bw);
-        box(a, left, top, fill, th, 0, LIME);
+        box(a, left, top, fill, th, 0, bar_col);
         int mh = 6 + (int)lroundf(6 * lift);
-        box(a, left + fill - 1, mid - mh / 2, 2, mh, 0, LIME);
+        box(a, left + fill - 1, mid - mh / 2, 2, mh, 0, bar_col);
     }
 }
 // Only time and the played fraction changed. This strip is entirely inside
 // the flat center of the deck. Keep the cached controls, hit map and lenses.
 static bool words_shown(const struct app *a, int w, int h);
 bool compose_progress(struct app *a, int32_t region[4]) {
-    if (zoom(a) != 100) return false;
+    if (zoom(a) != 100 || top_lcd_mode(a) || (a->controls && a->controls->view.cider_bar_vis != 0))
+        return false;
     int sc = a->scale, w = a->width / sc, h = a->height / sc;
     if (w < 820 || h < 632 || a->controls->sheet != HIDDEN || a->mini) return false;
     // Each second's tick redraws the lyrics too, which is how they notice
@@ -1096,6 +1160,7 @@ static bool quality(struct app *a, char *out, size_t n) {
     return true;
 }
 static void deck(struct app *a, int w, int h) {
+    if (top_lcd_mode(a)) return;
     int x = w / 2, y = h - 70, cy = y - 2;
     const struct preferences *p = &a->controls->view;
     // Floating Liquid Glass deck scales independently from sharp (0%) to full pill (100%).
@@ -1148,6 +1213,10 @@ static void deck(struct app *a, int w, int h) {
     tool(a, x + 102, cy, ICON_REPEAT, a->repeat ? LIME : GRAY, REPEAT, 0);
     if (a->repeat == REPEAT_ONE) text(a, x + 111, cy - 4, 13, 10, LIME, "1", true);
     timeline(a, x, y + 10);
+    if (p->cider_bar_vis) {
+        int vw = seek_width(w);
+        player_visualizer(a, x - vw / 2, y + 12, vw, 18);
+    }
     if (a->duration > 0) reg(a, x - seek_width(w) / 2, y + 24, seek_width(w), 22, SEEK, 0);
     int z = w - 62, bar = w < 986 ? 58 : 85;
     tool(a, z, y + 12, ICON_MINI, WHITE, COMMAND, CMD_MINI);
@@ -1370,7 +1439,7 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
     reg(a, x, y, size, size, op, arg);
 }
 static void compact_sidebar(struct app *a, int h) {
-    int sw = side_width(a, 0), bottom = h - 112, cx = 12 + sw / 2;
+    int sw = side_width(a, 0), bottom = h - foot_reserve(a), cx = 12 + sw / 2;
     int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     // Search opens as a round button.
@@ -1421,7 +1490,7 @@ static void sidebar(struct app *a, int w, int h) {
         compact_sidebar(a, h);
         return;
     }
-    int sw = side_width(a, w), bottom = h - 112, left = 24, width = sw - 24;
+    int sw = side_width(a, w), bottom = h - foot_reserve(a), left = 24, width = sw - 24;
     int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     if (sw - 2 * sr >= 16) accent_bar(a, 12 + sr, 12, clamp(sw - 2 * sr, 0, 54));
@@ -1514,6 +1583,83 @@ static int capsule(struct app *a, int x, int y, const struct control *c, int n) 
              c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
     return width;
 }
+// Cider Mojave Top AMPLCD player fused with Pear's Japanese Editorial + Liquid Glass style.
+static void mojave_lcd(struct app *a, int x, int y, int w) {
+    const struct preferences *p = &a->controls->view;
+    int h = 48;
+    int r = a->glass ? glass(a, x, y, w, h, 14, PLAYER_FILL) : 4;
+    if (!a->glass) {
+        box(a, x, y, w, h, r, PAINT(PLAYER_FILL, 240));
+        ring(a, x, y, w, h, r, 1, RULE_STRONG);
+    }
+    if (w - 2 * r >= 24) accent_bar(a, x + r, y, clamp(w / 6, 28, 54));
+    bool idle = !a->have_song && !a->pending && !a->tabs[QUEUE].n;
+    int cy = y + h / 2;
+    // Left transport cluster
+    int tx = x + 16;
+    if (w >= 500) {
+        tool(a, tx + 10, cy, ICON_SHUFFLE, a->shuffle ? LIME : GRAY, SHUFFLE, 0);
+        tx += 30;
+    }
+    tool(a, tx + 10, cy, ICON_PREVIOUS, idle ? GRAY : WHITE, PREV, 0);
+    knob(a, tx + 42, cy, 32, idle ? PAINT(TEXT_INK, 46) : LIME);
+    icon(a, tx + 42, cy, 16, a->playing ? ICON_PAUSE : ICON_PLAY, idle ? GRAY : on_accent(LIME));
+    reg(a, tx + 26, cy - 16, 32, 32, PLAY, 0);
+    tool(a, tx + 74, cy, ICON_NEXT, idle ? GRAY : WHITE, NEXT, 0);
+    int left_end = tx + 94;
+    if (w >= 540) {
+        tool(a, left_end + 8, cy, ICON_REPEAT, a->repeat ? LIME : GRAY, REPEAT, 0);
+        left_end += 28;
+    }
+    // Right compact volume + mini cluster
+    int right_start = x + w - 16;
+    if (w >= 460) {
+        int bar = 56;
+        int vx = right_start - bar;
+        box(a, vx, cy - 2, bar, 4, 2, EDGE);
+        int vol = (int)round(a->volume * bar);
+        box(a, vx, cy - 2, vol, 4, 2, LIME);
+        knob(a, vx + vol, cy, 8, LIME);
+        reg(a, vx, cy - 12, bar, 24, VOLUME, 0);
+        tool(a, vx - 18, cy, a->volume ? ICON_VOLUME : ICON_MUTED, WHITE, COMMAND, CMD_MUTE);
+        right_start = vx - 38;
+    }
+    // Center editorial LCD plate (artwork + title/artist + live scrubber + visualizer)
+    int lx = left_end + 6, lw = right_start - lx;
+    if (lw < 120) return;
+    box(a, lx, y + 5, lw, h - 10, 3, PAINT(TEXT_INK, a->glass ? 12 : 18));
+    ring(a, lx, y + 5, lw, h - 10, 3, 1, RULE_SOFT);
+    if (a->have_song)
+        art(a, &a->current, lx + 4, y + 8, 32, -1);
+    else {
+        box(a, lx + 4, y + 8, 32, 32, 2, PAINT(TEXT_INK, 18));
+        icon(a, lx + 20, y + 24, 15, ICON_MUSIC, GRAY);
+    }
+    int info_x = lx + 44, info_w = lw - 52;
+    if (p->cider_bar_vis && info_w > 120) {
+        player_visualizer(a, info_x, y + 8, info_w, 26);
+    }
+    double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+    char ts[16];
+    stamp(ts, shown);
+    if (a->have_song) {
+        text(a, info_x, y + 21, info_w - 42, 13, WHITE, a->current.name, true);
+        text(a, info_x, y + 35, info_w - 42, 11, GRAY, a->current.artist, false);
+        text_tab(a, lx + lw - 40, y + 22, 36, 11, GRAY, ts, false);
+        reg(a, lx + 4, y + 8, lw - 8, 26, COMMAND, CMD_DETAILS);
+    } else {
+        text(a, info_x, y + 28, info_w, 13, GRAY, "Not playing · Mojave LCD", false);
+    }
+    // Hairline scrubber along bottom edge of LCD plate
+    int sy = y + h - 8, sx = lx + 4, sw = lw - 8;
+    uint32_t bar_col = p->cider_progress_accent ? LIME : WHITE;
+    box(a, sx, sy, sw, 2, 0, RULE_STRONG);
+    if (a->duration > 0) {
+        int fill = (int)lround(fmin(1, fmax(0, shown / a->duration)) * sw);
+        box(a, sx, sy, fill, 2, 0, bar_col);
+        reg(a, sx, sy - 6, sw, 14, SEEK, 0);
+    }
+}
 static void toolbar(struct app *a, int w, int x) {
     reg(a, 0, 0, w, 76, TITLEBAR, 0);
     struct controls *c = a->controls;
@@ -1540,7 +1686,13 @@ static void toolbar(struct app *a, int w, int x) {
     }
     int width = n * 36 + 8;
     capsule(a, right - width, 20, tools, n);
-    if (a->hide_side || a->mini) {
+    if (top_lcd_mode(a)) {
+        int s = l + used + 12, room = right - width - 12 - s;
+        if (room >= 320) {
+            int lw = clamp(room, 320, 620);
+            mojave_lcd(a, s + (room - lw) / 2, 14, lw);
+        }
+    } else if (a->hide_side || a->mini) {
         int s = l + used + 12, room = right - width - 12 - s;
         if (room >= 36) search(a, s, 20, clamp(room, 36, 300), true);
     }
@@ -1829,13 +1981,127 @@ static void thumb_bar(struct app *a, int x, int top, int height, int thumb, int 
     int at = top + (height - thumb) * clamp(offset, 0, maximum) / maximum + (offset > maximum ? thumb - size : 0);
     box(a, x, at, width, size, 1, color);
 }
+// Japanese Editorial Home Bento Dashboard (Cider appleMusic.home.layoutMode = "bento").
+static void discover_bento(struct app *a, int x, int end, int h) {
+    struct list *l = &a->tabs[DISCOVER];
+    int w = end - x, top = 78, bottom = h - (foot_reserve(a) + 28);
+    struct graphics *g = a->ui;
+    g->clip_top = top;
+    g->clip_bottom = bottom;
+    int y = top + 6;
+    // 00 · Editorial Bento Header
+    time_t now = time(NULL);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    const char *greet = tm_now.tm_hour < 12 ? "Good morning" : tm_now.tm_hour < 18 ? "Good afternoon" : "Good evening";
+    accent_bar(a, x, y, 56);
+    text_tab(a, x, y + 18, 130, 10, LIME, "00 · HOME BENTO", true);
+    text(a, x, y + 48, w - 160, a->controls->view.small_titles ? 24 : 30, WHITE, greet, true);
+    char meta[48];
+    snprintf(meta, sizeof meta, "%d TRACKS · TOP CHART", l->n);
+    text_tab(a, end - 156, y + 46, 156, 11, GRAY, meta, false);
+    rule_h(a, x, y + 58, w, RULE_SOFT);
+    y += 70;
+    // Row 1: 8-col Featured Hero Bento Card + 4-col stacked editorial Bento tiles
+    int gap = 14;
+    int hero_w = w >= 720 ? (w - gap) * 66 / 100 : w;
+    int side_w = w - hero_w - gap;
+    int row1_h = clamp((bottom - y) * 44 / 100, 186, 256);
+    int r = a->glass ? clamp(8 * a->roundness / 50, 2, 16) : 2;
+    // Left Hero Tile
+    box(a, x, y, hero_w, row1_h, r, PAINT(TEXT_INK, a->glass ? 12 : 16));
+    ring(a, x, y, hero_w, row1_h, r, 1, RULE_STRONG);
+    accent_bar(a, x + r, y, 64);
+    if (l->n > 0) {
+        int asz = clamp(row1_h - 32, 112, 196);
+        art(a, &l->songs[0], x + 16, y + (row1_h - asz) / 2, asz, 0);
+        int tx = x + 32 + asz, tw = hero_w - asz - 48;
+        text_tab(a, tx, y + 34, tw, 11, LIME, "01 · FEATURED PICK", true);
+        text(a, tx, y + 66, tw, 24, WHITE, l->songs[0].name, true);
+        text(a, tx, y + 92, tw, 15, GRAY, l->songs[0].artist, false);
+        int by = y + row1_h - 50;
+        box(a, tx, by, 92, 34, 2, LIME);
+        icon(a, tx + 22, by + 17, 15, ICON_PLAY, on_accent(LIME));
+        text(a, tx + 38, by + 22, 48, 13, on_accent(LIME), "Play", true);
+        reg(a, tx, by, 92, 34, ROW, 0);
+        tool(a, tx + 116, by + 17, ICON_HEART, l->songs[0].favorite ? LIME : WHITE, COMMAND, CMD_HEART);
+        tool(a, tx + 150, by + 17, ICON_DOWNLOAD, GRAY, SAVE_COPY, 0);
+    }
+    // Right 4-col Stacked Bento Tiles
+    if (side_w >= 210) {
+        int sx = x + hero_w + gap;
+        int t1_h = (row1_h - gap) / 2, t2_h = row1_h - gap - t1_h;
+        // Tile 02 · Quick Launch 2x2 Grid
+        box(a, sx, y, side_w, t1_h, r, PAINT(TEXT_INK, a->glass ? 10 : 14));
+        ring(a, sx, y, side_w, t1_h, r, 1, RULE_SOFT);
+        accent_bar(a, sx + r, y, 42);
+        text_tab(a, sx + 14, y + 22, side_w - 28, 10, GRAY, "02 · QUICK LAUNCH", true);
+        static const struct { const char *name; enum icon_id ic; enum page pg; } qtiles[4] = {
+            {"Top 50", ICON_CHART, TOP}, {"Radio", ICON_RADIO, RADIO},
+            {"Favorites", ICON_HEART, FAVORITES}, {"History", ICON_HISTORY, HISTORY}
+        };
+        int cw = (side_w - 36) / 2, ch = clamp((t1_h - 38) / 2, 24, 34);
+        for (int i = 0; i < 4; i++) {
+            int cx = sx + 14 + (i % 2) * (cw + 8), cy = y + 30 + (i / 2) * (ch + 6);
+            box(a, cx, cy, cw, ch, 2, PAINT(TEXT_INK, 14));
+            ring(a, cx, cy, cw, ch, 2, 1, RULE_SOFT);
+            icon(a, cx + 16, cy + ch / 2, 13, qtiles[i].ic, LIME);
+            text(a, cx + 30, cy + ch / 2 + 4, cw - 34, 12, WHITE, qtiles[i].name, true);
+            reg(a, cx, cy, cw, ch, TAB, qtiles[i].pg);
+        }
+        // Tile 03 · Now / Up Next
+        int y2 = y + t1_h + gap;
+        box(a, sx, y2, side_w, t2_h, r, PAINT(TEXT_INK, a->glass ? 10 : 14));
+        ring(a, sx, y2, side_w, t2_h, r, 1, RULE_SOFT);
+        accent_bar(a, sx + r, y2, 42);
+        const struct song *pick = a->have_song ? &a->current : (l->n > 1 ? &l->songs[1] : NULL);
+        text_tab(a, sx + 14, y2 + 22, side_w - 28, 10, LIME,
+                 a->have_song ? "03 · NOW PLAYING" : "03 · UP NEXT", true);
+        if (pick) {
+            int sz = clamp(t2_h - 40, 38, 56);
+            art(a, pick, sx + 14, y2 + 30, sz, 1);
+            text(a, sx + 24 + sz, y2 + 48, side_w - sz - 36, 13, WHITE, pick->name, true);
+            text(a, sx + 24 + sz, y2 + 66, side_w - sz - 36, 11, GRAY, pick->artist, false);
+            reg(a, sx, y2, side_w, t2_h, a->have_song ? COMMAND : ROW, a->have_song ? CMD_DETAILS : 1);
+        }
+    }
+    // Row 2: 04 · Editorial Bento Album Shelf
+    y += row1_h + 22;
+    rule_h(a, x, y - 8, w, RULE_SOFT);
+    accent_bar(a, x, y - 8, 56);
+    text_tab(a, x, y + 18, 30, 12, LIME, "04", true);
+    text(a, x + 28, y + 18, w - 160, 22, WHITE, "Top songs", true);
+    text(a, end - 92, y + 15, 84, 12, GRAY, "SEE ALL 50", true);
+    reg(a, end - 112, y - 2, 112, 30, TAB, TOP);
+    y += 32;
+    int num = clamp(w / 158, 4, 8);
+    int size = clamp((w - (num - 1) * 12) / num, 92, clamp(bottom - y - 54, 92, 188));
+    int sgap = num > 1 ? (w - size * num) / (num - 1) : 0;
+    for (int i = 0; i < num && i + 1 < l->n; i++) {
+        int j = 1 + i, left = x + i * (size + sgap);
+        struct song *song = &l->songs[j];
+        art(a, song, left, y, size, j);
+        char idx[8];
+        snprintf(idx, sizeof idx, "%02d", j + 1);
+        box(a, left + 6, y + 6, 22, 16, 1, RGBA(14, 14, 18, 210));
+        text_tab(a, left + 9, y + 18, 18, 10, LIME, idx, true);
+        reg(a, left, y, size, size + 46, ROW, j);
+        text(a, left, y + size + 20, size - 22, 13, WHITE, song->name, true);
+        text(a, left, y + size + 36, size - 6, 11, GRAY, song->artist, false);
+    }
+    g->clip_top = g->clip_bottom = 0;
+}
 static void discover(struct app *a, int x, int end, int h) {
+    if (a->controls && a->controls->view.cider_home_layout == 1) {
+        discover_bento(a, x, end, h);
+        return;
+    }
     struct list *l = &a->tabs[DISCOVER];
     int w = end - x, target = clamp((int)((h - 191) * .302f), 145, 229);
     int num = clamp((w + 12 + target / 2) / target, 4, 10);
     // Keep the album captions above the status line even at minimum window
     // size. At enlarged zoom the shortest view can reveal them by scrolling.
-    int top = 78, bottom = h - 140, heading = top + 47;
+    int top = 78, bottom = h - (foot_reserve(a) + 28), heading = top + 47;
     int room = bottom - heading - 23 - 50;
     int size = clamp((w - (num - 1) * 12) / num, 86, clamp(room - 178, 86, 260));
     int gap = (w - size * num) / (num - 1);
@@ -4281,7 +4547,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
     return moving;
 }
 static void words_panel(struct app *a, int w, int h, bool docked) {
-    int width = words_width(w), x = w - 12 - width, y = BAR, height = h - 112 - BAR;
+    int width = words_width(w), x = w - 12 - width, y = BAR, height = h - foot_reserve(a) - BAR;
     int wr = a->glass ? clamp(16 * a->roundness / 50, 0, 32) : 2;
     if (!docked) {
         // Over the page: hide what is underneath and take its clicks.
@@ -4304,36 +4570,77 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
     if (lyric_column(a, x + pad, y + 8, width - 2 * pad, height - 16, size, false, true) && a->motion)
         a->motion->next = true;
 }
-// Full-window lyrics over the song's own colour, with the artwork, the
-// time and the transport beside them.
+// Full-window lyrics with Cider v4.1.0 Immersive modes (Mesh / Artwork / Minimal / Spectrum Deck)
+// styled in Japanese Editorial + Liquid Glass.
+static void immersive_spectrum_deck(struct app *a, int w, int h) {
+    int bands = 24;
+    int deck_w = clamp(w - 128, 320, 1080), dx = (w - deck_w) / 2;
+    int horizon = h - 76;
+    int max_h = clamp(h / 8, 52, 104);
+    // Editorial perspective horizon grid
+    for (int r = 0; r < 3; r++) {
+        int gy = horizon + 12 + r * 20;
+        if (gy < h - 6) rule_h(a, dx - r * 14, gy, deck_w + r * 28, PAINT(TEXT_INK, 26 - r * 6));
+    }
+    rule_h(a, dx, horizon, deck_w, PAINT(ACCENT_INK, 120));
+    int gap = 6, bw = clamp((deck_w - (bands - 1) * gap) / bands, 6, 36);
+    int total = bands * bw + (bands - 1) * gap, sx = (w - total) / 2;
+    for (int i = 0; i < bands; i++) {
+        float v = vis_band(a, i, bands);
+        int bh = clamp((int)lroundf(v * max_h), 4, max_h);
+        int bx = sx + i * (bw + gap);
+        // Main spectrum column + bright editorial peak-hold cap
+        box(a, bx, horizon - bh, bw, bh, 1, PAINT(ACCENT_INK, 130));
+        box(a, bx, horizon - bh - 5, bw, 3, 0, LIME);
+        // Mirrored translucent reflection below horizon
+        int rh = clamp(bh * 45 / 100, 3, 52);
+        box(a, bx, horizon + 3, bw, rh, 1, PAINT(ACCENT_INK, 44));
+    }
+}
 static void immersive(struct app *a, int w, int h, float shade, float reveal) {
     const uint32_t imm_white = RGBA(255, 255, 255, 255);
     const uint32_t imm_muted = RGBA(255, 255, 255, 175);
     const uint32_t imm_track = RGBA(255, 255, 255, 56);
-    int veil = (int)lroundf(255 * shade * (1 - reveal) + 64 * reveal);
+    int bg_mode = a->controls ? clamp(a->controls->view.cider_imm_bg, 0, 3) : 0;
+    int base_veil = bg_mode == 2 ? 236 : bg_mode == 3 ? 210 : 64;
+    int veil = (int)lroundf(255 * shade * (1 - reveal) + base_veil * reveal);
     box(a, 0, 0, w, h, 0, RGBA(6, 6, 8, veil));
     reg(a, 0, 0, w, h, PANEL_BLOCK, 0);
     reg(a, 0, 0, w, 64, TITLEBAR, 0);
+    // Editorial mode index stamp at top-left
+    static const char *const imm_tags[4] = {"IMMERSIVE · MESH", "IMMERSIVE · ARTWORK",
+                                            "IMMERSIVE · MINIMAL", "IMMERSIVE · SPECTRUM DECK"};
+    accent_bar(a, 44, 24, 48);
+    text_tab(a, 44, 42, 240, 10, LIME, imm_tags[bg_mode], true);
     tool(a, w - 45, 43, ICON_CLOSE, imm_white, DISMISS, 0);
     if (!a->have_song) return;
+    if (bg_mode == 3) immersive_spectrum_deck(a, w, h);
     // With no lyrics to show, and Preferences saying to hide them, the
     // song takes the middle of the window.
     bool alone = a->controls->view.hide_empty && !lyrics_count(a);
     bool beside = w >= 900 || alone;
-    int lx = 64, lw = w - 128, ly = 84, lh = h - 124;
+    int lx = 64, lw = w - 128, ly = 84, lh = h - (bg_mode == 3 ? 240 : 124);
     if (beside) {
         int column = alone ? w - 48 : w * 42 / 100;
-        int s = clamp(h * 46 / 100 < column - 96 ? h * 46 / 100 : column - 96, 180, 520);
-        int left = column / 2 + 24 - s / 2, top = (h - s) / 2 - 70;
+        int max_s = bg_mode == 1 ? 540 : bg_mode == 2 ? 420 : 520;
+        int s = clamp(h * 44 / 100 < column - 96 ? h * 44 / 100 : column - 96, 180, max_s);
+        int left = column / 2 + 24 - s / 2, top = (h - s) / 2 - (bg_mode == 3 ? 110 : 70);
+        if (bg_mode == 1) {
+            // Solarium editorial matte plate framing the cover
+            box(a, left - 14, top - 14, s + 28, s + 28, 4, RGBA(255, 255, 255, 18));
+            ring(a, left - 14, top - 14, s + 28, s + 28, 4, 1, RGBA(255, 255, 255, 72));
+            accent_bar(a, left - 14, top - 14, 68);
+        }
         art(a, &a->current, left, top, s, -1);
         int ty = top + s + 40;
         text(a, left, ty, s, 24, imm_white, a->current.name, true);
         text(a, left, ty + 28, s, 17, imm_muted, a->current.artist, false);
         int by = ty + 52;
         double shown = lyric_clock(a);
+        uint32_t bar_col = a->controls && a->controls->view.cider_progress_accent ? LIME : imm_white;
         box(a, left, by, s, 4, 2, imm_track);
         if (a->duration > 0) {
-            box(a, left, by, (int)lround(fmin(1, fmax(0, shown / a->duration)) * s), 4, 2, imm_white);
+            box(a, left, by, (int)lround(fmin(1, fmax(0, shown / a->duration)) * s), 4, 2, bar_col);
             reg(a, left, by - 8, s, 20, SEEK, 0);
         }
         char l[16], r[16];
@@ -4347,16 +4654,17 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         icon(a, cx, cy, 24, a->playing ? ICON_PAUSE : ICON_PLAY, RGBA(10, 10, 12, 255));
         reg(a, cx - 26, cy - 26, 52, 52, PLAY, 0);
         tool(a, cx + 66, cy, ICON_NEXT, imm_white, NEXT, 0);
+        if (bg_mode == 1) box(a, column + 14, 72, 1, h - 144, 0, RGBA(255, 255, 255, 36));
         lx = column + 40;
         lw = w - lx - 72;
-        ly = 40;
-        lh = h - 80;
+        ly = 56;
+        lh = h - (bg_mode == 3 ? 220 : 96);
         if (alone) return;
     } else {
         text(a, 64, 52, w - 160, 20, imm_white, a->current.name, true);
         text(a, 64, 74, w - 160, 15, imm_muted, a->current.artist, false);
         ly = 100;
-        lh = h - 140;
+        lh = h - (bg_mode == 3 ? 240 : 140);
     }
     if (!lyrics_count(a)) {
         text(a, lx, ly + lh / 3, lw, 26, imm_white, "No lyrics for this song", true);
@@ -4852,7 +5160,7 @@ static void tracks(struct app *a, int x, int end, int h) {
     }
     bool compact = a->controls->view.compact;
     int stride = compact ? 48 : 60, top = start - (compact ? 1 : 6);
-    a->visible = clamp((h - top - 140) / stride, 1, 16);
+    a->visible = clamp((h - top - (foot_reserve(a) + 28)) / stride, 1, 16);
     int extra = clamp(l->n - a->visible, 0, CAP);
     l->first = clamp(l->first, 0, extra);
     int maximum = extra * stride;
@@ -4986,6 +5294,7 @@ void compose(struct app *a) {
     frame_clock_ready = false;
     lyrics_col_drawn = false;
     pick_accent(a);
+    if (a->controls && a->controls->view.cider_home_layout == 1) a->ui->spot.height = 0;
     clear_overlay(a);
     a->count = 0;
     a->nhits = 0;
@@ -5023,9 +5332,10 @@ void compose(struct app *a) {
             if (status && *status &&
                 !(a->page == PREFS_PAGE &&
                   (!strcmp(status, "Apple Music") || !strcmp(status, "Offline mode")))) {
-                box(a, x - 4, h - 139, end - x + 8, 28, 2, PAINT(PANEL_FILL, 240));
-                ring(a, x - 4, h - 139, end - x + 8, 28, 2, 1, RULE_SOFT);
-                text(a, x + 7, h - 120, end - x - 18, 13, GRAY, status, false);
+                int sy = h - (foot_reserve(a) + 27);
+                box(a, x - 4, sy, end - x + 8, 28, 2, PAINT(PANEL_FILL, 240));
+                ring(a, x - 4, sy, end - x + 8, 28, 2, 1, RULE_SOFT);
+                text(a, x + 7, sy + 19, end - x - 18, 13, GRAY, status, false);
             }
         }
         if (words_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS) words_panel(a, w, h, docked);
