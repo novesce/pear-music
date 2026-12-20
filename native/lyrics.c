@@ -67,10 +67,10 @@ struct lyrics {
     bool quiet, searched; // an automatic lookup; its search fallback was sent
     bool lyricsplus, lp_tried;
     bool apple, apple_words; // Apple's lyrics are on their way, word timing first
-    bool from_copy;          // reading a kept copy of Apple's lyrics
+    unsigned char from_copy; // which kept copy is being read: KEPT_APPLE or KEPT_LP
     unsigned char find;      // the next place to look for this song's lyrics
     unsigned apple_revision;
-    char apple_id[24], source[32], copy[PATH_MAX];
+    char apple_id[24], source[32], copy[PATH_MAX], lp_copy[PATH_MAX];
     int head[MAX_CUES]; // the first cue of each shown line
     struct {
         char title[240], artist[192], album[192];
@@ -806,12 +806,15 @@ static bool schedule(struct app *a, const char *path, bool manual) {
     l->manual = manual;
     return l->reading;
 }
-// Where a song's lyrics come from, best first. Apple Music's own lyrics win
-// over anything else: a kept copy of them, then Apple itself, word by word
-// before line by line. Only when Apple has none do a file beside the song,
-// an older saved copy, LyricsPlus and LRCLIB follow. When a kept or Apple
-// copy is line-synced or static, LyricsPlus is still tried to upgrade it.
-enum { FIND_COPY, FIND_APPLE, FIND_LRC, FIND_TTML, FIND_SAVED, FIND_LYRICSPLUS, FIND_LRCLIB, FIND_DONE };
+// Where a song's lyrics come from, best first. A kept copy of LyricsPlus
+// word timing comes first: it was kept only after it matched Apple's lines,
+// or when Apple had none. Apple Music's own lyrics win over anything else:
+// a kept copy of them, then Apple itself, word by word before line by line.
+// Only when Apple has none do a file beside the song, an older saved copy,
+// LyricsPlus and LRCLIB follow. When a kept or Apple copy is line-synced or
+// static, LyricsPlus is still tried to upgrade it.
+enum { FIND_LP_COPY, FIND_COPY, FIND_APPLE, FIND_LRC, FIND_TTML, FIND_SAVED, FIND_LYRICSPLUS, FIND_LRCLIB, FIND_DONE };
+enum { KEPT_APPLE = 1, KEPT_LP };
 // Apple's lyrics are kept three days, as Spicy Lyrics keeps them.
 enum { COPY_SECONDS = 3 * 24 * 3600 };
 static bool apple_start(struct app *a);
@@ -829,25 +832,30 @@ static bool sidecar(struct app *a, const char *ext) {
     strcpy(name + (dot - path), ext);
     return schedule(a, name, false);
 }
+// Reads a kept copy younger than three days; an older one is removed.
+static bool kept(struct app *a, const char *path, unsigned char kind) {
+    struct stat st;
+    if (!*path || lstat(path, &st) || !S_ISREG(st.st_mode)) return false;
+    if (time(NULL) - st.st_mtime > COPY_SECONDS) {
+        unlink(path);
+        return false;
+    }
+    if (!schedule(a, path, false)) return false;
+    a->lyrics->from_copy = kind;
+    return true;
+}
 static void find_next(struct app *a) {
     struct lyrics *l = a->lyrics;
     if (!l || !*l->key || l->edited || l->sheet->n) return;
     const struct song *s = &a->current;
     while (l->find < FIND_DONE) {
         switch (l->find++) {
-        case FIND_COPY: {
-            struct stat st;
-            if (!*l->copy || lstat(l->copy, &st) || !S_ISREG(st.st_mode)) break;
-            if (time(NULL) - st.st_mtime > COPY_SECONDS) {
-                unlink(l->copy);
-                break;
-            }
-            if (schedule(a, l->copy, false)) {
-                l->from_copy = true;
-                return;
-            }
+        case FIND_LP_COPY:
+            if (kept(a, l->lp_copy, KEPT_LP)) return;
             break;
-        }
+        case FIND_COPY:
+            if (kept(a, l->copy, KEPT_APPLE)) return;
+            break;
         case FIND_APPLE:
             if (apple_start(a)) return;
             break;
@@ -890,33 +898,36 @@ void lyrics_track(struct app *a) {
         a->have_song && !s->video && (catalog || s->path) ? (catalog ? s->id : s->path) : "";
     if (!strcmp(value, l->key)) return;
     COPY(l->key, value);
-    l->pending = l->edited = l->from_copy = l->lyricsplus = l->lp_tried = false;
+    l->pending = l->edited = l->lyricsplus = l->lp_tried = false;
+    l->from_copy = 0;
     ++l->revision;
     l->stale = l->reading;
-    l->next[0] = l->cache[0] = l->copy[0] = l->source[0] = 0;
-    l->find = FIND_COPY;
+    l->next[0] = l->cache[0] = l->copy[0] = l->lp_copy[0] = l->source[0] = 0;
+    l->find = FIND_LP_COPY;
     clear(l->sheet);
     l->groups = 0;
     a->dirty = true;
     if (!*value) return;
     kept_path(a, l->cache, sizeof l->cache, catalog ? "catalog" : "source", value, ".lrc");
-    if (apple_song(s)) kept_path(a, l->copy, sizeof l->copy, "apple", s->id, ".ttml");
+    if (apple_song(s)) {
+        kept_path(a, l->copy, sizeof l->copy, "apple", s->id, ".ttml");
+        kept_path(a, l->lp_copy, sizeof l->lp_copy, "lyricsplus", s->id, ".ttml");
+    }
     find_next(a);
 }
-// Keeps Apple's lyrics for the song, written whole before they replace an
-// older copy, so a reader never sees half a file.
-static void keep_copy(struct app *a, const char *ttml, size_t n) {
-    struct lyrics *l = a->lyrics;
-    if (!*l->copy) return;
+// Keeps lyrics for the song, written whole before they replace an older
+// copy, so a reader never sees half a file.
+static void keep_copy(struct app *a, const char *path, const char *ttml, size_t n) {
+    if (!*path) return;
     char dir[PATH_MAX], temp[PATH_MAX + 8];
     if (snprintf(dir, sizeof dir, "%s/lyrics", a->root) >= (int)sizeof dir) return;
     mkdir(dir, 0700);
-    if (snprintf(temp, sizeof temp, "%s.part", l->copy) >= (int)sizeof temp) return;
+    if (snprintf(temp, sizeof temp, "%s.part", path) >= (int)sizeof temp) return;
     FILE *f = fopen(temp, "wx");
     if (!f) return;
     bool ok = fwrite(ttml, 1, n, f) == n;
     ok &= fclose(f) == 0;
-    if (!ok || rename(temp, l->copy)) unlink(temp);
+    if (!ok || rename(temp, path)) unlink(temp);
 }
 // Removes every kept copy of lyrics and looks up the song in play again.
 int lyrics_forget(struct app *a) {
@@ -1037,16 +1048,21 @@ void lyrics_event(struct app *a, uint64_t tag, int result) {
             if (!*l->next) return;
             if (schedule(a, l->next, l->manual)) return;
             if (l->manual) note(a, "Could not open that lyric file.");
+        } else if (result > 0 && l->from_copy == KEPT_APPLE &&
+                   memmem(l->input, (size_t)result, "lyricsplus", 10)) {
+            // LyricsPlus words were once kept as Apple's, unchecked: such a
+            // copy is dropped and Apple asked again.
+            unlink(l->copy);
         } else if (result > 0 && read_any(l->temp, l->input, (size_t)result)) {
             struct sheet *old = l->sheet;
             l->sheet = l->temp;
             l->temp = old;
             index_lines(l);
             l->edited = false;
-            bool was_copy = l->from_copy;
-            if (was_copy) COPY(l->source, "Apple Music");
+            unsigned char was_copy = l->from_copy;
+            if (was_copy) COPY(l->source, was_copy == KEPT_LP ? "LyricsPlus" : "Apple Music");
             else l->source[0] = 0;
-            l->from_copy = false;
+            l->from_copy = 0;
             a->dirty = true;
             if (l->manual) {
                 note(a, "Loaded timed lyrics.");
@@ -1060,7 +1076,7 @@ void lyrics_event(struct app *a, uint64_t tag, int result) {
             note(a, "Choose UTF-8 lyrics with timestamps such as [00:12.34] Words.");
             return;
         }
-        l->from_copy = false;
+        l->from_copy = 0;
         find_next(a);
     }
 }
@@ -1112,7 +1128,7 @@ static void apple_done(void *opaque, json_t *page) {
             l->temp = old;
             index_lines(l);
             COPY(l->source, "Apple Music");
-            keep_copy(a, json_string_value(value), n);
+            keep_copy(a, l->copy, json_string_value(value), n);
             a->dirty = true;
             if (l->sheet->mode != LYRIC_SYLLABLE && auto_lyrics(a) && !l->lp_tried)
                 lyricsplus_start(a, fetch, true);
@@ -1224,6 +1240,60 @@ static bool matches(json_t *obj, const char *key, const char *expected) {
     return s && field(value, sizeof value, s) && !strcasecmp(expected, value);
 }
 static json_t *best(json_t *list, const struct lyrics *l);
+// LyricsPlus may take a song's word timing from another source than the
+// lines it would replace, and some are far off. Its words replace timed
+// lines only when they agree: the opening letters of each line are found
+// among the words, in order, and four in five of those start within a
+// second of the line. Letters and digits are compared, lower case, with
+// other UTF-8 bytes as they are, so spacing and punctuation do not count.
+enum { FOLD_BYTES = 65536, NEEDLE = 16, LOOK_AHEAD = 1024, AGREE_MS = 1000 };
+static size_t fold(char *out, size_t cap, const char *s, size_t n) {
+    size_t k = 0;
+    for (size_t i = 0; i < n && k < cap; ++i) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch >= 0x80 || isalnum(ch)) out[k++] = (char)(ch < 0x80 ? tolower(ch) : ch);
+    }
+    return k;
+}
+static bool agrees(const struct sheet *lines, const struct sheet *words) {
+    char *text = malloc(FOLD_BYTES);
+    int *ms = malloc(FOLD_BYTES * sizeof *ms);
+    bool ok = false;
+    if (!text || !ms) goto done;
+    size_t n = 0;
+    for (int i = 0; i < words->n; ++i) {
+        const struct cue *c = &words->lines[i];
+        for (unsigned j = 0; j < c->count; ++j) {
+            const struct lyric_word *w = &words->marks[c->first + j];
+            size_t k = fold(text + n, FOLD_BYTES - n, words->words + c->offset + w->at, w->len);
+            for (size_t m = 0; m < k; ++m) ms[n + m] = w->ms;
+            n += k;
+        }
+    }
+    int tried = 0, found = 0, close = 0;
+    size_t from = 0;
+    for (int i = 0; i < lines->n; ++i) {
+        const struct cue *c = &lines->lines[i];
+        if (i && c->ms == lines->lines[i - 1].ms) continue; // a translation of the line before
+        const char *s = lines->words + c->offset;
+        char needle[NEEDLE];
+        size_t k = fold(needle, sizeof needle, s, strlen(s));
+        if (k < 4) continue;
+        ++tried;
+        size_t span = n - from < LOOK_AHEAD ? n - from : LOOK_AHEAD;
+        const char *hit = memmem(text + from, span, needle, k);
+        if (!hit) continue;
+        size_t at = (size_t)(hit - text);
+        ++found;
+        close += abs(ms[at] - c->ms) <= AGREE_MS;
+        from = at + k;
+    }
+    ok = tried < 3 || (found * 2 >= tried && close * 5 >= found * 4);
+done:
+    free(text);
+    free(ms);
+    return ok;
+}
 void lyrics_received(struct app *a, unsigned version, const unsigned char *data, size_t len) {
     struct lyrics *l = a->lyrics;
     if (!l || !l->pending || version != l->version) return;
@@ -1264,13 +1334,20 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
                       (!l->sheet->n ||
                        (l->temp->mode == LYRIC_SYLLABLE && l->sheet->mode != LYRIC_SYLLABLE) ||
                        (l->temp->mode == LYRIC_LINE && l->sheet->mode == LYRIC_STATIC));
+        if (accept && l->sheet->n && l->sheet->mode == LYRIC_LINE) {
+            qsort(l->temp->lines, l->temp->n, sizeof *l->temp->lines, compare);
+            if (!agrees(l->sheet, l->temp)) {
+                accept = false;
+                say(a, "LyricsPlus word timing does not match these lyrics. Kept them.");
+            }
+        }
         if (accept) {
             struct sheet *old = l->sheet;
             l->sheet = l->temp;
             l->temp = old;
             index_lines(l);
             COPY(l->source, "LyricsPlus");
-            keep_copy(a, json_string_value(ttml), bytes);
+            if (l->sheet->mode == LYRIC_SYLLABLE) keep_copy(a, l->lp_copy, json_string_value(ttml), bytes);
             a->dirty = true;
             say(a, "Loaded LyricsPlus syllable lyrics.");
         }

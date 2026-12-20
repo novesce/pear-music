@@ -257,6 +257,113 @@ static void lyricsplus_upgrade(const char *dir)
     assert(!closedir(dp) && saw_ttml);
     assert(!unlink(line_ttml));
 }
+// Four made-up lines, one each four seconds from 1 s, timed word by word
+// from shift ms after each line, as a LyricsPlus TTML.
+static const char *const harbor[][5] = {
+    {"Paper", "lanterns", "drift", NULL},
+    {"over", "the", "quiet", "harbor", NULL},
+    {"counting", "every", "light", NULL},
+    {"until", "the", "morning", NULL},
+};
+static void harbor_ttml(char *out, size_t cap, int shift, bool marker)
+{
+    size_t n = (size_t)snprintf(out, cap, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\"%s"
+                                          " itunes:timing=\"Word\"><body><div>",
+                                marker ? " xmlns:lyricsplus=\"urn:test:lyricsplus\"" : "");
+    for (int i = 0; i < 4; ++i) {
+        int ms = 1000 + 4000 * i + shift, end = ms;
+        for (int j = 0; harbor[i][j]; ++j) end += 400;
+        n += (size_t)snprintf(out + n, cap - n, "<p begin=\"%d.%03d\" end=\"%d.%03d\">", ms / 1000, ms % 1000,
+                              end / 1000, end % 1000);
+        for (int j = 0; harbor[i][j]; ++j, ms += 400)
+            n += (size_t)snprintf(out + n, cap - n, "%s<span begin=\"%d.%03d\" end=\"%d.%03d\">%s</span>",
+                                  j ? " " : "", ms / 1000, ms % 1000, (ms + 400) / 1000, (ms + 400) % 1000,
+                                  harbor[i][j]);
+        n += (size_t)snprintf(out + n, cap - n, "</p>");
+    }
+    snprintf(out + n, cap - n, "</div></body></tt>");
+}
+static char *harbor_reply(int shift)
+{
+    char ttml[4096];
+    harbor_ttml(ttml, sizeof ttml, shift, false);
+    json_t *r = json_pack("{s:{s:{s:s,s:s,s:f}},s:s}", "processingTime", "selectedSongMetadata", "title",
+                          "Harbor Lights", "artist", "Invented Band", "duration", 60.0, "ttml", ttml);
+    char *out = json_dumps(r, 0);
+    json_decref(r);
+    assert(out);
+    return out;
+}
+static bool any_lp_get(struct app *app, const char *url, int kind, unsigned version)
+{
+    assert(app == &a && kind == LRC_LOOKUP && version > request);
+    assert(!strncmp(url, "https://lyricsplus.binimum.org/v1/ttml/get?", 43));
+    request = version;
+    return true;
+}
+// LyricsPlus words that start far from the lines they would replace are
+// refused. Words in time replace them and are kept apart from Apple's copy,
+// and a LyricsPlus copy once kept as Apple's is dropped.
+static void lyricsplus_check(const char *dir)
+{
+    char lines[160], lp_copy[256], apple_copy[256], body[1024], legacy[4096];
+    snprintf(lines, sizeof lines, "%s/harbor.ttml", dir);
+    snprintf(lp_copy, sizeof lp_copy, "%s/lyrics/18c4419eec42d8a96f647782349cdf2e3c4191f1d3a6fc2d2e71405ce341a64a.ttml", dir);
+    snprintf(apple_copy, sizeof apple_copy, "%s/lyrics/2a7018bf8f09d8f654e51884d24ba32d726fecaa9304c1fee47c5ad4895926c0.ttml", dir);
+    size_t n = (size_t)snprintf(body, sizeof body, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\""
+                                                   " itunes:timing=\"Line\"><body><div>");
+    for (int i = 0; i < 4; ++i) {
+        n += (size_t)snprintf(body + n, sizeof body - n, "<p begin=\"%d.000\" end=\"%d.500\">", 1 + 4 * i, 3 + 4 * i);
+        for (int j = 0; harbor[i][j]; ++j) n += (size_t)snprintf(body + n, sizeof body - n, "%s%s", j ? " " : "", harbor[i][j]);
+        n += (size_t)snprintf(body + n, sizeof body - n, "</p>");
+    }
+    snprintf(body + n, sizeof body - n, "</div></body></tt>");
+    put(lines, body);
+    const struct song song = {.name = "Harbor Lights", .artist = "Invented Band",
+                              .album = "Harbor Lights - Single", .id = "1900000001"};
+    a.have_song = true;
+    a.current = song;
+    a.duration = 60;
+    lyrics_track(&a);
+    assert(lyrics_load(&a, lines));
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_LINE && lyrics_count(&a) == 4);
+
+    char *late = harbor_reply(8000), *close = harbor_reply(250);
+    assert(lyrics_lookup_syllables(&a, any_lp_get));
+    answer(request, late);
+    assert(lyrics_mode(&a) == LYRIC_LINE && lyrics_time(&a, 1) == 5);
+    assert(strstr(a.status, "does not match"));
+    assert(access(lp_copy, F_OK) && access(apple_copy, F_OK));
+
+    assert(lyrics_lookup_syllables(&a, any_lp_get));
+    answer(request, close);
+    assert(lyrics_mode(&a) == LYRIC_SYLLABLE && lyrics_count(&a) == 4);
+    assert(!access(lp_copy, F_OK) && access(apple_copy, F_OK));
+    free(late);
+    free(close);
+
+    // The kept LyricsPlus copy comes back, credited to LyricsPlus.
+    a.current = (struct song){.id = "1900000002"};
+    lyrics_track(&a);
+    assert(!lyrics_count(&a));
+    a.current = song;
+    lyrics_track(&a);
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_SYLLABLE && strstr(lyrics_credit(&a), "Lyrics from LyricsPlus"));
+
+    // An unchecked LyricsPlus copy kept as Apple's is removed, not shown.
+    assert(!unlink(lp_copy));
+    harbor_ttml(legacy, sizeof legacy, 8000, true);
+    put(apple_copy, legacy);
+    a.current = (struct song){.id = "1900000002"};
+    lyrics_track(&a);
+    a.current = song;
+    lyrics_track(&a);
+    pump(LRC_READ);
+    assert(!lyrics_count(&a) && access(apple_copy, F_OK));
+    assert(!unlink(lines));
+}
 struct mock_lrclib_state {
     int calls;
     char prefix[64];
@@ -448,6 +555,7 @@ int main(void)
     online();
     word_timing(dir);
     lyricsplus_upgrade(dir);
+    lyricsplus_check(dir);
     community_lyrics_tests(dir);
     a.have_song = false;
     lyrics_track(&a);
