@@ -921,7 +921,13 @@ static void stamp(char out[16], double seconds) {
 static bool top_lcd_mode(const struct app *a) {
     return a->controls && a->controls->view.cider_player_layout == 1 && !a->mini;
 }
+static bool cider_stage_mode(const struct app *a) {
+    return a->controls && a->controls->view.cider_player_layout == 2 && !a->mini;
+}
 static int foot_reserve(const struct app *a) { return top_lcd_mode(a) ? 12 : 112; }
+static int side_foot_reserve(const struct app *a) {
+    return (top_lcd_mode(a) || cider_stage_mode(a)) ? 12 : 112;
+}
 // Live spectrum energy in [0..1] for band i of n: uses Studio's real 28-band
 // DSP FFT when active, or rhythmic multi-harmonic playback motion when streaming.
 static float vis_band(struct app *a, int i, int n) {
@@ -1011,7 +1017,8 @@ static void timeline(struct app *a, int x, int y) {
 // the flat center of the deck. Keep the cached controls, hit map and lenses.
 static bool words_shown(const struct app *a, int w, int h);
 bool compose_progress(struct app *a, int32_t region[4]) {
-    if (zoom(a) != 100 || top_lcd_mode(a) || (a->controls && a->controls->view.cider_bar_vis != 0))
+    if (zoom(a) != 100 || top_lcd_mode(a) || cider_stage_mode(a) ||
+        (a->controls && a->controls->view.cider_bar_vis != 0))
         return false;
     int sc = a->scale, w = a->width / sc, h = a->height / sc;
     if (w < 820 || h < 632 || a->controls->sheet != HIDDEN || a->mini) return false;
@@ -1159,8 +1166,87 @@ static bool quality(struct app *a, char *out, size_t n) {
         snprintf(out, n, "AAC");
     return true;
 }
+// Cider 3-column Stage inset-LCD bottom player (scrubber across top with elapsed
+// & -remaining, left transport, center inset Liquid Glass LCD card, right volume/cast/mini).
+static void cider_stage_deck(struct app *a, int sx, int sw, int h) {
+    const struct preferences *p = &a->controls->view;
+    int dh = 88, dy = h - dh - 18;
+    int dr = clamp(42 * p->player_round / 100, 2, 42);
+    glass_with_radius(a, sx, dy, sw, dh, dr, PLAYER_FILL);
+    if (!a->glass || a->legacy) ring(a, sx, dy, sw, dh, dr, 1, RULE_SOFT);
+    // Top full-width scrubber: elapsed on left, -remaining on right
+    double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
+    double rem = a->duration > shown ? a->duration - shown : 0.0;
+    char lts[16], rts[20], rem_s[16];
+    stamp(lts, shown);
+    stamp(rem_s, rem);
+    snprintf(rts, sizeof rts, "-%s", rem_s);
+    int pad = clamp(dr / 2 + 12, 18, 28);
+    int tx = sx + pad, tw = sw - 2 * pad;
+    text_tab(a, tx, dy + 20, 42, 11, GRAY, lts, false);
+    text_tab(a, sx + sw - pad - 42, dy + 20, 42, 11, GRAY, rts, false);
+    int bx = tx + 46, bw = tw - 92, by = dy + 15;
+    uint32_t bar_col = p->cider_progress_accent ? LIME : WHITE;
+    box(a, bx, by, bw, 3, 1, RULE_STRONG);
+    if (a->duration > 0) {
+        int fill = (int)lround(fmin(1, fmax(0, shown / a->duration)) * bw);
+        box(a, bx, by, fill, 3, 1, bar_col);
+        knob(a, bx + fill, by + 1, 8, bar_col);
+        reg(a, bx, by - 7, bw, 18, SEEK, 0);
+    }
+    if (p->cider_bar_vis && bw >= 80) player_visualizer(a, bx, dy + 2, bw, 12);
+    // Bottom row: Left transport | Center inset LCD card | Right volume/cast/mini
+    int cy = dy + 56;
+    bool idle = !a->have_song && !a->pending && !a->tabs[QUEUE].n;
+    int lx = tx + 8;
+    tool(a, lx, cy, ICON_SHUFFLE, a->shuffle ? LIME : GRAY, SHUFFLE, 0);
+    tool(a, lx + 30, cy, ICON_PREVIOUS, idle ? GRAY : WHITE, PREV, 0);
+    knob(a, lx + 62, cy, 34, idle ? PAINT(TEXT_INK, 46) : LIME);
+    icon(a, lx + 62, cy, 17, a->playing ? ICON_PAUSE : ICON_PLAY, idle ? GRAY : on_accent(LIME));
+    reg(a, lx + 45, cy - 17, 34, 34, PLAY, 0);
+    tool(a, lx + 94, cy, ICON_NEXT, idle ? GRAY : WHITE, NEXT, 0);
+    tool(a, lx + 124, cy, ICON_REPEAT, a->repeat ? LIME : GRAY, REPEAT, 0);
+    int left_end = lx + 144;
+    if (sw >= 720) {
+        if (a->have_song) tool(a, left_end + 10, cy, ICON_HEART, a->current.favorite ? LIME : GRAY, COMMAND, CMD_HEART);
+        tool(a, left_end + 38, cy, ICON_MUSIC, p->lyrics ? LIME : GRAY, COMMAND, CMD_LYRICS);
+        left_end += 56;
+    }
+    // Right controls: volume + output/cast + mini
+    int rx = sx + sw - pad;
+    tool(a, rx - 10, cy, ICON_MINI, WHITE, COMMAND, CMD_MINI);
+    tool(a, rx - 40, cy, ICON_SOUND, WHITE, COMMAND, CMD_OUTPUTS);
+    int vbar = sw >= 680 ? 74 : 52;
+    int vx = rx - 66 - vbar;
+    box(a, vx, cy - 2, vbar, 4, 2, EDGE);
+    int vol = (int)round(a->volume * vbar);
+    box(a, vx, cy - 2, vol, 4, 2, LIME);
+    knob(a, vx + vol, cy, 9, LIME);
+    reg(a, vx, cy - 12, vbar, 24, VOLUME, 0);
+    tool(a, vx - 20, cy, a->volume ? ICON_VOLUME : ICON_MUTED, WHITE, COMMAND, CMD_MUTE);
+    int right_start = vx - 38;
+    // Center inset LCD track card
+    int avail = right_start - left_end - 16;
+    if (avail >= 160) {
+        int cw = clamp(avail, 160, 320), cx = left_end + (right_start - left_end - cw) / 2;
+        int ch = 44, ctop = cy - ch / 2;
+        int cr = a->glass ? clamp(6 * a->roundness / 50, 2, 12) : 3;
+        box(a, cx, ctop, cw, ch, cr, PAINT(TEXT_INK, a->glass ? 16 : 22));
+        ring(a, cx, ctop, cw, ch, cr, 1, RULE_SOFT);
+        if (a->have_song) {
+            art(a, &a->current, cx + 5, ctop + 5, 34, -1);
+            text(a, cx + 47, ctop + 19, cw - 60, 13, WHITE, a->current.name, true);
+            text(a, cx + 47, ctop + 34, cw - 60, 11, GRAY, a->current.artist, false);
+            reg(a, cx, ctop, cw, ch, COMMAND, CMD_DETAILS);
+        } else {
+            box(a, cx + 5, ctop + 5, 34, 34, 2, PAINT(TEXT_INK, 18));
+            icon(a, cx + 22, ctop + 22, 16, ICON_MUSIC, GRAY);
+            text(a, cx + 47, ctop + 26, cw - 58, 13, GRAY, "Not playing", false);
+        }
+    }
+}
 static void deck(struct app *a, int w, int h) {
-    if (top_lcd_mode(a)) return;
+    if (top_lcd_mode(a) || cider_stage_mode(a)) return;
     int x = w / 2, y = h - 70, cy = y - 2;
     const struct preferences *p = &a->controls->view;
     // Floating Liquid Glass deck scales independently from sharp (0%) to full pill (100%).
@@ -1250,26 +1336,41 @@ static int side_width(const struct app *a, int w) {
     return a->controls->view.compact_side ? 72 : w >= 1180 ? 236 : 212;
 }
 static int words_width(int w) { return clamp(w * 27 / 100, 300, 420); }
+static int queue_drawer_width(int w) { return clamp(w * 22 / 100, 248, 296); }
 static bool words_shown(const struct app *a, int w, int h) {
     const struct preferences *p = &a->controls->view;
     if (p->hide_empty && (!a->have_song || !lyrics_count(a))) return false;
     return p->lyrics && !a->mini && w >= 800 && h >= 560;
+}
+static bool queue_drawer_shown(const struct app *a, int w, int h) {
+    const struct preferences *p = &a->controls->view;
+    if (a->mini || w < 980 || h < 560 || words_shown(a, w, h)) return false;
+    return cider_stage_mode(a) || p->cider_queue_drawer;
 }
 // Lyric sizes from Preferences, in percent of the column's own.
 static int lyric_scale(const struct app *a, int size) {
     static const int scale[] = {85, 100, 118, 136};
     return size * scale[clamp(a->controls->view.lyric_size, 0, 3)] / 100;
 }
-// The page sits between the sidebar and the lyrics. When the window is too
-// narrow to give the page 480 px, the lyrics float over it instead.
+// The page sits between the sidebar and the right-hand drawer (lyrics or Playing Next).
+// When the window is too narrow to give the page 480 px, lyrics float over it instead.
 static bool columns(const struct app *a, int w, int h, int *x, int *end) {
     *x = a->hide_side ? 30 : 40 + side_width(a, w);
     *end = w - 30;
-    if (!words_shown(a, w, h)) return false;
-    int edge = w - 36 - words_width(w);
-    if (edge - *x < 480) return false;
-    *end = edge;
-    return true;
+    if (words_shown(a, w, h)) {
+        int edge = w - 36 - words_width(w);
+        if (edge - *x < 480) return false;
+        *end = edge;
+        return true;
+    }
+    if (queue_drawer_shown(a, w, h)) {
+        int edge = w - 36 - queue_drawer_width(w);
+        if (edge - *x >= 480) {
+            *end = edge;
+            return true;
+        }
+    }
+    return false;
 }
 // An antialiased outline of a rounded box, `line` px wide inside its edge.
 struct ring_job {
@@ -1439,7 +1540,7 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
     reg(a, x, y, size, size, op, arg);
 }
 static void compact_sidebar(struct app *a, int h) {
-    int sw = side_width(a, 0), bottom = h - foot_reserve(a), cx = 12 + sw / 2;
+    int sw = side_width(a, 0), bottom = h - side_foot_reserve(a), cx = 12 + sw / 2;
     int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     // Search opens as a round button.
@@ -1490,7 +1591,7 @@ static void sidebar(struct app *a, int w, int h) {
         compact_sidebar(a, h);
         return;
     }
-    int sw = side_width(a, w), bottom = h - foot_reserve(a), left = 24, width = sw - 24;
+    int sw = side_width(a, w), bottom = h - side_foot_reserve(a), left = 24, width = sw - 24;
     int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     if (sw - 2 * sr >= 16) accent_bar(a, 12 + sr, 12, clamp(sw - 2 * sr, 0, 54));
@@ -1660,7 +1761,7 @@ static void mojave_lcd(struct app *a, int x, int y, int w) {
         reg(a, sx, sy - 6, sw, 14, SEEK, 0);
     }
 }
-static void toolbar(struct app *a, int w, int x) {
+static void toolbar(struct app *a, int w, int x, int end) {
     reg(a, 0, 0, w, 76, TITLEBAR, 0);
     struct controls *c = a->controls;
     int l = a->hide_side || a->mini ? 30 : x;
@@ -1673,11 +1774,14 @@ static void toolbar(struct app *a, int w, int x) {
                             {ICON_LEFT, NAV_BACK, 0, c->nav ? PLAIN : DIM},
                             {ICON_RIGHT, NAV_NEXT, 0, c->nav < c->last ? PLAIN : DIM}};
     int used = capsule(a, l, 20, nav, 3);
-    int right = a->decorated || left_buttons ? w - 30 : w - 128;
+    bool qdrawer = queue_drawer_shown(a, w, ui_coord(a, a->height / a->scale));
+    int right = qdrawer ? end : (a->decorated || left_buttons ? w - 30 : w - 128);
     struct control tools[7];
     int n = 0;
     tools[n++] = (struct control){ICON_MUSIC, COMMAND, CMD_LYRICS, c->view.lyrics ? LIT : PLAIN};
-    tools[n++] = (struct control){ICON_QUEUE, TAB, QUEUE, a->page == QUEUE ? LIT : PLAIN};
+    tools[n++] = (struct control){ICON_QUEUE, cider_stage_mode(a) ? PREF_ACTION : TAB,
+                                  cider_stage_mode(a) ? PR_CO_QUEUE_DRAWER : QUEUE,
+                                  (a->page == QUEUE || qdrawer) ? LIT : PLAIN};
     tools[n++] = (struct control){ICON_SOUND, TOOLS, 0, PLAIN};
     tools[n++] = (struct control){ICON_COMMAND, COMMANDS, 0, PLAIN};
     if (a->hide_side || a->mini) {
@@ -4546,6 +4650,92 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
     g->clip_bottom = saved_bottom;
     return moving;
 }
+// Cider-inspired right-hand docked Playing Next queue drawer fused with Japanese Editorial + Liquid Glass.
+static void queue_panel(struct app *a, int w, int h) {
+    const struct preferences *p = &a->controls->view;
+    int pw = queue_drawer_width(w);
+    int px = w - 12 - pw;
+    int py = (!a->decorated && !controls_left(a)) ? 62 : 12;
+    int ph = h - side_foot_reserve(a) - py;
+    int r = glass(a, px, py, pw, ph, 16, SIDE_FILL);
+    if (!a->glass || a->legacy) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
+    if (pw - 2 * r >= 20) accent_bar(a, px + r, py, clamp(pw - 2 * r, 0, 54));
+    int lx = px + 14, lw = pw - 28, y = py + 16;
+    // Top queue control pill strip
+    box(a, lx, y, lw, 34, 4, PAINT(TEXT_INK, 14));
+    ring(a, lx, y, lw, 34, 4, 1, RULE_SOFT);
+    tool(a, lx + 22, y + 17, ICON_QUEUE, LIME, TAB, QUEUE);
+    tool(a, lx + 58, y + 17, ICON_SHUFFLE, a->shuffle ? LIME : GRAY, SHUFFLE, 0);
+    tool(a, lx + 94, y + 17, ICON_REPEAT, a->repeat ? LIME : GRAY, REPEAT, 0);
+    tool(a, lx + 130, y + 17, ICON_PLAY, p->autoplay ? LIME : GRAY, PREF_ACTION, PR_AUTOPLAY);
+    tool(a, lx + lw - 20, y + 17, ICON_CLOSE, GRAY, CLEAR_QUEUE, 0);
+    y += 44;
+    // Upcoming queue list (falls back to Discover chart tracks when queue is empty for instant browse)
+    struct list *q = &a->tabs[QUEUE];
+    bool using_q = q->n > 0;
+    struct list *src = using_q ? q : &a->tabs[DISCOVER];
+    int start_idx = using_q ? clamp(a->queue_index + 1, 0, src->n) : (a->have_song ? 1 : 0);
+    int rem_count = src->n > start_idx ? src->n - start_idx : 0;
+    // Item count badge pill
+    char count_buf[32];
+    snprintf(count_buf, sizeof count_buf, "%d items", rem_count);
+    int cbadge_w = 78;
+    box(a, lx + (lw - cbadge_w) / 2, y, cbadge_w, 24, 3, PAINT(TEXT_INK, 16));
+    ring(a, lx + (lw - cbadge_w) / 2, y, cbadge_w, 24, 3, 1, RULE_SOFT);
+    text_tab(a, lx + (lw - cbadge_w) / 2 + 12, y + 16, cbadge_w - 16, 11, GRAY, count_buf, true);
+    y += 38;
+    // 04 · Now Playing card
+    text_tab(a, lx, y + 10, lw, 10, LIME, "04 · NOW PLAYING", true);
+    y += 18;
+    box(a, lx, y, lw, 54, 4, PAINT(TEXT_INK, 16));
+    ring(a, lx, y, lw, 54, 4, 1, RULE_SOFT);
+    const struct song *now_song = a->have_song ? &a->current : (src->n > 0 ? &src->songs[0] : NULL);
+    if (now_song) {
+        art(a, now_song, lx + 7, y + 7, 40, 0);
+        text(a, lx + 55, y + 24, lw - 62, 13, WHITE, now_song->name, true);
+        text(a, lx + 55, y + 41, lw - 62, 11, GRAY, now_song->artist, false);
+        if (a->have_song) reg(a, lx, y, lw, 54, COMMAND, CMD_DETAILS);
+    } else {
+        text(a, lx + 12, y + 31, lw - 24, 12, GRAY, "Nothing playing", false);
+    }
+    y += 68;
+    // 05 · Playing Next header + counter
+    rule_h(a, lx, y - 4, lw, RULE_SOFT);
+    text_tab(a, lx, y + 12, lw - 54, 10, LIME, "05 · PLAYING NEXT", true);
+    char pos_buf[24];
+    snprintf(pos_buf, sizeof pos_buf, "%d of %d", rem_count > 0 ? 1 : 0, rem_count);
+    text_tab(a, lx + lw - 52, y + 12, 52, 10, GRAY, pos_buf, false);
+    y += 22;
+    int foot_y = py + ph - 48;
+    int row_h = 46;
+    double rem_sec = (a->have_song && a->duration > a->position) ? (a->duration - a->position) : 0.0;
+    for (int i = start_idx; i < src->n; i++) {
+        rem_sec += 210.0; // ~3.5 min average track length for queue finish estimate
+    }
+    for (int i = start_idx, shown = 0; i < src->n && y + row_h <= foot_y - 6; i++, shown++) {
+        const struct song *s = &src->songs[i];
+        char idx[8];
+        snprintf(idx, sizeof idx, "%02d", shown + 1);
+        text_tab(a, lx, y + 27, 20, 10, GRAY, idx, false);
+        art(a, s, lx + 22, y + 5, 36, i);
+        text(a, lx + 66, y + 21, lw - 70, 12, WHITE, s->name, true);
+        text(a, lx + 66, y + 36, lw - 70, 11, GRAY, s->artist, false);
+        reg(a, lx, y, lw, row_h, using_q ? TAB : ROW, using_q ? QUEUE : i);
+        y += row_h;
+    }
+    // Bottom finish-time footer pill: "20 min → 12:07" + Sleep timer
+    rule_h(a, lx, foot_y - 6, lw, RULE_SOFT);
+    box(a, lx, foot_y, lw, 34, 4, PAINT(TEXT_INK, 14));
+    ring(a, lx, foot_y, lw, 34, 4, 1, RULE_SOFT);
+    int mins = clamp((int)lround(rem_sec / 60.0), 0, 999);
+    time_t fin = time(NULL) + (time_t)rem_sec;
+    struct tm tm_fin;
+    localtime_r(&fin, &tm_fin);
+    char eta[40];
+    snprintf(eta, sizeof eta, "%d min · %02d:%02d", mins, tm_fin.tm_hour, tm_fin.tm_min);
+    text_tab(a, lx + 12, foot_y + 21, lw - 46, 11, GRAY, eta, false);
+    tool(a, lx + lw - 18, foot_y + 17, ICON_TIMER, a->controls->sleep ? LIME : GRAY, OPEN_PANEL, TIMER);
+}
 static void words_panel(struct app *a, int w, int h, bool docked) {
     int width = words_width(w), x = w - 12 - width, y = BAR, height = h - foot_reserve(a) - BAR;
     int wr = a->glass ? clamp(16 * a->roundness / 50, 0, 32) : 2;
@@ -5312,7 +5502,14 @@ void compose(struct app *a) {
     int x, end;
     bool docked = columns(a, w, h, &x, &end);
     if (!immersed) {
-        toolbar(a, w, x);
+        if (cider_stage_mode(a)) {
+            int fx = x - 14, fw = end - x + 28, fy = 12, fh = h - 24;
+            int fr = a->glass ? clamp(12 * a->roundness / 50, 2, 20) : 4;
+            box(a, fx, fy, fw, fh, fr, PAINT(TEXT_INK, a->glass ? 8 : 12));
+            ring(a, fx, fy, fw, fh, fr, 1, RULE_SOFT);
+            accent_bar(a, fx + fr, fy, clamp(fw / 8, 48, 84));
+        }
+        toolbar(a, w, x, end);
         if (!a->mini && !a->hide_side)
             sidebar(a, w, h);
         else if (a->motion)
@@ -5338,8 +5535,14 @@ void compose(struct app *a) {
                 text(a, x + 7, sy + 19, end - x - 18, 13, GRAY, status, false);
             }
         }
-        if (words_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS) words_panel(a, w, h, docked);
-        deck(a, w, h);
+        if (words_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS)
+            words_panel(a, w, h, docked);
+        else if (queue_drawer_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS)
+            queue_panel(a, w, h);
+        if (cider_stage_mode(a))
+            cider_stage_deck(a, x - 4, end - x + 8, h);
+        else
+            deck(a, w, h);
     }
     sheet(a, w, h);
     bool tipped = tooltip(a, w, h);

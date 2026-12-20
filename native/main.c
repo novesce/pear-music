@@ -1944,6 +1944,7 @@ static bool offscreen(struct view *v, bool picture) {
         a->controls->view.glass_pro = true;
     }
     if (picture && getenv("PEAR_SNAPSHOT_MOJAVE")) a->controls->view.cider_player_layout = 1;
+    if (picture && getenv("PEAR_SNAPSHOT_STAGE")) a->controls->view.cider_player_layout = 2;
     if (picture && getenv("PEAR_SNAPSHOT_BENTO")) a->controls->view.cider_home_layout = 1;
     if (picture && getenv("PEAR_SNAPSHOT_VIS"))
         a->controls->view.cider_bar_vis = abs(atoi(getenv("PEAR_SNAPSHOT_VIS"))) % 4;

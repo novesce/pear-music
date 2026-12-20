@@ -102,23 +102,27 @@ static void pref_offset(struct app *a, int x, int y, int width) {
     reg(a, end - 36, y - 18, 36, 36, PREF_ACTION, PR_EARLIER);
 }
 static int layout_height(const struct app *a) {
-    return (a->controls->view.docked_player || a->controls->view.cider_player_layout == 1 ? 518 : 558) + 80;
+    bool no_round = a->controls->view.docked_player || a->controls->view.cider_player_layout == 1;
+    return (no_round ? 518 : 558) + 120;
 }
 static void pref_layout(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const places[] = {"Below title", "Top right"};
-    static const char *const playouts[] = {"Bottom dock", "Top LCD"};
+    static const char *const playouts[] = {"Bottom dock", "Top LCD", "Cider Stage"};
     static const char *const hlayouts[] = {"Editorial", "Bento"};
     pref_card(a, x, y, w, layout_height(a), "03 · Layout");
     x += 21;
     w -= 42;
     y += 84;
-    pref_choice(a, x, y, w, "Player layout", playouts, 2, clamp(p->cider_player_layout, 0, 1), PR_CO_PLAYER_LAYOUT);
+    pref_choice(a, x, y, w, "Player layout", playouts, 3, clamp(p->cider_player_layout, 0, 2), PR_CO_PLAYER_LAYOUT);
+    y += 40;
+    pref_switch(a, x, y, w, "Right-hand Playing Next drawer", p->cider_queue_drawer || p->cider_player_layout == 2,
+                PR_CO_QUEUE_DRAWER);
     y += 40;
     pref_choice(a, x, y, w, "Home layout", hlayouts, 2, clamp(p->cider_home_layout, 0, 1), PR_CO_HOME_LAYOUT);
     y += 40;
     pref_switch(a, x, y, w, "Floating player", !p->docked_player, PR_FLOATING);
-    if (!p->docked_player && p->cider_player_layout == 0) {
+    if (!p->docked_player && p->cider_player_layout != 1) {
         y += 40;
         pref_slider(a, x, y, w, "Player roundness", p->player_round, PR_PLAYER_ROUND);
     }
