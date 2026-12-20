@@ -2362,7 +2362,6 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     int n = lyrics_count(a);
     const char *credit = lyrics_credit(a);
     const struct preferences *pv = &a->controls->view;
-    bool bloom = (pv->lyric_style == SL_STYLE_BLOOM);
     uint64_t ckey = 1469598103934665603ull ^ (uint64_t)n;
     for (int i = 0; i < n; i++) {
         const struct lyric_word *w;
@@ -2447,10 +2446,10 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             lead_end_s = fmin(verse_end(a, i), lyrics_time(a, i) + .6 + .085 * chars);
         }
         v->lead_end = (int)lround(lead_end_s * 1000);
-        // Syllable.ts:334-342 — Bloom and Fade Away extend line.EndTime to nextLine.StartTime
-        // when the gap is shorter than the interlude threshold, while preserving LeadEndTime.
+        // Keep a line active across short gaps (< interlude threshold) until the next line
+        // starts so the last word's glow/tail never gets cut off during a brief pause.
         double ext_end_s = lead_end_s;
-        if ((bloom || pv->drop_sung) && i + 1 < n) {
+        if (i + 1 < n) {
             double next_s = lyrics_time(a, i + 1);
             if (next_s > lead_end_s && next_s - lead_end_s < rest) ext_end_s = next_s;
         }
@@ -3355,25 +3354,29 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
         }
         if (!d->letters) {
             float scale, lift, raw_shine, shine;
+            // Give very short syllables (e.g. 40-200ms last words) a 320ms minimum glow
+            // window so the glow actually blooms instead of flickering and cutting off.
+            double glow_to = to - from < 320.0 ? from + 320.0 : to;
             if (deterministic || n >= LAID) {
                 scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, to, clock);
                 lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, to, clock) * device * lift_share;
-                raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->word_glow, 0.65, 1.0, 1e9, from, to, clock));
+                raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->word_glow, 0.65, 1.0, 1e9, from, glow_to, clock));
                 shine = raw_shine * glow_share;
-                if (clock < to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
+                if (clock < glow_to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
             } else {
                 double pct = clock < from ? 0.0 : clock >= to ? 1.0 : (clock - from) / (to - from);
+                double gpct = clock < from ? 0.0 : clock >= glow_to ? 1.0 : (clock - from) / (glow_to - from);
                 sl_spring_set_goal(&sl_anim.word[n].scale, sl_spline_at(&sp->word_scale, pct), false);
                 sl_spring_set_goal(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, pct), false);
                 scale = (float)sl_spring_step(&sl_anim.word[n].scale, anim_dt);
                 lift = (float)sl_spring_step(&sl_anim.word[n].y, anim_dt) * device * lift_share;
-                raw_shine = (float)sl_glow_spring_step(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, pct),
+                raw_shine = (float)sl_glow_spring_step(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, gpct),
                                                        1.18, 0.56, anim_dt);
                 shine = raw_shine * glow_share;
                 if (!sl_spring_can_sleep(&sl_anim.word[n].scale) ||
                     !sl_spring_can_sleep(&sl_anim.word[n].y) ||
                     !sl_spring_can_sleep(&sl_anim.word[n].glow) ||
-                    (clock >= from && clock < to))
+                    (clock >= from && clock < glow_to))
                     moving = true;
             }
             float progress = (float)port_clamp((clock - from) / (to - from), 0, 1);
@@ -3970,9 +3973,19 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             continue;
         }
         // Lines away from the one in play blur by 1.25 px a line, at most 6.83125.
+        // Smoothly ramp blur in after a brief hold on SUNG lines so the last word doesn't
+        // snap blurry in one frame while its glow is still fading out.
         float blur = 0;
         int dist_ref = v->is_bg && v->parent_verse >= 0 ? v->parent_verse : j;
-        if (soften && state != ACTIVE && dist_ref != now && !hot) blur = (float)sl_spring_blur_px(abs(dist_ref - now));
+        if (soften && state != ACTIVE && dist_ref != now && !hot) {
+            float target_blur = (float)sl_spring_blur_px(abs(dist_ref - now));
+            if (state == SUNG) {
+                double bu = sl_clamp((proc_ms - (double)sung_at - 180.0) / 380.0, 0.0, 1.0);
+                blur = target_blur * (float)sl_cubic_bezier(0.39, 0.575, 0.565, 1.0, bu);
+            } else {
+                blur = target_blur;
+            }
+        }
         float opacity = 1.0f;
         float line_scale = 1.0f;
         if (!timed) {
@@ -4181,7 +4194,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             }
         }
         if (timed && !still && a->playing) moving = true;
-        if (timed && state != NOT_SUNG && proc_ms < last + 650 && a->playing) moving = true;
+        if (timed && state != NOT_SUNG && proc_ms < last + 700 && a->playing) moving = true;
         if (ready) ink_lay(a, ready, left - pad, device_top - pad, fg_ink, (int)lroundf(255 * opacity), fade);
         if (hot && timed && !p->no_times) {
             char when[16];

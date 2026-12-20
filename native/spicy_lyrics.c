@@ -784,7 +784,10 @@ double sl_spring_line_opacity(enum sl_line_state state, double ms, double start_
     double on = 0.51 + 0.49 * sl_spring_line_ease(ms - start_ms);
     if (state == SL_ACTIVE) return on;
     double was = 0.51 + 0.49 * sl_spring_line_ease(end_ms - start_ms);
-    return was + (0.497 - was) * sl_spring_line_ease(ms - end_ms);
+    // Hold briefly (180ms) then ease out over 380ms so the last word's glow finishes cleanly.
+    double u = sl_clamp((ms - end_ms - 180.0) / 380.0, 0.0, 1.0);
+    double out = sl_cubic_bezier(0.39, 0.575, 0.565, 1.0, u);
+    return was + (0.497 - was) * out;
 }
 
 static const double sl_collapse_stops[][2] = {
