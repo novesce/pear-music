@@ -198,7 +198,7 @@ static void aurora(struct app *a, bool vivid) {
     const struct song *source = a->have_song && *a->current.art ? &a->current
                                 : a->tabs[DISCOVER].n          ? &a->tabs[DISCOVER].songs[0]
                                                                : NULL;
-    if (!a->controls->view.reduce_motion && source) cover_art = cover(a, source);
+    if (!a->controls->view.reduce_motion && a->controls->view.cider_aura && source) cover_art = cover(a, source);
     const char *url = cover_art ? cover_art->url : "";
     int strength = a->glass ? a->intensity : 0;
     if (g->last_w == a->width && g->last_h == a->height && g->last_accent == LIME &&
@@ -1159,9 +1159,9 @@ static void deck(struct app *a, int w, int h) {
     reg(a, start, y - 2, bar, 28, VOLUME, 0);
     tool(a, start - 25, y + 12, a->volume ? ICON_VOLUME : ICON_MUTED, WHITE, COMMAND, CMD_MUTE);
     tool(a, start - 64, y + 12, ICON_QUEUE, a->page == QUEUE ? LIME : WHITE, TAB, QUEUE);
-    if (w >= 912)
+    if (w >= 912 && p->cider_quick_actions)
         tool(a, start - 104, y + 12, ICON_TIMER, a->controls->sleep ? LIME : WHITE, OPEN_PANEL, TIMER);
-    if (w > 1040 && a->have_song)
+    if (w > 1040 && a->have_song && p->cider_quick_actions)
         tool(a, x - 162, y - 3, ICON_HEART, a->current.favorite ? LIME : WHITE, COMMAND, CMD_HEART);
 }
 static const char *const names[PAGES] = {
@@ -1431,6 +1431,10 @@ static void sidebar(struct app *a, int w, int h) {
         window_buttons(a, left - 4, 38);
         shift = 42;
     }
+    if (a->controls->view.cider_sidebar_wordmark) {
+        text_tab(a, left + 4, 38 + shift, width - 8, 13, LIME, "PEAR · MUSIC", true);
+        shift += 26;
+    }
     search(a, left, 24 + shift, width, false);
     int gap = clamp(32 + (h - 640) / 40, 32, 38);
     static const enum page places[] = {DISCOVER, TOP, RADIO, VIDEOS, LIBRARY, FAVORITES, HISTORY, FILES};
@@ -1466,24 +1470,26 @@ static void sidebar(struct app *a, int w, int h) {
     } else if (y + gap <= foot)
         side(a, left, width, y, gap, ICON_PLUS, "New playlist", COMMAND, CMD_ADD, false);
     // Hairline divider above account, region and preferences footer.
-    const struct ff_state *f = firefox_state(a->ff);
-    bool authorized = f && f->authorized;
-    int fy = bottom - 50;
-    rule_h(a, left, fy - 5, width, RULE_SOFT);
-    feedback(a, LOGIN, 0, left, fy, width - 86, 40, 20);
-    box(a, left + 4, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
-    icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? on_accent(LIME) : a->offline ? GRAY : WHITE);
-    text(a, left + 45, fy + 25, width - 135, 14, WHITE,
-         a->offline ? "Offline" : authorized ? "Account" : "Sign in", true);
-    reg(a, left, fy, width - 86, 40, LOGIN, 0);
-    char market[] = {(char)toupper(a->market[0]), (char)toupper(a->market[1]), 0};
-    int mx = left + width - 82;
-    feedback(a, MARKET, 0, mx, fy + 4, 48, 32, 16);
-    icon(a, mx + 14, fy + 20, 15, ICON_GLOBE, GRAY);
-    text(a, mx + 25, fy + 25, 22, 12, GRAY, market, true);
-    reg(a, mx, fy + 4, 48, 32, MARKET, 0);
-    placed |= a->page == PREFS_PAGE;
-    tool(a, left + width - 16, fy + 20, ICON_SETTINGS, a->page == PREFS_PAGE ? LIME : WHITE, PREFERENCES, 0);
+    if (a->controls->view.cider_sidebar_profile) {
+        const struct ff_state *f = firefox_state(a->ff);
+        bool authorized = f && f->authorized;
+        int fy = bottom - 50;
+        rule_h(a, left, fy - 5, width, RULE_SOFT);
+        feedback(a, LOGIN, 0, left, fy, width - 86, 40, 20);
+        box(a, left + 4, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
+        icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? on_accent(LIME) : a->offline ? GRAY : WHITE);
+        text(a, left + 45, fy + 25, width - 135, 14, WHITE,
+             a->offline ? "Offline" : authorized ? "Account" : "Sign in", true);
+        reg(a, left, fy, width - 86, 40, LOGIN, 0);
+        char market[] = {(char)toupper(a->market[0]), (char)toupper(a->market[1]), 0};
+        int mx = left + width - 82;
+        feedback(a, MARKET, 0, mx, fy + 4, 48, 32, 16);
+        icon(a, mx + 14, fy + 20, 15, ICON_GLOBE, GRAY);
+        text(a, mx + 25, fy + 25, 22, 12, GRAY, market, true);
+        reg(a, mx, fy + 4, 48, 32, MARKET, 0);
+        placed |= a->page == PREFS_PAGE;
+        tool(a, left + width - 16, fy + 20, ICON_SETTINGS, a->page == PREFS_PAGE ? LIME : WHITE, PREFERENCES, 0);
+    }
     if (a->motion && !placed) a->motion->side.set = false;
 }
 // A row of round controls on one glass capsule.

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <xkbcommon/xkbcommon.h>
+#include "cider_options_gen.h"
 
 struct app;
 struct hit;
@@ -55,6 +56,7 @@ struct preferences {
     char room_relay_url[256], catalog_registry_url[256], widget_webhook_url[256];
     char filter[96];
     json_t *profiles, *desktop_profiles;
+    CIDER_OPT_FIELDS
 };
 enum preference_id {
     PR_GLASS,

@@ -101,7 +101,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio ring queue local folder library lyrics spicy_lyrics discord mix download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math
+SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio ring queue local folder library lyrics spicy_lyrics discord mix download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -135,6 +135,8 @@ $(BUILD)/style_import-test: tests/style_import.c style_import.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -ljansson
 $(BUILD)/frame_clock-test: tests/frame_clock.c frame_clock.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
+$(BUILD)/cider_options-test: tests/cider_options.c cider_options_gen.h preferences.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -ljansson
 $(BUILD)/glass_math-test: tests/glass_math.c $(BUILD)/glass_math.o $(BUILD)/portable.o | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 $(BUILD)/blend-test: tests/blend.c blend.h | $(BUILD)
@@ -169,7 +171,7 @@ $(BUILD)/room-test: tests/room.c $(BASE_TEST) $(BUILD)/room.o
 $(BUILD)/fm-test: tests/fm.c $(BASE_TEST) $(BUILD)/fm.o $(BUILD)/room.o
 $(BUILD)/community-test: tests/community.c $(BASE_TEST) $(BUILD)/community.o $(BUILD)/room.o
 $(BUILD)/scrobble-test: tests/scrobble.c $(BASE_TEST) $(BUILD)/scrobble.o
-$(filter-out $(BUILD)/blend-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test,$(TESTS)):
+$(filter-out $(BUILD)/blend-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test,$(TESTS)):
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 pgo-generate:
 	rm -rf $(BUILD)/pgo

@@ -17,6 +17,8 @@
 #include "vk.h"
 #include <math.h>
 #include <strings.h>
+#define PEAR_CIDER_OPTIONS_IMPL
+#include "cider_options_gen.h"
 
 bool pear_proxy_valid(const char *url) {
     if (!url || !*url) return true;
@@ -159,6 +161,7 @@ void preferences_defaults(struct app *a) {
     p->motion_covers = true;
     a->diffusion = 50;
     optics_defaults(p);
+    cider_options_defaults(p);
 }
 void preferences_read(struct app *a, json_t *j, bool initial) {
     struct preferences *p = &a->controls->view;
@@ -309,6 +312,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     json_int_t accent = json_integer_value(json_object_get(j, "accent"));
     a->accent = accent >= 0xff000000LL && accent <= 0xffffffffLL ? (uint32_t)accent : PORT_PEAR;
     theme_read(a, json_object_get(j, "colors"));
+    cider_options_read(p, j);
     a->dirty = true;
 }
 static void snapshot(struct app *a, json_t *j) {
@@ -384,6 +388,7 @@ static void snapshot(struct app *a, json_t *j) {
     json_object_set_new(j, "romanizationDisplay", json_string((const char *[]){"off", "underLine", "replace"}[clamp(p->roman_display, 0, 2)]));
     FLAG("bgVocalPop", !p->no_bg_pop);
     FLAG("keepOverlappingLines", p->keep_overlap);
+    cider_options_write(p, j);
 #undef NUM
 #undef FLAG
 }
@@ -585,11 +590,17 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
     if (span <= 0) return;
     int value = clamp(x - h->x - 8, 0, span);
     int min = h->data == PR_OPACITY ? 55 : h->data == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
-    int step = h->data == PR_OPACITY || h->data == PR_SIDEBAR || h->data == PR_PLAYER_ROUND ||
+    int max = 100;
+    bool co_slider = cider_options_is_slider(h->data, &min, &max);
+    int step = co_slider || h->data == PR_OPACITY || h->data == PR_SIDEBAR || h->data == PR_PLAYER_ROUND ||
                        (h->data >= PR_OPT_REFRACT && h->data <= PR_OPT_ANGLE)
                    ? 1
                    : 5;
-    int n = min + ((100 - min) * value + span * step / 2) / (span * step) * step;
+    int n = min + ((max - min) * value + span * step / 2) / (span * step) * step;
+    if (co_slider && cider_options_adjust(p, h->data, n)) {
+        a->controls->changed = a->dirty = true;
+        return;
+    }
     switch (h->data) {
     case PR_SCROLL_SPEED:
         p->scroll_speed = n;
@@ -865,6 +876,18 @@ void preferences_action(struct app *a, int id) {
     struct preferences *p = &c->view;
     a->dirty = true;
     a->status[0] = 0;
+    if (id >= PR_CIDER_OPT_BASE && id < PR_CIDER_OPT_END) {
+        if (cider_options_action(p, id)) {
+            if (id >= PR_CO_APPEARANCE && id < PR_CO_APPEARANCE + 3)
+                theme_select_name(a, p->cider_appearance == 1 ? "Washi" : "Default");
+            if (id == PR_CO_SPEED_EN || (id >= PR_CO_SPEED_RATE && id < PR_CO_SPEED_RATE + 4)) {
+                static const double rates[4] = {0.75, 1.0, 1.25, 1.5};
+                a->speed = p->cider_speed_enable ? rates[clamp(p->cider_speed_rate, 0, 3)] : 1.0;
+            }
+            if (id < PR_CO_TAB || id >= PR_CO_TAB + CIDER_OPT_TABS) c->changed = true;
+        }
+        return;
+    }
     if (id >= PR_GLASS_OPTICS && id < PR_GLASS_OPTICS_END) {
         if (id == PR_GLASS_PRO) {
             p->glass_pro = !p->glass_pro;

@@ -500,6 +500,8 @@ static void pref_integrations(struct app *a, int x, int y, int w) {
     pref_link(a, x + w - 172, y + 486, 150, ICON_TIMER,
               p->update_channel ? "Channel: Nightly" : "Channel: Stable", PREF_ACTION, PR_UPDATE_CHANNEL);
 }
+#define PEAR_CIDER_OPTIONS_VIEW
+#include "cider_options_gen.h"
 // The page's sections, as a row of chips under the title. Scrolled past,
 // the row pins to the top of the page on glass, and the chip of the section
 // in view lights up. Cider buries its options in nested pages; here every
@@ -557,7 +559,9 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         count += shortcut_match(a->controls, i);
     int appearance = appearance_height(a);
     int extra = layout_height(a) + 16 + LYRICS_CARD + 16 + ACCESS_CARD + 16;
-    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126 + 16 + INTEGRATIONS_CARD, second = SPATIAL_CARD + 16 + extra + 170 + 42 * count;
+    int first = CONNECTIONS_HEIGHT + 16 + appearance + 16 + 1126 + 16 + INTEGRATIONS_CARD + 16 +
+                cider_options_height(a);
+    int second = SPATIAL_CARD + 16 + extra + 170 + 42 * count;
     int length = 87 + PREF_BAR + (split ? (first > second ? first : second) : first + 16 + second) + 20;
     p->maximum = clamp(length - view, 0, length);
     p->scroll = clamp(p->scroll, 0, p->maximum);
@@ -589,6 +593,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     pref_appearance(a, x, y + CONNECTIONS_HEIGHT + 16, left);
     pref_general(a, x, general, left);
     pref_integrations(a, x, general + 1126 + 16, left);
+    pref_cider_options(a, x, general + 1126 + 16 + INTEGRATIONS_CARD + 16, left);
     if (split)
         x += left + 16;
     else
