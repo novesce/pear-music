@@ -41,6 +41,7 @@ $(BUILD):
 	mkdir -p $@
 $(BUILD)/%.spv: shaders/%.spvasm | $(BUILD)
 	spirv-as --target-env vulkan1.4 $< -o $@
+	@if command -v spirv-opt >/dev/null 2>&1; then spirv-opt -O --target-env=vulkan1.4 $@ -o $@; fi
 	spirv-val --target-env vulkan1.4 $@
 $(BUILD)/shaders.h: $(BUILD)/blur.spv $(BUILD)/glass.spv
 	@set -e; { for f in blur glass; do \

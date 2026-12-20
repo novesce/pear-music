@@ -1,12 +1,14 @@
 ; SPDX-License-Identifier: GPL-3.0-only
-; Dual Kawase. One dispatch per pyramid level. Linear, clamp-to-edge sampler.
-; Input and output are distinct images. The full extent is always the output
-; extent, including odd dimensions. Tap sizes are in SOURCE pixels.
+; Dual-pyramid backdrop blur in binary-optimized SPIR-V 1.4 assembly.
+; Downsample: four Nyquist-safe half-pixel bilinear diagonal taps.
+; Upsample: Apple 26A434 AGX2 13-tap Gaussian kernel (blur-agx2.frag) using
+; hardware FMA accumulation to minimize ALU instructions and VGPR pressure.
 OpCapability Shader
 OpCapability UntypedPointersKHR
 OpCapability DescriptorHeapEXT
 OpExtension "SPV_KHR_untyped_pointers"
 OpExtension "SPV_EXT_descriptor_heap"
+%gl = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
 OpEntryPoint GLCompute %main "main" %gid %pc %resources %samplers
 OpExecutionMode %main LocalSize 8 8 1
@@ -62,7 +64,14 @@ OpMemberDecorate %Params 2 Offset 32
 %center = OpConstantComposite %f2 %half %half
 %two = OpConstant %f 2
 %quarter = OpConstant %f 0.25
-%twelfth = OpConstant %f 0.08333333333333333
+; Exact 26A434 AGX2 13-tap weights (sum = 1.0 exactly):
+%wCenter = OpConstant %f 0.10546875
+%wAxial = OpConstant %f 0.0902099609375
+%wDiag = OpConstant %f 0.07708740234375
+%wFar = OpConstant %f 0.05633544921875
+%wAxial4 = OpConstantComposite %f4 %wAxial %wAxial %wAxial %wAxial
+%wDiag4 = OpConstantComposite %f4 %wDiag %wDiag %wDiag %wDiag
+%wFar4 = OpConstantComposite %f4 %wFar %wFar %wFar %wFar
 
 %main = OpFunction %void None %kernel
 %begin = OpLabel
@@ -94,58 +103,95 @@ OpBranchConditional %inside %render %exit
 %dims = OpConvertUToF %f2 %size
 %pixel = OpFAdd %f2 %pos %center
 %uv = OpFDiv %f2 %pixel %dims
-
-; The four shared diagonal taps are half a source pixel from the center.
-%halfStep = OpFMul %f %half %radius
-%diag = OpVectorTimesScalar %f2 %step %halfStep
-%dx = OpCompositeExtract %f %diag 0
-%dy = OpCompositeExtract %f %diag 1
-%ny = OpFNegate %f %dy
-%cross = OpCompositeConstruct %f2 %dx %ny
-%q0 = OpFAdd %f2 %uv %diag
-%q1 = OpFSub %f2 %uv %diag
-%q2 = OpFAdd %f2 %uv %cross
-%q3 = OpFSub %f2 %uv %cross
-%t = OpSampledImage %sampled %inTex %smp
-%a = OpImageSampleExplicitLod %f4 %t %q0 Lod %zero
-%b = OpImageSampleExplicitLod %f4 %t %q1 Lod %zero
-%c = OpImageSampleExplicitLod %f4 %t %q2 Lod %zero
-%d = OpImageSampleExplicitLod %f4 %t %q3 Lod %zero
-%ab = OpFAdd %f4 %a %b
-%cd = OpFAdd %f4 %c %d
-%diags = OpFAdd %f4 %ab %cd
 %down = OpIEqual %bool %mode %uint0
 OpSelectionMerge %store None
 OpBranchConditional %down %reduce %expand
 
-; Four bilinear taps, equal weights. A double-weighted center would
-; reintroduce the Nyquist checkerboard on odd reduction extents.
+; Four bilinear taps at half a source pixel, equal weights (0.25 each).
 %reduce = OpLabel
+%texD = OpSampledImage %sampled %inTex %smp
+%halfStep = OpFMul %f %half %radius
+%hdiag = OpVectorTimesScalar %f2 %step %halfStep
+%hdx = OpCompositeExtract %f %hdiag 0
+%hdy = OpCompositeExtract %f %hdiag 1
+%hny = OpFNegate %f %hdy
+%hcross = OpCompositeConstruct %f2 %hdx %hny
+%q0 = OpFAdd %f2 %uv %hdiag
+%q1 = OpFSub %f2 %uv %hdiag
+%q2 = OpFAdd %f2 %uv %hcross
+%q3 = OpFSub %f2 %uv %hcross
+%a = OpImageSampleExplicitLod %f4 %texD %q0 Lod %zero
+%b = OpImageSampleExplicitLod %f4 %texD %q1 Lod %zero
+%c = OpImageSampleExplicitLod %f4 %texD %q2 Lod %zero
+%d = OpImageSampleExplicitLod %f4 %texD %q3 Lod %zero
+%ab = OpFAdd %f4 %a %b
+%cd = OpFAdd %f4 %c %d
+%diags = OpFAdd %f4 %ab %cd
 %downColor = OpVectorTimesScalar %f4 %diags %quarter
 OpBranch %store
 
-; 1/12 * (2 * diagonals + four axial taps at one source pixel)
+; Apple 26A434 AGX2 13-tap reconstruction kernel with chained hardware FMA.
 %expand = OpLabel
-%xt = OpFMul %f %dx %two
-%yt = OpFMul %f %dy %two
-%horizontal = OpCompositeConstruct %f2 %xt %zero
-%vertical = OpCompositeConstruct %f2 %zero %yt
-%q4 = OpFAdd %f2 %uv %horizontal
-%q5 = OpFSub %f2 %uv %horizontal
-%q6 = OpFAdd %f2 %uv %vertical
-%q7 = OpFSub %f2 %uv %vertical
-%tu = OpSampledImage %sampled %inTex %smp
-%e = OpImageSampleExplicitLod %f4 %tu %q4 Lod %zero
-%g = OpImageSampleExplicitLod %f4 %tu %q5 Lod %zero
-%h = OpImageSampleExplicitLod %f4 %tu %q6 Lod %zero
-%i = OpImageSampleExplicitLod %f4 %tu %q7 Lod %zero
-%eg = OpFAdd %f4 %e %g
-%hi = OpFAdd %f4 %h %i
-%axial = OpFAdd %f4 %eg %hi
-%diags2 = OpVectorTimesScalar %f4 %diags %two
-%eight = OpFAdd %f4 %diags2 %axial
-%upColor = OpVectorTimesScalar %f4 %eight %twelfth
+%texU = OpSampledImage %sampled %inTex %smp
+%unit = OpVectorTimesScalar %f2 %step %radius
+%ux = OpCompositeExtract %f %unit 0
+%uy = OpCompositeExtract %f %unit 1
+%uny = OpFNegate %f %uy
+%uCross = OpCompositeConstruct %f2 %ux %uny
+%uH = OpCompositeConstruct %f2 %ux %zero
+%uV = OpCompositeConstruct %f2 %zero %uy
+%ux2 = OpFMul %f %ux %two
+%uy2 = OpFMul %f %uy %two
+%uH2 = OpCompositeConstruct %f2 %ux2 %zero
+%uV2 = OpCompositeConstruct %f2 %zero %uy2
+
+; Center tap
+%sC = OpImageSampleExplicitLod %f4 %texU %uv Lod %zero
+%acc0 = OpVectorTimesScalar %f4 %sC %wCenter
+
+; Four diagonal taps (±1, ±1) -> FMA into acc0
+%ud0 = OpFAdd %f2 %uv %unit
+%ud1 = OpFSub %f2 %uv %unit
+%ud2 = OpFAdd %f2 %uv %uCross
+%ud3 = OpFSub %f2 %uv %uCross
+%sd0 = OpImageSampleExplicitLod %f4 %texU %ud0 Lod %zero
+%sd1 = OpImageSampleExplicitLod %f4 %texU %ud1 Lod %zero
+%sd2 = OpImageSampleExplicitLod %f4 %texU %ud2 Lod %zero
+%sd3 = OpImageSampleExplicitLod %f4 %texU %ud3 Lod %zero
+%sd01 = OpFAdd %f4 %sd0 %sd1
+%sd23 = OpFAdd %f4 %sd2 %sd3
+%sdSum = OpFAdd %f4 %sd01 %sd23
+%acc1 = OpExtInst %f4 %gl Fma %sdSum %wDiag4 %acc0
+
+; Four axial taps (±1, 0), (0, ±1) -> FMA into acc1
+%ua0 = OpFAdd %f2 %uv %uH
+%ua1 = OpFSub %f2 %uv %uH
+%ua2 = OpFAdd %f2 %uv %uV
+%ua3 = OpFSub %f2 %uv %uV
+%sa0 = OpImageSampleExplicitLod %f4 %texU %ua0 Lod %zero
+%sa1 = OpImageSampleExplicitLod %f4 %texU %ua1 Lod %zero
+%sa2 = OpImageSampleExplicitLod %f4 %texU %ua2 Lod %zero
+%sa3 = OpImageSampleExplicitLod %f4 %texU %ua3 Lod %zero
+%sa01 = OpFAdd %f4 %sa0 %sa1
+%sa23 = OpFAdd %f4 %sa2 %sa3
+%saSum = OpFAdd %f4 %sa01 %sa23
+%acc2 = OpExtInst %f4 %gl Fma %saSum %wAxial4 %acc1
+
+; Four far axial taps (±2, 0), (0, ±2) -> FMA into acc2
+%uf0 = OpFAdd %f2 %uv %uH2
+%uf1 = OpFSub %f2 %uv %uH2
+%uf2 = OpFAdd %f2 %uv %uV2
+%uf3 = OpFSub %f2 %uv %uV2
+%sf0 = OpImageSampleExplicitLod %f4 %texU %uf0 Lod %zero
+%sf1 = OpImageSampleExplicitLod %f4 %texU %uf1 Lod %zero
+%sf2 = OpImageSampleExplicitLod %f4 %texU %uf2 Lod %zero
+%sf3 = OpImageSampleExplicitLod %f4 %texU %uf3 Lod %zero
+%sf01 = OpFAdd %f4 %sf0 %sf1
+%sf23 = OpFAdd %f4 %sf2 %sf3
+%sfSum = OpFAdd %f4 %sf01 %sf23
+%upColor = OpExtInst %f4 %gl Fma %sfSum %wFar4 %acc2
 OpBranch %store
+
 %store = OpLabel
 %rgba = OpPhi %f4 %downColor %reduce %upColor %expand
 OpImageWrite %outImage %xy %rgba
