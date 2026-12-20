@@ -15,11 +15,14 @@ static void pref_link(struct app *a, int x, int y, int width, enum icon_id glyph
 // Editorial content plane: neutral ruled surface, restrained 2px radius,
 // 2px top-left stamp-accent bar, header divider. Liquid Glass stays on the
 // floating chrome (sidebar, toolbar, player deck, pinned section bar, sheets).
-static int pref_radius(const struct app *a) { (void)a; return 2; }
+static int pref_radius(const struct app *a) {
+    return a->glass ? clamp(8 * a->roundness / 50, 2, 18) : 2;
+}
 static void pref_card(struct app *a, int x, int y, int width, int height, const char *label) {
-    box(a, x, y, width, height, pref_radius(a), PAINT(TEXT_INK, a->glass ? 10 : 13));
-    ring(a, x, y, width, height, pref_radius(a), 1, RULE_STRONG);
-    accent_bar(a, x, y, clamp(width / 5, 56, 96));
+    int r = pref_radius(a);
+    box(a, x, y, width, height, r, PAINT(TEXT_INK, a->glass ? 10 : 13));
+    ring(a, x, y, width, height, r, 1, RULE_STRONG);
+    accent_bar(a, x + r, y, clamp(width / 5, 56, 96));
     text(a, x + 21, y + 46, width - 42, 20, WHITE, label, true);
     rule_h(a, x + 21, y + 58, width - 42, RULE_SOFT);
 }
@@ -41,12 +44,16 @@ static void pref_switch(struct app *a, int x, int y, int width, const char *titl
 }
 static void pref_slider(struct app *a, int x, int y, int width, const char *title, int amount, int id) {
     bool wide = id == PR_OPACITY || id == PR_SIDEBAR || id == PR_PLAYER_ROUND || id == PR_BACKDROP ||
-                id == PR_LYRIC_GLOW || id == PR_LYRIC_LIFT;
+                id == PR_LYRIC_GLOW || id == PR_LYRIC_LIFT ||
+                (id >= PR_OPT_REFRACT && id <= PR_OPT_ANGLE);
     int start = x + (wide ? 139 : 113), len = width - (start - x) - 61;
     int min = id == PR_OPACITY ? 55 : id == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
     int pos = (amount - min) * len / (100 - min);
     char label[12];
-    snprintf(label, sizeof label, "%d%%", amount);
+    if (id == PR_OPT_ANGLE)
+        snprintf(label, sizeof label, "%d°", (amount * 36 + 5) / 10);
+    else
+        snprintf(label, sizeof label, "%d%%", amount);
     text(a, x, y + 5, start - x - 9, 14, WHITE, title, false);
     text_tab(a, x + width - 39, y + 5, 42, 13, GRAY, label, false);
     box(a, start, y - 1, len, 2, 0, RULE_STRONG);
@@ -227,7 +234,8 @@ static void pref_connections(struct app *a, int x, int y, int w) {
 }
 static int appearance_height(struct app *a) {
     struct preferences *p = &a->controls->view;
-    return 238 + (a->glass ? 136 + (p->fine ? 117 : 0) : 0) + (p->translucent ? 75 : 0) + 465;
+    int fine_h = p->fine ? 196 + (p->glass_pro ? 514 : 0) : 0;
+    return 238 + (a->glass ? 136 + fine_h : 0) + (p->translucent ? 75 : 0) + 465;
 }
 static void pref_appearance(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
@@ -296,7 +304,42 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
             pref_slider(a, x, y + 22, w, "Diffusion", a->diffusion, PR_DIFFUSION);
             pref_slider(a, x, y + 61, w, "Accent tint", a->tint, PR_TINT);
             pref_slider(a, x, y + 100, w, "Roundness", a->roundness, PR_ROUND);
-            y += 117;
+            int rbar = y + 124;
+            highlight(a, x, rbar, w, 36, 3, PAINT(TEXT_INK, 14));
+            ring(a, x, rbar, w, 36, 3, 1, RULE_SOFT);
+            for (int i = 0; i < GLASS_RECIPE_COUNT; i++) {
+                int left = x + 3 + (w - 6) * i / GLASS_RECIPE_COUNT;
+                int len = (w - 6) * (i + 1) / GLASS_RECIPE_COUNT - (w - 6) * i / GLASS_RECIPE_COUNT - 1;
+                bool on = p->glass_recipe == i;
+                if (on) {
+                    highlight(a, left, rbar + 3, len, 30, 2, PAINT(TEXT_INK, 40));
+                    box(a, left, rbar + 31, len, 2, 0, LIME);
+                }
+                int lw = ui_coord(a, advance(a, glass_recipes[i], glass_recipes[i] + strlen(glass_recipes[i]),
+                                             pixels(a, 12)) / (int)a->scale);
+                text(a, left + (len - lw) / 2, rbar + 23, len - 4, 12, on ? WHITE : GRAY, glass_recipes[i], on);
+                reg(a, left, rbar, len, 36, PREF_ACTION, PR_RECIPE + i);
+            }
+            text(a, x, y + 184, 120, 14, WHITE, p->glass_pro ? "Hide full optics" : "Full optics", true);
+            icon(a, x + (p->glass_pro ? 116 : 86), y + 179, 15, p->glass_pro ? ICON_UP : ICON_DOWN, GRAY);
+            reg(a, x, y + 164, 140, 32, PREF_ACTION, PR_GLASS_PRO);
+            y += 196;
+            if (p->glass_pro) {
+                pref_slider(a, x, y + 20, w, "Refraction", p->glass_refract, PR_OPT_REFRACT);
+                pref_slider(a, x, y + 59, w, "Bevel depth", p->glass_bevel, PR_OPT_BEVEL);
+                pref_slider(a, x, y + 98, w, "Dispersion", p->glass_dispersion, PR_OPT_DISPERSION);
+                pref_slider(a, x, y + 137, w, "Specular", p->glass_specular, PR_OPT_SPECULAR);
+                pref_slider(a, x, y + 176, w, "Rim width", p->glass_rim_w, PR_OPT_RIM_W);
+                pref_slider(a, x, y + 215, w, "Edge caustic", p->glass_caustic, PR_OPT_CAUSTIC);
+                pref_slider(a, x, y + 254, w, "Fresnel sheen", p->glass_fresnel, PR_OPT_FRESNEL);
+                pref_slider(a, x, y + 293, w, "Outer rim", p->glass_outer, PR_OPT_OUTER);
+                pref_slider(a, x, y + 332, w, "Glass shadow", p->glass_shadow, PR_OPT_SHADOW);
+                pref_slider(a, x, y + 371, w, "Surface fill", p->glass_fill, PR_OPT_FILL);
+                pref_slider(a, x, y + 410, w, "Saturation", p->glass_sat, PR_OPT_SAT);
+                pref_slider(a, x, y + 449, w, "Magnify", p->glass_magnify, PR_OPT_MAGNIFY);
+                pref_slider(a, x, y + 488, w, "Light angle", p->glass_angle, PR_OPT_ANGLE);
+                y += 514;
+            }
         }
     }
     box(a, x, y + 26, w, 1, 0, FAINT);
@@ -478,22 +521,26 @@ static void pref_sections(struct app *a, int x, int y, int width, bool pinned, i
         if (used + wide[n] + 8 > width) break;
         used += wide[n] + 6;
     }
+    int br = 2;
     if (pinned) {
         if (a->glass)
-            glass(a, x - 6, y - 4, used + 6, 40, editorial_radius(a, 4), PANEL_FILL);
-        else
-            box(a, x - 6, y - 4, used + 6, 40, 2, PAINT(PANEL_FILL, 245));
-        ring(a, x - 6, y - 4, used + 6, 40, editorial_radius(a, 4), 1, RULE_STRONG);
+            br = glass(a, x - 6, y - 4, used + 6, 40, 11, PANEL_FILL);
+        else {
+            box(a, x - 6, y - 4, used + 6, 40, br, PAINT(PANEL_FILL, 245));
+            ring(a, x - 6, y - 4, used + 6, 40, br, 1, RULE_STRONG);
+        }
+        if (a->glass && a->legacy) ring(a, x - 6, y - 4, used + 6, 40, br, 1, RULE_STRONG);
     }
+    int ir = a->glass ? clamp((pinned ? br : clamp(11 * a->roundness / 50, 0, 20)) - 4, 2, 16) : 2;
     int cx = x;
     for (int i = 0; i < n; i++) {
         bool lit = i == now;
-        feedback(a, PREF_ACTION, PR_JUMP + i, cx, y, wide[i], 32, 2);
+        feedback(a, PREF_ACTION, PR_JUMP + i, cx, y, wide[i], 32, ir);
         if (lit)
-            box(a, cx, y, wide[i], 32, 2, LIME);
+            box(a, cx, y, wide[i], 32, ir, LIME);
         else if (!pinned) {
-            box(a, cx, y, wide[i], 32, 2, PAINT(TEXT_INK, 10));
-            ring(a, cx, y, wide[i], 32, 2, 1, RULE_SOFT);
+            box(a, cx, y, wide[i], 32, ir, PAINT(TEXT_INK, 10));
+            ring(a, cx, y, wide[i], 32, ir, 1, RULE_SOFT);
         }
         text_tab(a, cx + 13, y + 21, wide[i] - 16, 12, lit ? on_accent(LIME) : WHITE, section_names[i], lit);
         reg(a, cx, y, wide[i], 32, PREF_ACTION, PR_JUMP + i);
@@ -559,7 +606,10 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     pref_access(a, x, top, right);
     at[7] = top + ACCESS_CARD + 16 + lift;
     pref_keys(a, x, top + ACCESS_CARD + 16, right, count);
-    a->ui->clip_top = 78;
+    if (pinned)
+        a->ui->clip_top = a->ui->clip_bottom = 0;
+    else
+        a->ui->clip_top = 78;
     pref_sections(a, x0, pinned ? 82 : bar, width, pinned, offset);
     a->ui->clip_top = a->ui->clip_bottom = 0;
     if (!p->maximum) return;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
+#include "glass_math.h"
 #include "controls.h"
 #include "motion.h"
 #include "motion_cover.h"
@@ -768,21 +769,34 @@ static void reg(struct app *a, int x, int y, int w, int h, enum action act, int 
     if (a->nhits < (int)LEN(a->hits)) a->hits[a->nhits++] = (struct hit){x, y, w, h, act, arg};
 }
 static uint32_t panel_fill(const struct app *a, enum paint color) {
-    int opacity = color == SIDE_FILL ? a->controls->view.sidebar : 100;
+    const struct preferences *p = a->controls ? &a->controls->view : NULL;
+    int opacity = color == SIDE_FILL ? (p ? p->sidebar : 50) : 100;
     if (!a->glass) return PAINT(color, 255 * opacity / 100);
     static const int alpha[] = {0, 18, 17, 6, 34, 22, 10};
     uint32_t surface = COLOR(color);
     bool standard = surface == (color == PLAYER_FILL ? 0xff161112u
                                  : color == SIDE_FILL ? 0xff31282au
-                                                      : 0xff1e1819u);
-    uint32_t base = !standard ? surface : color == PANEL_FILL ? RGBA(186, 197, 218, 255)
-                                                            : RGBA(245, 252, 255, 255);
+                                                      : 0xff1e1819u) ||
+                    surface == (color == PLAYER_FILL ? 0xff141111u
+                                 : color == SIDE_FILL ? 0xff171414u
+                                                      : 0xff1a1616u);
+    bool ice = p && p->glass_recipe == GLASS_RECIPE_ICE;
+    uint32_t base = !standard ? surface
+                    : ice     ? RGBA(224, 244, 255, 255)
+                    : color == PANEL_FILL ? RGBA(186, 197, 218, 255)
+                                          : RGBA(245, 252, 255, 255);
     int strength = a->intensity, tint = a->tint * strength / 100;
     int mix = alpha[a->glass] + (standard ? 0 : 100);
-    if (a->controls->theme.light) mix = 185;
+    if (a->controls->theme.light) mix = ice ? 42 : 185;
     mix += tint / 3;
     int cover = (100 - strength) * (100 - strength);
     int density = mix + (255 - mix) * cover / 10000;
+    int fill_pct = p ? p->glass_fill : 45;
+    if (fill_pct <= 45)
+        density = density * fill_pct / 45;
+    else
+        density = density + (220 - density) * (fill_pct - 45) / 55;
+    density = clamp(density, 0, 255);
     uint32_t result = (uint32_t)(density * opacity / 100) << 24;
     for (int k = 0; k < 24; k += 8) {
         int channel = (((base >> k) & 255) * (100 - tint) + ((LIME >> k) & 255) * tint) / 100;
@@ -819,27 +833,45 @@ static void lens(struct app *a, int x, int y, int w, int h, int radius, float op
     // The playback deck is composed after the scrollable preferences cards.
     unsigned limit = a->ui->clip_bottom ? 11 : 12;
     if (a->count >= LEN(a->lenses) || a->count >= limit) return;
-    // Depth, refraction strength and opacity of the native lens shader.
+    // Depth, refraction strength and opacity resolved via stripped Apple 26A434
+    // SIMD assembly (glass_math.S), scaled by user bevel & style overrides.
     static const float material_style[][3] = {{0},
-                                              {14, .58f, .66f},
-                                              {18, .88f, .96f},
-                                              {11, .68f, .54f},
-                                              {22, .40f, .99f},
-                                              {20, 1.15f, .90f},
-                                              {28, 1.6f, .88f}};
+                                              {16, .68f, .76f},
+                                              {22, 1.05f, .96f},
+                                              {24, 1.32f, .94f},
+                                              {24, .65f, .99f},
+                                              {26, 1.35f, .96f},
+                                              {30, 1.80f, .96f}};
     const float *style = material_style[a->glass];
+    const struct preferences *p = a->controls ? &a->controls->view : NULL;
+    float bevel_mul = p ? (0.25f + p->glass_bevel * 0.021f) : 1.0f;
     float s = a->scale * zoom(a) * .01f;
     float geometry[] = {left, top, right - left, bottom - top};
+    float min_pt = (float)(w < h ? w : h);
+    unsigned role = modal ? PEAR_ROLE_POPOVER
+                    : a->glass == 3 ? PEAR_ROLE_CLEAR
+                    : w > 2 * h ? PEAR_ROLE_DOCK
+                    : PEAR_ROLE_REGULAR;
+    struct pear_glass_26a434 m26;
+    pear_glass_resolve_26a434(&m26, role, min_pt, a->controls ? !a->controls->theme.light : 1u);
+    float base_depth = fmaxf(m26.inner_height, style[0]);
     float corner = fminf(pixels(a, radius), fminf(geometry[2], geometry[3]) * .5f);
-    float material[] = {corner, style[0] * s, style[1], style[2] * opacity};
+    float material[] = {corner, base_depth * bevel_mul * s, style[1], style[2] * opacity};
     pear_pack_lens(&a->lenses[a->count++], geometry, material);
 }
-static void glass(struct app *a, int x, int y, int w, int h, int radius, enum paint color) {
-    radius = a->glass ? clamp(radius * a->roundness / 50, 0, (w < h ? w : h) / 2) : 0;
-    float opacity = color == SIDE_FILL ? a->controls->view.sidebar * .01f : 1.f;
+static int glass_with_radius(struct app *a, int x, int y, int w, int h, int radius, enum paint color) {
+    radius = clamp(radius, 0, (w < h ? w : h) / 2);
+    float side_op = a->controls->view.sidebar * .01f;
+    float opacity = color == SIDE_FILL ? (side_op > 0.f ? fmaxf(side_op, 0.72f) : 0.f) : 1.f;
     lens(a, x, y, w, h, radius, opacity, false);
     box(a, x, y, w, h, radius, panel_fill(a, color));
-    glint(a, x, y, w, h, radius, (int)(opacity * (color == PANEL_FILL ? 65 : 32)));
+    if (a->legacy)
+        glint(a, x, y, w, h, radius, (int)(opacity * (color == PANEL_FILL ? 65 : 32)));
+    return radius;
+}
+static int glass(struct app *a, int x, int y, int w, int h, int base, enum paint color) {
+    int radius = a->glass ? clamp(base * a->roundness / 50, 0, (w < h ? w : h) / 2) : 0;
+    return glass_with_radius(a, x, y, w, h, radius, color);
 }
 // Editorial geometry helpers: 1px architectural hairlines and the 2px stamp-accent bar.
 static void ring(struct app *a, int x, int y, int w, int h, int radius, int line, uint32_t color);
@@ -853,9 +885,6 @@ static uint32_t on_accent(uint32_t c) {
     float r = linear_rgb(c & 255), g = linear_rgb(c >> 8 & 255), b = linear_rgb(c >> 16 & 255);
     float lum = .2126f * r + .7152f * g + .0722f * b;
     return lum > .32f ? RGBA(17, 17, 20, 255) : RGBA(253, 250, 249, 255);
-}
-static int editorial_radius(const struct app *a, int base) {
-    return a->glass ? clamp(base * a->roundness / 50, 2, base * 3 / 2) : 2;
 }
 #define RULE_SOFT PAINT(TEXT_INK, CONTRAST ? 64 : 28)
 #define RULE_STRONG PAINT(TEXT_INK, CONTRAST ? 110 : 52)
@@ -1004,12 +1033,14 @@ static void tool(struct app *a, int x, int y, enum icon_id id, uint32_t color, e
     reg(a, x - 16, y - 16, 32, 32, op, arg);
 }
 static void pill(struct app *a, int x, int y, int w, const char *name, enum action op, int arg) {
-    int r = editorial_radius(a, 3);
+    int r = 2;
     if (a->glass)
-        glass(a, x, y, w, 34, r, PANEL_FILL);
-    else
+        r = glass(a, x, y, w, 34, 9, PANEL_FILL);
+    else {
         box(a, x, y, w, 34, r, PAINT(TEXT_INK, 24));
-    ring(a, x, y, w, 34, r, 1, RULE_STRONG);
+        ring(a, x, y, w, 34, r, 1, RULE_STRONG);
+    }
+    if (a->glass && a->legacy) ring(a, x, y, w, 34, r, 1, RULE_STRONG);
     feedback(a, op, arg, x, y, w, 34, r);
     text(a, x + 15, y + 22, w - 22, 13, WHITE, name, true);
     reg(a, x, y, w, 34, op, arg);
@@ -1067,14 +1098,14 @@ static bool quality(struct app *a, char *out, size_t n) {
 static void deck(struct app *a, int w, int h) {
     int x = w / 2, y = h - 70, cy = y - 2;
     const struct preferences *p = &a->controls->view;
-    // Floating Liquid Glass deck with restrained editorial radius and hairline framing.
+    // Floating Liquid Glass deck scales independently from sharp (0%) to full pill (100%).
     if (p->docked_player) {
-        glass(a, 0, h - 104, w, 104, 0, PLAYER_FILL);
+        glass_with_radius(a, 0, h - 104, w, 104, 0, PLAYER_FILL);
         rule_h(a, 0, h - 104, w, RULE_STRONG);
     } else {
-        int dr = clamp(10 * p->player_round / 100, 0, 14);
-        glass(a, 12, h - 104, w - 24, 92, dr, PLAYER_FILL);
-        ring(a, 12, h - 104, w - 24, 92, dr, 1, RULE_SOFT);
+        int dr = clamp(46 * p->player_round / 100, 0, 46);
+        glass_with_radius(a, 12, h - 104, w - 24, 92, dr, PLAYER_FILL);
+        if (!a->glass || a->legacy) ring(a, 12, h - 104, w - 24, 92, dr, 1, RULE_SOFT);
     }
     if (a->have_song)
         art(a, &a->current, 45, y - 16, 56, -1);
@@ -1222,16 +1253,16 @@ static int measure(struct app *a, const char *s, const char *stop, int size) {
 // while typing an accent ring around the whole field, a caret after the
 // words and a button that clears them. A long query keeps its end in view.
 static void search(struct app *a, int l, int y, int width, bool chrome) {
-    int r = editorial_radius(a, 4);
+    int r = a->glass ? clamp(10 * a->roundness / 50, 0, 18) : 2;
     if (chrome && a->glass)
-        glass(a, l, y, width, 36, r, PANEL_FILL);
+        r = glass_with_radius(a, l, y, width, 36, r, PANEL_FILL);
     else
         box(a, l, y, width, 36, r, PAINT(TEXT_INK, chrome ? 26 : a->glass ? 10 : 14));
     bool typing = a->typing, words = *a->query;
     if (typing) {
         ring(a, l, y, width, 36, r, 1, LIME);
-        accent_bar(a, l, y + 34, width);
-    } else
+        if (r <= 4) accent_bar(a, l, y + 34, width);
+    } else if (!chrome || !a->glass || a->legacy)
         ring(a, l, y, width, 36, r, 1, RULE_STRONG);
     icon(a, l + 20, y + 18, 16, ICON_SEARCH, typing ? WHITE : GRAY);
     reg(a, l, y, width, 36, FOCUS, 1);
@@ -1265,12 +1296,12 @@ static void search(struct app *a, int l, int y, int width, bool chrome) {
 // A place in the sidebar. Restrained editorial surface with a 2px left stamp-accent bar.
 static void side(struct app *a, int x, int width, int y, int h, enum icon_id glyph, const char *name,
                  enum action op, int arg, bool active) {
-    int rh = h - 2, r = 3;
+    int rh = h - 2, r = a->glass ? clamp(8 * a->roundness / 50, 2, rh / 2) : 2;
     bool lit = false;
     if (active) {
         int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
         highlight(a, x, at, width, rh, r, PAINT(TEXT_INK, CONTRAST ? 42 : 24));
-        box(a, x, at + 5, 2, rh - 10, 0, LIME);
+        if (r <= 6) box(a, x, at + 5, 2, rh - 10, 0, LIME);
         lit = abs(at - y) < rh / 2;
     } else
         feedback(a, op, arg, x, y, width, rh, r);
@@ -1308,12 +1339,12 @@ static void playlist_mark(struct app *a, int index, int cx, int cy, int size, bo
 }
 // A sidebar row with a playlist's artwork in place of an icon.
 static void playlist_row(struct app *a, int x, int width, int y, int h, int index, bool active) {
-    int rh = h - 2, r = 3;
+    int rh = h - 2, r = a->glass ? clamp(8 * a->roundness / 50, 2, rh / 2) : 2;
     bool lit = false;
     if (active) {
         int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
         highlight(a, x, at, width, rh, r, PAINT(TEXT_INK, CONTRAST ? 42 : 24));
-        box(a, x, at + 5, 2, rh - 10, 0, LIME);
+        if (r <= 6) box(a, x, at + 5, 2, rh - 10, 0, LIME);
         lit = abs(at - y) < rh / 2;
     } else
         feedback(a, SHOW_PLAYLIST, index, x, y, width, rh, r);
@@ -1340,9 +1371,8 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
 }
 static void compact_sidebar(struct app *a, int h) {
     int sw = side_width(a, 0), bottom = h - 112, cx = 12 + sw / 2;
-    int sr = editorial_radius(a, 8);
-    glass(a, 12, 12, sw, bottom - 12, sr, SIDE_FILL);
-    ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
+    int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
+    if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     // Search opens as a round button.
     bool searching = a->page == SEARCH;
     feedback(a, FOCUS, 1, cx - 20, 24, 40, 40, 20);
@@ -1392,10 +1422,9 @@ static void sidebar(struct app *a, int w, int h) {
         return;
     }
     int sw = side_width(a, w), bottom = h - 112, left = 24, width = sw - 24;
-    int sr = editorial_radius(a, 6);
-    glass(a, 12, 12, sw, bottom - 12, sr, SIDE_FILL);
-    ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
-    accent_bar(a, 12 + sr, 12, 54);
+    int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
+    if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
+    if (sw - 2 * sr >= 16) accent_bar(a, 12 + sr, 12, clamp(sw - 2 * sr, 0, 54));
     // With the window controls on the left, they take the sidebar's top.
     int shift = 0;
     if (controls_left(a)) {
@@ -1466,12 +1495,14 @@ struct control {
 };
 static int capsule(struct app *a, int x, int y, const struct control *c, int n) {
     int width = n * 36 + 8;
-    int r = editorial_radius(a, 5);
+    int r = 2;
     if (a->glass)
-        glass(a, x, y, width, 37, r, PANEL_FILL);
-    else
+        r = glass(a, x, y, width, 37, 10, PANEL_FILL);
+    else {
         box(a, x, y, width, 37, r, PAINT(TEXT_INK, 26));
-    ring(a, x, y, width, 37, r, 1, RULE_SOFT);
+        ring(a, x, y, width, 37, r, 1, RULE_SOFT);
+    }
+    if (a->glass && a->legacy) ring(a, x, y, width, 37, r, 1, RULE_SOFT);
     for (int i = 0; i < n; i++)
         tool(a, x + 22 + 36 * i, y + 18, c[i].icon,
              c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
@@ -4245,12 +4276,13 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
 }
 static void words_panel(struct app *a, int w, int h, bool docked) {
     int width = words_width(w), x = w - 12 - width, y = BAR, height = h - 112 - BAR;
+    int wr = a->glass ? clamp(16 * a->roundness / 50, 0, 32) : 2;
     if (!docked) {
         // Over the page: hide what is underneath and take its clicks.
-        box(a, x, y, width, height, 27, PAINT(WINDOW_FILL, 242));
+        box(a, x, y, width, height, wr, PAINT(WINDOW_FILL, 242));
         reg(a, x, y, width, height, PANEL_BLOCK, 0);
     }
-    glass(a, x, y, width, height, 27, SIDE_FILL);
+    glass_with_radius(a, x, y, width, height, wr, SIDE_FILL);
     int pad = 26, size = lyric_scale(a, clamp((width - 2 * pad) * 9 / 100, 22, 30));
     if (!a->have_song) {
         text(a, x + pad, y + 54, width - 2 * pad, 15, GRAY, "Play a song to see its lyrics.", false);
@@ -4460,21 +4492,26 @@ static void sheet(struct app *a, int w, int h) {
     a->nhits = 0;
     box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
     reg(a, 0, 0, w, h, DISMISS, 0);
-    int outer = editorial_radius(a, 6), inner = 3;
+    int outer = a->glass ? clamp(16 * a->roundness / 50, 0, 32) : 6;
+    int inner = a->glass ? clamp(outer - 8, 2, 14) : 3;
     if (a->glass) {
         int r = outer;
         lens(a, x, y, panel, high, r, 1.f, true);
         // Reveal the soft optical background in the sheet, without sampling
         // the dimmed UI or magnifying the page's text and artwork.
+        int fill_pct = a->controls ? a->controls->view.glass_fill : 45;
         int alpha = 253 - a->intensity * (c->theme.light ? 52 : 116) / 100;
+        alpha = clamp(alpha * (20 + fill_pct) / 65, 36, 248);
         tile_layer(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha), NULL, 0, 0, true);
-        glint(a, x, y, panel, high, r, 128);
-        ring(a, x, y, panel, high, r, 1, RULE_STRONG);
+        if (a->legacy) {
+            glint(a, x, y, panel, high, r, 128);
+            ring(a, x, y, panel, high, r, 1, RULE_STRONG);
+        }
     } else {
         box(a, x, y, panel, high, outer, RULE_STRONG);
         box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
     }
-    accent_bar(a, x + outer, y + 1, 76);
+    if (panel - 2 * outer >= 24) accent_bar(a, x + outer, y + 1, clamp(panel - 2 * outer, 0, 76));
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
     text(a, x + 25, y + 49, panel - 94, 27, WHITE, c->title, true);
     rule_h(a, x + 24, y + 60, panel - 48, RULE_SOFT);

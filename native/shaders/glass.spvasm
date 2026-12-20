@@ -45,6 +45,12 @@ OpMemberDecorate %Lenses 0 Offset 0
 OpMemberDecorate %Lenses 0 NonWritable
 OpMemberDecorate %Lenses 1 Offset 8192
 OpMemberDecorate %Lenses 1 NonWritable
+OpMemberDecorate %Lenses 2 Offset 8208
+OpMemberDecorate %Lenses 2 NonWritable
+OpMemberDecorate %Lenses 3 Offset 8224
+OpMemberDecorate %Lenses 3 NonWritable
+OpMemberDecorate %Lenses 4 Offset 8240
+OpMemberDecorate %Lenses 4 NonWritable
 OpDecorate %Params Block
 OpMemberDecorate %Params 3 Offset 48
 OpMemberDecorate %Params 0 Offset 0
@@ -73,9 +79,10 @@ OpMemberDecorate %Params 4 Offset 56
 %maxLenses = OpConstant %u 256
 %LensArray = OpTypeArray %Lens %maxLenses
 %Masks = OpTypeRuntimeArray %u
-%Lenses = OpTypeStruct %LensArray %Masks
+%Lenses = OpTypeStruct %LensArray %f4 %f4 %f4 %Masks
 %LensList = OpTypePointer PhysicalStorageBuffer %Lenses
 %LensPtr = OpTypePointer PhysicalStorageBuffer %Lens
+%Vec4Ptr = OpTypePointer PhysicalStorageBuffer %f4
 %MaskPtr = OpTypePointer PhysicalStorageBuffer %u
 ; Push words 0..3 = blurred source, output, bytes from the overlay to the
 ; lens records, sampler.
@@ -103,6 +110,7 @@ OpMemberDecorate %Params 4 Offset 56
 %uint1 = OpConstant %u 1
 %uint2 = OpConstant %u 2
 %uint3 = OpConstant %u 3
+%uint4 = OpConstant %u 4
 %uint7 = OpConstant %u 7
 %uint32 = OpConstant %u 32
 %zero = OpConstant %f 0
@@ -141,6 +149,7 @@ OpMemberDecorate %Params 4 Offset 56
 %crystalId = OpConstant %f 6
 %vividBoost = OpConstant %f 0.35
 %satCurveK = OpConstant %f 0.30000001192092896
+%satExtraK = OpConstant %f 0.22
 %lumaComp = OpConstant %f 0.45
 %lumaR = OpConstant %f 0.2125999927520752
 %lumaG = OpConstant %f 0.7152000069618225
@@ -151,7 +160,7 @@ OpMemberDecorate %Params 4 Offset 56
 %innerRegGain = OpConstant %f 2.2
 %innerClearGain = OpConstant %f 2.75
 %innerDockGain = OpConstant %f 1.65
-%maxBend = OpConstant %f 1.6
+%maxBend = OpConstant %f 3.6
 %outerHeightReg = OpConstant %f 0.62
 %outerHeightDock = OpConstant %f 0.72
 %outerRegGain = OpConstant %f 0.85
@@ -183,6 +192,19 @@ OpMemberDecorate %Params 4 Offset 56
 %keyLightX = OpConstant %f -0.57357644    ; angled top-left key (35 deg)
 %keyLightY = OpConstant %f -0.81915204
 %keyLight = OpConstantComposite %f2 %keyLightX %keyLightY
+%defaultOpt0 = OpConstantComposite %f4 %one %negOne %one %one
+%defaultOpt1 = OpConstantComposite %f4 %keyLightX %keyLightY %one %negOne
+%defaultOpt2 = OpConstantComposite %f4 %zero %zero %one %zero
+%shadowSpanK = OpConstant %f 16.0
+%shadowAlphaK = OpConstant %f 0.44
+%troughCenter = OpConstant %f 0.16
+%troughInvW = OpConstant %f 7.142857
+%troughDarkK = OpConstant %f 0.22
+%caustCenter = OpConstant %f 0.36
+%caustInvW = OpConstant %f 3.5714286
+%caustBaseK = OpConstant %f 0.18
+%caustAngK = OpConstant %f 0.30
+%faceSheenK = OpConstant %f 0.065
 %rimWidth = OpConstant %f 1.8
 %diffWidth = OpConstant %f 8.0
 %sharpCos = OpConstant %f 0.17364818       ; cos(80 deg)
@@ -195,7 +217,7 @@ OpMemberDecorate %Params 4 Offset 56
 %rimLobeGain = OpConstant %f 0.30
 %diffLobeGain = OpConstant %f 0.075
 %fresnelSheen = OpConstant %f 0.045
-%maxRefl = OpConstant %f 0.85
+%maxRefl = OpConstant %f 0.92
 
 %main = OpFunction %void None %kernel
 %begin = OpLabel
@@ -263,14 +285,20 @@ OpSelectionMerge %setup None
 OpBranchConditional %hasGlass %lookup %setup
 
 %lookup = OpLabel
+%opt0Ptr = OpAccessChain %Vec4Ptr %lenses %uint1
+%opt1Ptr = OpAccessChain %Vec4Ptr %lenses %uint2
+%opt2Ptr = OpAccessChain %Vec4Ptr %lenses %uint3
+%opt0Load = OpLoad %f4 %opt0Ptr Aligned 16
+%opt1Load = OpLoad %f4 %opt1Ptr Aligned 16
+%opt2Load = OpLoad %f4 %opt2Ptr Aligned 16
 %width = OpCompositeExtract %u %size 0
 %ceilWidth = OpIAdd %u %width %uint7
 %cols = OpShiftRightLogical %u %ceilWidth %uint3
 %col = OpShiftRightLogical %u %fgX %uint3
 %row = OpShiftRightLogical %u %fgY %uint3
 %rowOffset = OpIAdd %u %cols %row
-%colPtr = OpAccessChain %MaskPtr %lenses %uint1 %col
-%rowPtr = OpAccessChain %MaskPtr %lenses %uint1 %rowOffset
+%colPtr = OpAccessChain %MaskPtr %lenses %uint4 %col
+%rowPtr = OpAccessChain %MaskPtr %lenses %uint4 %rowOffset
 %colBits = OpLoad %u %colPtr Aligned 4
 %rowBits = OpLoad %u %rowPtr Aligned 4
 %candidates = OpBitwiseAnd %u %colBits %rowBits
@@ -278,6 +306,39 @@ OpBranch %setup
 
 %setup = OpLabel
 %initial = OpPhi %u %uint0 %render %candidates %lookup
+%opt0 = OpPhi %f4 %defaultOpt0 %render %opt0Load %lookup
+%opt1 = OpPhi %f4 %defaultOpt1 %render %opt1Load %lookup
+%opt2 = OpPhi %f4 %defaultOpt2 %render %opt2Load %lookup
+%optRefract = OpCompositeExtract %f %opt0 0
+%optDisp = OpCompositeExtract %f %opt0 1
+%optSpec = OpCompositeExtract %f %opt0 2
+%optFresnel = OpCompositeExtract %f %opt0 3
+%optKeyX = OpCompositeExtract %f %opt1 0
+%optKeyY = OpCompositeExtract %f %opt1 1
+%optKey = OpCompositeConstruct %f2 %optKeyX %optKeyY
+%optSat = OpCompositeExtract %f %opt1 2
+%optOuter = OpCompositeExtract %f %opt1 3
+%optShadow = OpCompositeExtract %f %opt2 0
+%optCaustic = OpCompositeExtract %f %opt2 1
+%optRimW = OpCompositeExtract %f %opt2 2
+%optMagnify = OpCompositeExtract %f %opt2 3
+%hasOptDisp = OpFOrdGreaterThanEqual %bool %optDisp %zero
+%hasOptOuter = OpFOrdGreaterThanEqual %bool %optOuter %zero
+%hasShadow = OpFOrdGreaterThan %bool %optShadow %epsilon
+%shadowSpan0 = OpFMul %f %shadowSpanK %scale
+%shadowSpan = OpFMul %f %shadowSpan0 %optShadow
+%shadowLimit = OpFAdd %f %half %shadowSpan
+%rimPixelsBase = OpFMul %f %rimWidth %scale
+%rimPixelsOpt = OpFMul %f %rimPixelsBase %optRimW
+%diffPixelsBase = OpFMul %f %diffWidth %scale
+%diffPixelsOpt = OpFMul %f %diffPixelsBase %optRimW
+%allowSpecCrystal = OpFOrdGreaterThan %bool %optSpec %one
+%showSpec = OpLogicalOr %bool %notCrystal %allowSpecCrystal
+%satOver0 = OpFSub %f %optSat %one
+%satOver = OpExtInst %f %gl FMax %satOver0 %zero
+%satExtra = OpFMul %f %satOver %satExtraK
+%bleedGainBase = OpFMul %f %bleedStrength %optFresnel
+%fresnelScaled = OpFMul %f %fresnelSheen %optFresnel
 OpBranch %loop
 
 %loop = OpLabel
@@ -389,7 +450,34 @@ OpBranchConditional %remaining %test %finish
 %sdf = OpSelect %f %hasRadius %sdfSq %sdfRect
 %visible = OpFOrdLessThan %bool %sdf %half
 OpSelectionMerge %join None
-OpBranchConditional %visible %shade %join
+OpBranchConditional %visible %shade %checkShadow
+
+%checkShadow = OpLabel
+%inShRange = OpFOrdLessThan %bool %sdf %shadowLimit
+%doShadow = OpLogicalAnd %bool %hasShadow %inShRange
+OpSelectionMerge %shadowDone None
+OpBranchConditional %doShadow %shadowPass %shadowDone
+
+%shadowPass = OpLabel
+%shDist = OpFSub %f %sdf %half
+%shDen = OpExtInst %f %gl FMax %shadowSpan %safeDenomMin
+%shT0 = OpFDiv %f %shDist %shDen
+%shT = OpExtInst %f %gl FClamp %shT0 %zero %one
+%shInv = OpFSub %f %one %shT
+%shInv2 = OpFMul %f %shInv %shInv
+%shFall = OpFMul %f %shInv2 %shInv
+%shOp = OpExtInst %f %gl FClamp %opacity %zero %one
+%shA0 = OpFMul %f %shFall %optShadow
+%shA1 = OpFMul %f %shA0 %shadowAlphaK
+%shA2 = OpFMul %f %shA1 %shOp
+%shA = OpFMul %f %shA2 %intensity
+%shKeep = OpFSub %f %one %shA
+%shadowed = OpVectorTimesScalar %f4 %under %shKeep
+OpBranch %shadowDone
+
+%shadowDone = OpLabel
+%afterShadow = OpPhi %f4 %under %checkShadow %shadowed %shadowPass
+OpBranch %join
 
 %shade = OpLabel
 ; Single-instruction InverseSqrt analytic normal (inline-sdf.glsl:22).
@@ -421,7 +509,7 @@ OpBranchConditional %visible %shade %join
 
 ; --- Stage 2: Exact Apple 26A434 Circular-Arc Convex Dome Displacement ---
 %d = OpFNegate %f %sdf
-%bevelMax = OpExtInst %f %gl FMax %r %one
+%bevelMax = OpExtInst %f %gl FMax %hSafe %one
 %bevel = OpExtInst %f %gl FClamp %depth %one %bevelMax
 %tInRaw = OpFDiv %f %d %bevel
 %tIn = OpExtInst %f %gl FClamp %tInRaw %zero %one
@@ -431,7 +519,8 @@ OpBranchConditional %visible %shade %join
 %arcInClamped = OpExtInst %f %gl FClamp %arcInSqrt %zero %one
 %profIn = OpFSub %f %one %arcInClamped
 
-%bounded = OpExtInst %f %gl FClamp %power %zero %maxBend
+%powerOpt = OpFMul %f %power %optRefract
+%bounded = OpExtInst %f %gl FClamp %powerOpt %zero %maxBend
 %inGain0 = OpSelect %f %wide %innerDockGain %innerRegGain
 %inGainRole = OpSelect %f %isClear %innerClearGain %inGain0
 %innerDist = OpFMul %f %bevel %inGainRole
@@ -440,7 +529,10 @@ OpBranchConditional %visible %shade %join
 %travel = OpFMul %f %innerAmt %profIn
 %stepN = OpFMul %f2 %n %texelStep
 %offset = OpVectorTimesScalar %f2 %stepN %travel
-%refracted = OpFSub %f2 %uv %offset
+%magStep = OpFMul %f2 %p %texelStep
+%magOff = OpVectorTimesScalar %f2 %magStep %optMagnify
+%refracted0 = OpFSub %f2 %uv %offset
+%refracted = OpFSub %f2 %refracted0 %magOff
 
 ; Outer rim catch displacement (role-matched 26A434 ratios).
 %outerHFrac = OpSelect %f %wide %outerHeightDock %outerHeightReg
@@ -479,13 +571,16 @@ OpBranch %fieldReady
 %field = OpPhi %f4 %base %shade %fieldSoft %fetchBlur
 
 ; --- Stage 3: Exact 7-Tap Weighted Spectral Aberration + Guarded Outer Catch ---
-%bend = OpFOrdGreaterThan %bool %travel %epsilon
+%hasMag = OpFOrdGreaterThan %bool %optMagnify %epsilon
+%hasBend = OpFOrdGreaterThan %bool %travel %epsilon
+%bend = OpLogicalOr %bool %hasBend %hasMag
 OpSelectionMerge %tintFace None
 OpBranchConditional %bend %fringe %tintFace
 
 %fringe = OpLabel
 %origFringe = OpSampledImage %sampled %original %smp
-%dispersion = OpSelect %f %crystal %prism %aberration
+%dispPreset = OpSelect %f %crystal %prism %aberration
+%dispersion = OpSelect %f %hasOptDisp %optDisp %dispPreset
 %abOff = OpVectorTimesScalar %f2 %offset %dispersion
 %ab23 = OpVectorTimesScalar %f2 %abOff %twoThirds
 %ab13 = OpVectorTimesScalar %f2 %abOff %oneThird
@@ -547,12 +642,15 @@ OpBranchConditional %bend %fringe %tintFace
 %rgbFilled = OpFAdd %f4 %rgb %extremaAdd
 
 %fringeDelta = OpFSub %f4 %rgbFilled %field
-%fringeAmount = OpVectorTimesScalar %f4 %fringeDelta %profIn
+%magMix = OpSelect %f %hasMag %one %profIn
+%fringeW = OpExtInst %f %gl FMax %profIn %magMix
+%fringeAmount = OpVectorTimesScalar %f4 %fringeDelta %fringeW
 %innerBlended = OpFAdd %f4 %field %fringeAmount
 
-; Branch-guarded dual outer rim refraction (skip tap when Clear, Crystal, or profOut == 0).
+; Branch-guarded dual outer rim refraction (skip tap when outerOp == 0 or profOut == 0).
 %outerOpBase = OpSelect %f %wide %outerOpDock %outerOpReg
-%outerOp = OpSelect %f %skipOuterLook %zero %outerOpBase
+%outerPreset = OpSelect %f %skipOuterLook %zero %outerOpBase
+%outerOp = OpSelect %f %hasOptOuter %optOuter %outerPreset
 %outerW = OpFMul %f %profOut %outerOp
 %doOuter = OpFOrdGreaterThan %bool %outerW %epsilon
 OpSelectionMerge %afterOuter None
@@ -585,7 +683,8 @@ OpBranch %tintFace
 %adapt0 = OpFMul %f %oneMinusC %satCurveK
 %adaptSat = OpFMul %f %adapt0 %softness
 %baseSat = OpSelect %f %crystal %zero %adaptSat
-%boost = OpSelect %f %vivid %vividBoost %baseSat
+%boost0 = OpSelect %f %vivid %vividBoost %baseSat
+%boost = OpExtInst %f %gl Fma %boost0 %optSat %satExtra
 %additional = OpVectorTimesScalar %f4 %color %boost
 %rich = OpFAdd %f4 %lightIn %additional
 
@@ -613,7 +712,7 @@ OpBranchConditional %doBleed %bleedPass %afterBleed
 %bMod2 = OpFMul %f %bMod %bMod
 %bRamp = OpFMul %f %bMod2 %profOut
 %bRamp2 = OpFMul %f %bRamp %bRamp
-%bGain = OpFMul %f %softness %bleedStrength
+%bGain = OpFMul %f %softness %bleedGainBase
 %bleedW = OpFMul %f %bRamp2 %bGain
 %bleedDelta = OpFSub %f4 %bleedSample %body0
 %bleedAdd = OpVectorTimesScalar %f4 %bleedDelta %bleedW
@@ -621,15 +720,26 @@ OpBranchConditional %doBleed %bleedPass %afterBleed
 OpBranch %afterBleed
 
 %afterBleed = OpLabel
-%body = OpPhi %f4 %body0 %tintFace %bodyBleed %bleedPass
+%bodyRaw = OpPhi %f4 %body0 %tintFace %bodyBleed %bleedPass
+
+; 3D thick-glass refractive edge wall trough (0 when optCaustic == 0).
+%trDiff = OpFSub %f %tIn %troughCenter
+%trAbs = OpExtInst %f %gl FAbs %trDiff
+%trNorm = OpFMul %f %trAbs %troughInvW
+%trRaw = OpFSub %f %one %trNorm
+%trClamp = OpExtInst %f %gl FClamp %trRaw %zero %one
+%trSq = OpFMul %f %trClamp %trClamp
+%trAmt0 = OpFMul %f %trSq %optCaustic
+%negTrDark = OpFNegate %f %troughDarkK
+%trMul = OpExtInst %f %gl Fma %trAmt0 %negTrDark %one
+%body = OpVectorTimesScalar %f4 %bodyRaw %trMul
 
 ; --- Stage 5: Exact Apple 26A434 Dual-Lobe Key + Fill Specular Highlight ---
-%angle = OpDot %f %keyLight %n
+%angle = OpDot %f %optKey %n
 %negAngle = OpFNegate %f %angle
 
 ; Sharp 80-degree rim lobe (profile = mix(step, ramp, 0.75), curvature = 0.75)
-%rimPixels = OpFMul %f %rimWidth %scale
-%rimDiv = OpFDiv %f %d %rimPixels
+%rimDiv = OpFDiv %f %d %rimPixelsOpt
 %rimClamp = OpExtInst %f %gl FClamp %rimDiv %zero %one
 %rimRamp = OpFSub %f %one %rimClamp
 %rimNonZero = OpFOrdGreaterThan %bool %rimRamp %zero
@@ -658,8 +768,7 @@ OpBranch %afterBleed
 %rimTotal = OpExtInst %f %gl Fma %sharpSum %rimLobeGain %ambRim
 
 ; Soft diffuse 52-degree secondary lobe (recipe.rs:62-63)
-%diffPixels = OpFMul %f %diffWidth %scale
-%diffDiv = OpFDiv %f %d %diffPixels
+%diffDiv = OpFDiv %f %d %diffPixelsOpt
 %diffClamp = OpExtInst %f %gl FClamp %diffDiv %zero %one
 %diffRamp = OpFSub %f %one %diffClamp
 %dk0 = OpFSub %f %angle %diffCos
@@ -671,13 +780,36 @@ OpBranch %afterBleed
 %dBoth = OpExtInst %f %gl Fma %df %half %dk
 %dMasked = OpFMul %f %dBoth %diffRamp
 %spec0 = OpExtInst %f %gl Fma %dMasked %diffLobeGain %rimTotal
+%specScaled = OpFMul %f %spec0 %optSpec
+
+; 3D inner caustic glass ribbon + gentle convex dome top-sheen (0 when optCaustic == 0).
+%caDiff = OpFSub %f %tIn %caustCenter
+%caAbs = OpExtInst %f %gl FAbs %caDiff
+%caNorm = OpFMul %f %caAbs %caustInvW
+%caRaw = OpFSub %f %one %caNorm
+%caClamp = OpExtInst %f %gl FClamp %caRaw %zero %one
+%caSq = OpFMul %f %caClamp %caClamp
+%absAng = OpExtInst %f %gl FAbs %angle
+%caGain = OpExtInst %f %gl Fma %absAng %caustAngK %caustBaseK
+%caBand0 = OpFMul %f %caSq %caGain
+%caBand = OpFMul %f %caBand0 %optCaustic
+%pNormScale = OpExtInst %f %gl FMax %hSafe %one
+%pOverH = OpFDiv %f %one %pNormScale
+%pUnit = OpVectorTimesScalar %f2 %p %pOverH
+%domeDot = OpDot %f %optKey %pUnit
+%domeRaw = OpExtInst %f %gl Fma %domeDot %half %half
+%domeClamp = OpExtInst %f %gl FClamp %domeRaw %zero %one
+%domeSheen0 = OpFMul %f %domeClamp %faceSheenK
+%domeSheen = OpFMul %f %domeSheen0 %optCaustic
+%caTotal = OpFAdd %f %caBand %domeSheen
 
 ; Circular-arc Fresnel grazing sheen
 %prof2 = OpFMul %f %profIn %profIn
 %prof3 = OpFMul %f %prof2 %profIn
-%spec1 = OpExtInst %f %gl Fma %prof3 %fresnelSheen %spec0
-%specClamped = OpExtInst %f %gl FClamp %spec1 %zero %maxRefl
-%reflection = OpSelect %f %crystal %zero %specClamped
+%spec1 = OpExtInst %f %gl Fma %prof3 %fresnelScaled %specScaled
+%spec2 = OpFAdd %f %spec1 %caTotal
+%specClamped = OpExtInst %f %gl FClamp %spec2 %zero %maxRefl
+%reflection = OpSelect %f %showSpec %specClamped %zero
 
 ; Exact 26A434 quadratic highlight response blended with dark-surface headroom:
 ; quad = body * (3 - 2 * body), response = mix(1 - body, quad, 0.35)
@@ -702,7 +834,7 @@ OpBranch %afterBleed
 OpBranch %join
 
 %join = OpLabel
-%result = OpPhi %f4 %under %test %composited %afterBleed
+%result = OpPhi %f4 %afterShadow %shadowDone %composited %afterBleed
 OpBranch %advance
 
 %advance = OpLabel

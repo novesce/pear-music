@@ -14,6 +14,8 @@
 #include "spicy_lyrics.h"
 #include "room.h"
 #include "community.h"
+#include "vk.h"
+#include <math.h>
 #include <strings.h>
 
 bool pear_proxy_valid(const char *url) {
@@ -29,9 +31,98 @@ bool pear_proxy_valid(const char *url) {
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
 const char *const glass_styles[] = {"Regular", "Clear", "Frosted", "Vivid", "Crystal"};
+const char *const glass_recipes[] = {"Apple 26", "Liquid", "Glass", "Clear Ice", "Prism"};
 const uint32_t swatches[] = {0xff64ceb5, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
                              0xffbee186, 0xffffce8f, 0xffffacc1};
 static const int diffusion[] = {50, 20, 85, 45, 0};
+struct glass_recipe_spec {
+    int look, intensity, diffusion, roundness;
+    int refract, bevel, dispersion, specular, rim_w;
+    int caustic, fresnel, outer, shadow, fill, sat, magnify, angle;
+};
+static const struct glass_recipe_spec glass_recipe_table[GLASS_RECIPE_COUNT] = {
+    // 0: Apple 26 (authentic macOS 26 Tahoe baseline)
+    {2, 70, 50, 50, 55, 50, 22, 55, 50, 28, 50, 48, 36, 45, 50, 0, 65},
+    // 1: Liquid (wet convex watery lensing, glossy rim, low frost)
+    {3, 95, 18, 88, 92, 84, 48, 88, 72, 82, 86, 88, 62, 12, 82, 45, 63},
+    // 2: Glass (thick 3D beveled glassmorphism with crisp double-rim caustic)
+    {2, 90, 36, 78, 76, 78, 30, 92, 84, 94, 78, 75, 68, 22, 58, 28, 63},
+    // 3: Clear Ice (crystal-sharp zero-blur glacial ice with crisp specular wall)
+    {3, 94, 4, 56, 82, 70, 44, 98, 64, 92, 88, 72, 54, 8, 62, 38, 61},
+    // 4: Prism (vivid high-dispersion crystal rainbow optics)
+    {6, 96, 10, 80, 96, 88, 96, 84, 68, 76, 80, 92, 52, 10, 92, 55, 63},
+};
+static void optics_defaults(struct preferences *p) {
+    const struct glass_recipe_spec *r = &glass_recipe_table[GLASS_RECIPE_APPLE26];
+    p->glass_recipe = GLASS_RECIPE_APPLE26;
+    p->glass_refract = r->refract;
+    p->glass_bevel = r->bevel;
+    p->glass_dispersion = r->dispersion;
+    p->glass_specular = r->specular;
+    p->glass_rim_w = r->rim_w;
+    p->glass_caustic = r->caustic;
+    p->glass_fresnel = r->fresnel;
+    p->glass_outer = r->outer;
+    p->glass_shadow = r->shadow;
+    p->glass_fill = r->fill;
+    p->glass_sat = r->sat;
+    p->glass_magnify = r->magnify;
+    p->glass_angle = r->angle;
+}
+static void apply_glass_recipe(struct app *a, int idx) {
+    if (idx < 0 || idx >= GLASS_RECIPE_COUNT) return;
+    struct preferences *p = &a->controls->view;
+    const struct glass_recipe_spec *r = &glass_recipe_table[idx];
+    p->saved_look = a->glass = r->look;
+    a->intensity = r->intensity;
+    a->diffusion = r->diffusion;
+    a->roundness = r->roundness;
+    p->glass_recipe = idx;
+    p->glass_refract = r->refract;
+    p->glass_bevel = r->bevel;
+    p->glass_dispersion = r->dispersion;
+    p->glass_specular = r->specular;
+    p->glass_rim_w = r->rim_w;
+    p->glass_caustic = r->caustic;
+    p->glass_fresnel = r->fresnel;
+    p->glass_outer = r->outer;
+    p->glass_shadow = r->shadow;
+    p->glass_fill = r->fill;
+    p->glass_sat = r->sat;
+    p->glass_magnify = r->magnify;
+    p->glass_angle = r->angle;
+}
+void preferences_glass_optics(const struct app *a, struct glass_optics *out) {
+    const struct preferences *p = a && a->controls ? &a->controls->view : NULL;
+    if (!p) {
+        *out = (struct glass_optics){
+            .refraction = 1.f, .dispersion = -1.f, .specular = 1.f, .fresnel = 1.f,
+            .key_x = -0.57357644f, .key_y = -0.81915204f, .saturation = 1.f, .outer_catch = -1.f,
+            .shadow = 0.f, .caustic = 0.f, .rim_width = 1.f, .magnify = 0.f};
+        return;
+    }
+    float ref = p->glass_refract <= 50 ? p->glass_refract * 0.02f
+                                       : 1.0f + (p->glass_refract - 50) * 0.036f;
+    float spec = p->glass_specular <= 50 ? p->glass_specular * 0.02f
+                                         : 1.0f + (p->glass_specular - 50) * 0.036f;
+    float fres = p->glass_fresnel <= 50 ? p->glass_fresnel * 0.02f
+                                        : 1.0f + (p->glass_fresnel - 50) * 0.04f;
+    float sat = p->glass_sat <= 50 ? p->glass_sat * 0.02f
+                                   : 1.0f + (p->glass_sat - 50) * 0.032f;
+    float rad = (float)p->glass_angle * 3.6f * (3.14159265f / 180.0f);
+    out->refraction = ref;
+    out->dispersion = p->glass_dispersion * 0.0095f;
+    out->specular = spec;
+    out->fresnel = fres;
+    out->key_x = cosf(rad);
+    out->key_y = sinf(rad);
+    out->saturation = sat;
+    out->outer_catch = p->glass_outer * 0.01f;
+    out->shadow = p->glass_shadow * 0.01f;
+    out->caustic = p->glass_caustic * 0.01f;
+    out->rim_width = 0.45f + p->glass_rim_w * 0.016f;
+    out->magnify = p->glass_magnify * 0.0014f;
+}
 static int number(json_t *p, const char *k, int low, int high, int fallback) {
     json_t *v = json_object_get(p, k);
     json_int_t n = json_integer_value(v);
@@ -47,6 +138,7 @@ static void reset_glass(struct app *a) {
     a->intensity = 70;
     a->tint = 0;
     a->roundness = 50;
+    optics_defaults(&a->controls->view);
 }
 bool auto_lyrics(const struct app *a) { return a->controls && !a->controls->view.no_auto_lyrics; }
 void preferences_defaults(struct app *a) {
@@ -66,6 +158,7 @@ void preferences_defaults(struct app *a) {
     p->early_ms = 250;
     p->motion_covers = true;
     a->diffusion = 50;
+    optics_defaults(p);
 }
 void preferences_read(struct app *a, json_t *j, bool initial) {
     struct preferences *p = &a->controls->view;
@@ -198,6 +291,21 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     a->intensity = number(j, "intensity", 0, 100, 70);
     a->tint = number(j, "tint", 0, 100, 0);
     a->roundness = number(j, "roundness", 0, 100, 50);
+    const struct glass_recipe_spec *dr = &glass_recipe_table[GLASS_RECIPE_APPLE26];
+    p->glass_recipe = number(j, "glassRecipe", -1, GLASS_RECIPE_COUNT - 1, GLASS_RECIPE_APPLE26);
+    p->glass_refract = number(j, "glassRefraction", 0, 100, dr->refract);
+    p->glass_bevel = number(j, "glassBevel", 0, 100, dr->bevel);
+    p->glass_dispersion = number(j, "glassDispersion", 0, 100, dr->dispersion);
+    p->glass_specular = number(j, "glassSpecular", 0, 100, dr->specular);
+    p->glass_rim_w = number(j, "glassRimWidth", 0, 100, dr->rim_w);
+    p->glass_caustic = number(j, "glassCaustic", 0, 100, dr->caustic);
+    p->glass_fresnel = number(j, "glassFresnel", 0, 100, dr->fresnel);
+    p->glass_outer = number(j, "glassOuterRim", 0, 100, dr->outer);
+    p->glass_shadow = number(j, "glassShadow", 0, 100, dr->shadow);
+    p->glass_fill = number(j, "glassSurfaceFill", 0, 100, dr->fill);
+    p->glass_sat = number(j, "glassSaturation", 0, 100, dr->sat);
+    p->glass_magnify = number(j, "glassMagnify", 0, 100, dr->magnify);
+    p->glass_angle = number(j, "glassLightAngle", 0, 100, dr->angle);
     json_int_t accent = json_integer_value(json_object_get(j, "accent"));
     a->accent = accent >= 0xff000000LL && accent <= 0xffffffffLL ? (uint32_t)accent : PORT_PEAR;
     theme_read(a, json_object_get(j, "colors"));
@@ -212,6 +320,20 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("tint", a->tint);
     NUM("roundness", a->roundness);
     NUM("diffusion", a->diffusion);
+    NUM("glassRecipe", p->glass_recipe);
+    NUM("glassRefraction", p->glass_refract);
+    NUM("glassBevel", p->glass_bevel);
+    NUM("glassDispersion", p->glass_dispersion);
+    NUM("glassSpecular", p->glass_specular);
+    NUM("glassRimWidth", p->glass_rim_w);
+    NUM("glassCaustic", p->glass_caustic);
+    NUM("glassFresnel", p->glass_fresnel);
+    NUM("glassOuterRim", p->glass_outer);
+    NUM("glassShadow", p->glass_shadow);
+    NUM("glassSurfaceFill", p->glass_fill);
+    NUM("glassSaturation", p->glass_sat);
+    NUM("glassMagnify", p->glass_magnify);
+    NUM("glassLightAngle", p->glass_angle);
     NUM("savedLook", p->saved_look);
     NUM("accent", a->controls->theme.original[0]);
     json_object_set_new(j, "colors", theme_save(a));
@@ -463,7 +585,10 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
     if (span <= 0) return;
     int value = clamp(x - h->x - 8, 0, span);
     int min = h->data == PR_OPACITY ? 55 : h->data == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
-    int step = h->data == PR_OPACITY || h->data == PR_SIDEBAR ? 1 : 5;
+    int step = h->data == PR_OPACITY || h->data == PR_SIDEBAR || h->data == PR_PLAYER_ROUND ||
+                       (h->data >= PR_OPT_REFRACT && h->data <= PR_OPT_ANGLE)
+                   ? 1
+                   : 5;
     int n = min + ((100 - min) * value + span * step / 2) / (span * step) * step;
     switch (h->data) {
     case PR_SCROLL_SPEED:
@@ -498,6 +623,58 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
         break;
     case PR_BACKDROP:
         p->backdrop = n;
+        break;
+    case PR_OPT_REFRACT:
+        p->glass_refract = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_BEVEL:
+        p->glass_bevel = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_DISPERSION:
+        p->glass_dispersion = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_SPECULAR:
+        p->glass_specular = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_RIM_W:
+        p->glass_rim_w = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_CAUSTIC:
+        p->glass_caustic = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_FRESNEL:
+        p->glass_fresnel = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_OUTER:
+        p->glass_outer = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_SHADOW:
+        p->glass_shadow = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_FILL:
+        p->glass_fill = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_SAT:
+        p->glass_sat = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_MAGNIFY:
+        p->glass_magnify = n;
+        p->glass_recipe = -1;
+        break;
+    case PR_OPT_ANGLE:
+        p->glass_angle = n;
+        p->glass_recipe = -1;
         break;
     default:
         return;
@@ -688,6 +865,18 @@ void preferences_action(struct app *a, int id) {
     struct preferences *p = &c->view;
     a->dirty = true;
     a->status[0] = 0;
+    if (id >= PR_GLASS_OPTICS && id < PR_GLASS_OPTICS_END) {
+        if (id == PR_GLASS_PRO) {
+            p->glass_pro = !p->glass_pro;
+            return;
+        }
+        if (id >= PR_RECIPE && id < PR_RECIPE_END) {
+            apply_glass_recipe(a, id - PR_RECIPE);
+            c->changed = true;
+            return;
+        }
+        return;
+    }
     if (id >= PR_CIDER && id < PR_CIDER_END) {
         cider_action(a, id);
         return;

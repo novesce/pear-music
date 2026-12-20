@@ -7,10 +7,16 @@
 
 struct app;
 struct hit;
+struct glass_optics;
 enum { SCROLL_MIN = 10, SCROLL_DEFAULT = 50 };
 struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
-    bool fine, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
+    bool fine, glass_pro, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
+    // Full Liquid Glass optics (0..100; recipe 0=Apple 26, 1=Liquid, 2=Glass, 3=Clear Ice, 4=Prism, -1=Custom).
+    int glass_recipe;
+    int glass_refract, glass_bevel, glass_dispersion, glass_specular, glass_rim_w;
+    int glass_caustic, glass_fresnel, glass_outer, glass_shadow, glass_fill;
+    int glass_sat, glass_magnify, glass_angle;
     bool filtering, shortcut_here, remember, no_history;
     // Interface options. Most are stored the other way round so that an
     // empty settings file means the defaults.
@@ -142,7 +148,9 @@ bool preferences_key(struct app *, xkb_keysym_t, unsigned, const char *);
 void preferences_dialog(struct app *, int);
 void preferences_submit(struct app *, int, const char *);
 extern const char *const glass_styles[];
+extern const char *const glass_recipes[];
 extern const uint32_t swatches[];
+void preferences_glass_optics(const struct app *, struct glass_optics *);
 _Static_assert(PR_JUMP_END <= PR_LOOK, "Preferences actions overlap the look range");
 // Spicy Lyrics' options, past every other range. preferences_action takes
 // them first.
@@ -202,6 +210,29 @@ enum {
     PR_UPDATE_CHANNEL,
     PR_CIDER_END = 1100
 };
+// Full Liquid Glass optics & recipes (1100..1139).
+enum {
+    PR_GLASS_OPTICS = 1100,
+    PR_GLASS_PRO = PR_GLASS_OPTICS,
+    PR_RECIPE,                    // five recipes follow (Apple 26, Liquid, Glass, Clear Ice, Prism)
+    PR_RECIPE_END = PR_RECIPE + 5,
+    PR_OPT_REFRACT = 1110,
+    PR_OPT_BEVEL,
+    PR_OPT_DISPERSION,
+    PR_OPT_SPECULAR,
+    PR_OPT_RIM_W,
+    PR_OPT_CAUSTIC,
+    PR_OPT_FRESNEL,
+    PR_OPT_OUTER,
+    PR_OPT_SHADOW,
+    PR_OPT_FILL,
+    PR_OPT_SAT,
+    PR_OPT_MAGNIFY,
+    PR_OPT_ANGLE,
+    PR_GLASS_OPTICS_END
+};
+enum { GLASS_RECIPE_APPLE26, GLASS_RECIPE_LIQUID, GLASS_RECIPE_GLASS, GLASS_RECIPE_ICE, GLASS_RECIPE_PRISM,
+       GLASS_RECIPE_COUNT };
 bool pear_proxy_valid(const char *url);
 extern const char *const start_names[START_COUNT];
 int start_page(const struct app *); // the page to open, or -1 for the default

@@ -91,6 +91,7 @@ struct pear_gpu {
     char device_name[128], driver_text[32];
     bool descriptor_heap_ok;
     float softness, dock_softness, strength, look, spread, fill, scale;
+    struct glass_optics optics;
 
     PFN_vkWriteResourceDescriptorsEXT write_resources;
     PFN_vkWriteSamplerDescriptorsEXT write_samplers;
@@ -699,6 +700,10 @@ struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,
     struct pear_gpu *g = mmap(NULL,sizeof *g,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     if (g==MAP_FAILED) return NULL;
     g->fill=1.f;
+    g->optics=(struct glass_optics){
+        .refraction=1.f, .dispersion=-1.f, .specular=1.f, .fresnel=1.f,
+        .key_x=-0.57357644f, .key_y=-0.81915204f, .saturation=1.f, .outer_catch=-1.f,
+        .shadow=0.f, .caustic=0.f, .rim_width=1.f, .magnify=0.f };
     gpu_glass(g,2,100,100,1);
     for (unsigned i=0;i<DMA_COUNT;i++) g->slots[i].fd=-1;
     if (request_direct && display) {
@@ -807,6 +812,12 @@ void gpu_glass(struct pear_gpu *g,unsigned look,unsigned diffusion,unsigned inte
     g->spread=spread;
 }
 
+void gpu_glass_optics(struct pear_gpu *g,const struct glass_optics *o)
+{
+    if (!g || !o) return;
+    g->optics=*o;
+}
+
 bool gpu_translucency(struct pear_gpu *g,unsigned opacity)
 {
     if (!g) return false;
@@ -909,7 +920,8 @@ bool gpu_resize(struct pear_gpu *g,unsigned w,unsigned h)
     size_t masks=(groups(w)+groups(h))*sizeof(uint32_t);
     // Prefer cached host memory: the overlay is then drawn straight into the
     // upload plane and never copied. The GPU snoops it on integrated parts.
-    if (!new_buffer(g,&g->staging,g->lens_offset + MAX_LENSES*sizeof(struct lens) + masks,
+    if (!new_buffer(g,&g->staging,
+        g->lens_offset + MAX_LENSES*sizeof(struct lens) + sizeof(struct glass_optics) + masks,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         true)
         || (g->staging.address & 15)) return false;
@@ -963,30 +975,33 @@ static void stage_ui(struct pear_gpu *g, const uint32_t *overlay, const int32_t 
 // Intersect one horizontal and one vertical bitset per workgroup. Even on a
 // 4K display these take less than 3 KiB. The half-pixel fringe deliberately
 // overestimates coverage; the shader still evaluates each pixel exactly.
-static void mask_span(uint32_t *mask,unsigned size,float center,float half,uint32_t bit)
+static void mask_span(uint32_t *mask,unsigned size,float center,float half,float pad,uint32_t bit)
 {
-    float lo=center-half-.5f, hi=center+half+.5f;
+    float lo=center-half-.5f-pad, hi=center+half+.5f+pad;
     if (!(lo<size && hi>0.f)) return;
     unsigned first=lo>0.f ? (unsigned)lo/LENS_GROUP : 0;
     unsigned end=hi<size ? (unsigned)hi/LENS_GROUP+1 : groups(size);
     for (unsigned j=first;j<end;j++) mask[j]|=bit;
 }
 
-static void stage_lenses(unsigned char *dst,VkExtent3D size,const struct lens *lenses,unsigned count)
+static void stage_lenses(unsigned char *dst,VkExtent3D size,const struct lens *lenses,unsigned count,
+                         const struct glass_optics *optics,float scale)
 {
     uint32_t mask[2*MAX_EDGE/LENS_GROUP];
     unsigned cols=groups(size.width);
     size_t bytes=(cols+groups(size.height))*sizeof *mask;
     memset(mask,0,bytes);
+    float pad = optics->shadow > 0.0001f ? 16.f * scale * optics->shadow + 1.f : 0.f;
     for (unsigned i=0;i<count && i<MASKED_LENSES;i++) {
         const struct lens *s=lenses+i;
         if (s->opacity<=0.f) continue;
-        mask_span(mask,size.width,s->cx,s->hw,1u<<i);
-        mask_span(mask+cols,size.height,s->cy,s->hh,1u<<i);
+        mask_span(mask,size.width,s->cx,s->hw,pad,1u<<i);
+        mask_span(mask+cols,size.height,s->cy,s->hh,pad,1u<<i);
     }
     // Do read-modify-write work in cache, then write staging memory once.
     memcpy(dst,lenses,count*sizeof *lenses);
-    memcpy(dst+MAX_LENSES*sizeof *lenses,mask,bytes);
+    memcpy(dst+MAX_LENSES*sizeof *lenses,optics,sizeof *optics);
+    memcpy(dst+MAX_LENSES*sizeof *lenses+sizeof *optics,mask,bytes);
 }
 
 static void upload(struct pear_gpu *g,bool changed,bool blur)
@@ -1177,7 +1192,7 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     size_t bytes=(size_t)size.width*size.height*4;
     if (background) raster_copy(dst,background,bytes);
     stage_ui(g,overlay,background ? NULL : region);
-    if (count) stage_lenses(dst+g->lens_offset,size,lenses,count);
+    if (count) stage_lenses(dst+g->lens_offset,size,lenses,count,&g->optics,g->scale);
 
     if (!record(g,index,count,background!=NULL) || !submit(g,index)) return -2;
     if (background || count) g->blurred=count!=0;

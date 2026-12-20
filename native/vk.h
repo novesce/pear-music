@@ -10,10 +10,25 @@ struct pear_gpu;
 // device can be a device name substring or an exact /dev/dri/{card,renderD}N.
 struct pear_gpu *gpu_open(struct wl_display *, struct wl_surface *, const char *device);
 bool gpu_resize(struct pear_gpu *, unsigned width, unsigned height);
+struct glass_optics {
+    float refraction;  // optical bend multiplier (1.0 = Apple 26A434 baseline)
+    float dispersion;  // spectral aberration (<0 = preset default, >=0 = 0..1)
+    float specular;    // dual-lobe specular rim gain (1.0 = baseline)
+    float fresnel;     // grazing Fresnel meniscus & edge bleed gain (1.0 = baseline)
+    float key_x;       // key light unit vector X (cos angle)
+    float key_y;       // key light unit vector Y (sin angle)
+    float saturation;  // adaptive refracted chroma vibrancy (1.0 = baseline)
+    float outer_catch; // outer rim catch refraction (<0 = preset default, >=0 = 0..1)
+    float shadow;      // 3D outer squircle drop shadow strength (0..1)
+    float caustic;     // 3D thick-glass inner bevel caustic & glass wall (0..1)
+    float rim_width;   // specular rim thickness multiplier (1.0 = baseline)
+    float magnify;     // convex dome lens magnification (0..0.14)
+};
 // Use native look indices (0 off, 1 soft, then Regular through Crystal).
 // Amounts are percentages, scale is the Wayland buffer scale. The backdrop
 // stays on the device when only the material changes.
 void gpu_glass(struct pear_gpu *, unsigned look, unsigned diffusion, unsigned intensity, unsigned scale);
+void gpu_glass_optics(struct pear_gpu *, const struct glass_optics *);
 // Call after resize. A compositor without premultiplied alpha keeps an
 // opaque backdrop and returns false. Glyphs and artwork stay opaque.
 bool gpu_translucency(struct pear_gpu *, unsigned opacity);

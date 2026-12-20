@@ -1220,6 +1220,9 @@ static bool present(struct view *v) {
             fd = -1;
         }
     } else {
+        struct glass_optics optics;
+        preferences_glass_optics(a, &optics);
+        gpu_glass_optics(v->gpu, &optics);
         gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
         prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
         fd = gpu_draw_region(v->gpu, (v->uploaded && !a->backdrop_changed) ? NULL : a->background,
@@ -1927,6 +1930,19 @@ static bool offscreen(struct view *v, bool picture) {
     // PEAR_SNAPSHOT_THEME=Sumi|Washi selects a built-in palette for snapshots.
     if (picture && getenv("PEAR_SNAPSHOT_THEME"))
         theme_select_name(a, getenv("PEAR_SNAPSHOT_THEME"));
+    // PEAR_SNAPSHOT_RECIPE=0..4 selects a Liquid Glass recipe; ROUNDNESS=r,pr overrides corners.
+    if (picture && getenv("PEAR_SNAPSHOT_RECIPE"))
+        preferences_action(a, PR_RECIPE + abs(atoi(getenv("PEAR_SNAPSHOT_RECIPE"))) % GLASS_RECIPE_COUNT);
+    int sr, spr;
+    if (picture && getenv("PEAR_SNAPSHOT_ROUNDNESS") &&
+        sscanf(getenv("PEAR_SNAPSHOT_ROUNDNESS"), "%d,%d", &sr, &spr) == 2) {
+        a->roundness = sr < 0 ? 0 : sr > 100 ? 100 : sr;
+        a->controls->view.player_round = spr < 0 ? 0 : spr > 100 ? 100 : spr;
+    }
+    if (picture && getenv("PEAR_SNAPSHOT_PRO")) {
+        a->controls->view.fine = true;
+        a->controls->view.glass_pro = true;
+    }
     // PEAR_SNAPSHOT_JUMP=n presses the nth chip of the Preferences section bar.
     if (picture && getenv("PEAR_SNAPSHOT_JUMP")) {
         compose(a);
@@ -1981,6 +1997,9 @@ static bool offscreen(struct view *v, bool picture) {
                 }
             if (faders != 10) return false;
         }
+        struct glass_optics optics;
+        preferences_glass_optics(a, &optics);
+        gpu_glass_optics(v->gpu, &optics);
         gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
         int fd = -1;
         bool ok = true;
