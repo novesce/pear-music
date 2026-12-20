@@ -197,16 +197,16 @@ OpMemberDecorate %Params 4 Offset 56
 %defaultOpt2 = OpConstantComposite %f4 %zero %zero %one %zero
 %shadowSpanK = OpConstant %f 16.0
 %shadowAlphaK = OpConstant %f 0.44
-%troughCenter = OpConstant %f 0.16
-%troughInvW = OpConstant %f 7.142857
-%troughDarkK = OpConstant %f 0.22
-%caustCenter = OpConstant %f 0.36
-%caustInvW = OpConstant %f 3.5714286
-%caustBaseK = OpConstant %f 0.18
-%caustAngK = OpConstant %f 0.30
-%faceSheenK = OpConstant %f 0.065
-%rimWidth = OpConstant %f 1.8
-%diffWidth = OpConstant %f 8.0
+%edgeWallK = OpConstant %f 5.5
+%troughCenter = OpConstant %f 0.38
+%troughInvW = OpConstant %f 6.25
+%troughDarkK = OpConstant %f 0.24
+%caustCenter = OpConstant %f 0.72
+%caustInvW = OpConstant %f 5.0
+%caustBaseK = OpConstant %f 0.07
+%caustAngK = OpConstant %f 0.24
+%rimWidth = OpConstant %f 1.6
+%diffWidth = OpConstant %f 4.5
 %sharpCos = OpConstant %f 0.17364818       ; cos(80 deg)
 %sharpInvSpan = OpConstant %f 1.21013837   ; 1 / (1 - cos(80 deg))
 %diffCos = OpConstant %f 0.61566148        ; cos(52 deg)
@@ -332,6 +332,8 @@ OpBranch %setup
 %rimPixelsOpt = OpFMul %f %rimPixelsBase %optRimW
 %diffPixelsBase = OpFMul %f %diffWidth %scale
 %diffPixelsOpt = OpFMul %f %diffPixelsBase %optRimW
+%edgeWallBase = OpFMul %f %edgeWallK %scale
+%edgeWallOpt = OpFMul %f %edgeWallBase %optRimW
 %allowSpecCrystal = OpFOrdGreaterThan %bool %optSpec %one
 %showSpec = OpLogicalOr %bool %notCrystal %allowSpecCrystal
 %satOver0 = OpFSub %f %optSat %one
@@ -722,8 +724,10 @@ OpBranch %afterBleed
 %afterBleed = OpLabel
 %bodyRaw = OpPhi %f4 %body0 %tintFace %bodyBleed %bleedPass
 
-; 3D thick-glass refractive edge wall trough (0 when optCaustic == 0).
-%trDiff = OpFSub %f %tIn %troughCenter
+; 3D thick-glass refractive edge wall trough (tight pixel rim only; interior stays 100% clear).
+%edgeT0 = OpFDiv %f %d %edgeWallOpt
+%edgeT = OpExtInst %f %gl FClamp %edgeT0 %zero %one
+%trDiff = OpFSub %f %edgeT %troughCenter
 %trAbs = OpExtInst %f %gl FAbs %trDiff
 %trNorm = OpFMul %f %trAbs %troughInvW
 %trRaw = OpFSub %f %one %trNorm
@@ -782,8 +786,8 @@ OpBranch %afterBleed
 %spec0 = OpExtInst %f %gl Fma %dMasked %diffLobeGain %rimTotal
 %specScaled = OpFMul %f %spec0 %optSpec
 
-; 3D inner caustic glass ribbon + gentle convex dome top-sheen (0 when optCaustic == 0).
-%caDiff = OpFSub %f %tIn %caustCenter
+; Tight 3D inner caustic hairline along outer glass edge only (zero haze in center).
+%caDiff = OpFSub %f %edgeT %caustCenter
 %caAbs = OpExtInst %f %gl FAbs %caDiff
 %caNorm = OpFMul %f %caAbs %caustInvW
 %caRaw = OpFSub %f %one %caNorm
@@ -792,16 +796,7 @@ OpBranch %afterBleed
 %absAng = OpExtInst %f %gl FAbs %angle
 %caGain = OpExtInst %f %gl Fma %absAng %caustAngK %caustBaseK
 %caBand0 = OpFMul %f %caSq %caGain
-%caBand = OpFMul %f %caBand0 %optCaustic
-%pNormScale = OpExtInst %f %gl FMax %hSafe %one
-%pOverH = OpFDiv %f %one %pNormScale
-%pUnit = OpVectorTimesScalar %f2 %p %pOverH
-%domeDot = OpDot %f %optKey %pUnit
-%domeRaw = OpExtInst %f %gl Fma %domeDot %half %half
-%domeClamp = OpExtInst %f %gl FClamp %domeRaw %zero %one
-%domeSheen0 = OpFMul %f %domeClamp %faceSheenK
-%domeSheen = OpFMul %f %domeSheen0 %optCaustic
-%caTotal = OpFAdd %f %caBand %domeSheen
+%caTotal = OpFMul %f %caBand0 %optCaustic
 
 ; Circular-arc Fresnel grazing sheen
 %prof2 = OpFMul %f %profIn %profIn
