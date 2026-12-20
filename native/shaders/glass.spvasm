@@ -197,14 +197,9 @@ OpMemberDecorate %Params 4 Offset 56
 %defaultOpt2 = OpConstantComposite %f4 %zero %zero %one %zero
 %shadowSpanK = OpConstant %f 16.0
 %shadowAlphaK = OpConstant %f 0.44
-%edgeWallK = OpConstant %f 5.5
-%troughCenter = OpConstant %f 0.38
-%troughInvW = OpConstant %f 6.25
-%troughDarkK = OpConstant %f 0.24
-%caustCenter = OpConstant %f 0.72
-%caustInvW = OpConstant %f 5.0
-%caustBaseK = OpConstant %f 0.07
-%caustAngK = OpConstant %f 0.24
+%edgeWallK = OpConstant %f 6.0
+%caustAngK = OpConstant %f 0.22
+%caustFillK = OpConstant %f 0.55
 %rimWidth = OpConstant %f 1.6
 %diffWidth = OpConstant %f 4.5
 %sharpCos = OpConstant %f 0.17364818       ; cos(80 deg)
@@ -722,21 +717,7 @@ OpBranchConditional %doBleed %bleedPass %afterBleed
 OpBranch %afterBleed
 
 %afterBleed = OpLabel
-%bodyRaw = OpPhi %f4 %body0 %tintFace %bodyBleed %bleedPass
-
-; 3D thick-glass refractive edge wall trough (tight pixel rim only; interior stays 100% clear).
-%edgeT0 = OpFDiv %f %d %edgeWallOpt
-%edgeT = OpExtInst %f %gl FClamp %edgeT0 %zero %one
-%trDiff = OpFSub %f %edgeT %troughCenter
-%trAbs = OpExtInst %f %gl FAbs %trDiff
-%trNorm = OpFMul %f %trAbs %troughInvW
-%trRaw = OpFSub %f %one %trNorm
-%trClamp = OpExtInst %f %gl FClamp %trRaw %zero %one
-%trSq = OpFMul %f %trClamp %trClamp
-%trAmt0 = OpFMul %f %trSq %optCaustic
-%negTrDark = OpFNegate %f %troughDarkK
-%trMul = OpExtInst %f %gl Fma %trAmt0 %negTrDark %one
-%body = OpVectorTimesScalar %f4 %bodyRaw %trMul
+%body = OpPhi %f4 %body0 %tintFace %bodyBleed %bleedPass
 
 ; --- Stage 5: Exact Apple 26A434 Dual-Lobe Key + Fill Specular Highlight ---
 %angle = OpDot %f %optKey %n
@@ -786,17 +767,18 @@ OpBranch %afterBleed
 %spec0 = OpExtInst %f %gl Fma %dMasked %diffLobeGain %rimTotal
 %specScaled = OpFMul %f %spec0 %optSpec
 
-; Tight 3D inner caustic hairline along outer glass edge only (zero haze in center).
-%caDiff = OpFSub %f %edgeT %caustCenter
-%caAbs = OpExtInst %f %gl FAbs %caDiff
-%caNorm = OpFMul %f %caAbs %caustInvW
-%caRaw = OpFSub %f %one %caNorm
-%caClamp = OpExtInst %f %gl FClamp %caRaw %zero %one
-%caSq = OpFMul %f %caClamp %caClamp
-%absAng = OpExtInst %f %gl FAbs %angle
-%caGain = OpExtInst %f %gl Fma %absAng %caustAngK %caustBaseK
-%caBand0 = OpFMul %f %caSq %caGain
-%caTotal = OpFMul %f %caBand0 %optCaustic
+; Smooth monotonic curved-bevel gloss (no dark trough or second outline ring).
+%edgeT0 = OpFDiv %f %d %edgeWallOpt
+%edgeT = OpExtInst %f %gl FClamp %edgeT0 %zero %one
+%edgeFall = OpFSub %f %one %edgeT
+%edgeFall2 = OpFMul %f %edgeFall %edgeFall
+%edgeFall3 = OpFMul %f %edgeFall2 %edgeFall
+%caKey = OpExtInst %f %gl FMax %angle %zero
+%caFill = OpExtInst %f %gl FMax %negAngle %zero
+%caDir = OpExtInst %f %gl Fma %caFill %caustFillK %caKey
+%caBand0 = OpFMul %f %edgeFall3 %caDir
+%caBand1 = OpFMul %f %caBand0 %caustAngK
+%caTotal = OpFMul %f %caBand1 %optCaustic
 
 ; Circular-arc Fresnel grazing sheen
 %prof2 = OpFMul %f %profIn %profIn
