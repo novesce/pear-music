@@ -196,6 +196,35 @@ static bool materials(struct pear_gpu *g)
     REQUIRE(gpu_translucency(g,100));
     REQUIRE(frame(g,false,&pane,1));
     REQUIRE(out[2]==bg[2] && out[0]==overlay[0]);
+
+    // Outer drop shadow (26A434 shadowProfile cubic-odd polynomial) must decay
+    // monotonically back to the flat backdrop with no ghost dark band at its tail.
+    memset(overlay,0,(size_t)w*h*4);
+    for (unsigned i=0;i<w*h;i++) bg[i]=0xff808080u;
+    struct glass_optics opt = {
+        .refraction=1.f, .dispersion=-1.f, .specular=1.f, .fresnel=1.f,
+        .key_x=0.f, .key_y=-1.f, .saturation=1.f, .outer_catch=-1.f,
+        .shadow=0.68f, .caustic=0.f, .rim_width=1.f, .magnify=0.f,
+        .kf_m0={0.97120714f,-0.16421387f,-0.016494242f,0.12749985f},
+        .kf_m1={-0.048786223f,0.85587746f,-0.016592238f,0.12749985f},
+        .kf_m2={-0.048844453f,-0.1640854f,1.0034289f,0.12749985f},
+        .kf_lobe0={1.0f,0.17364818f,0.0f,0.75f},
+        .kf_lobe1={8.0f,0.6156615f,11.333333f,0.0f}
+    };
+    gpu_glass_optics(g,&opt);
+    gpu_glass(g,2,50,100,2);
+    REQUIRE(frame(g,true,&pane,1));
+    unsigned edge = (unsigned)(pane.cx + pane.hw) + 1;
+    unsigned prev = out[(h/2)*w + edge] & 255;
+    REQUIRE(prev < 120);
+    for (unsigned x = edge + 1; x < edge + 30 && x < w; x++) {
+        unsigned cur = out[(h/2)*w + x] & 255;
+        REQUIRE(cur >= prev);
+        prev = cur;
+    }
+    REQUIRE(prev >= 127);
+    opt.shadow = 0.f;
+    gpu_glass_optics(g,&opt);
     return true;
 }
 

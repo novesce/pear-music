@@ -259,7 +259,7 @@ OpMemberDecorate %Params 4 Offset 56
 %neg075 = OpConstant %f -0.75
 %neg0753 = OpConstantComposite %f3 %neg075 %neg075 %neg075
 ; Exact 26A434 background-all.frag:23-31 shadowProfile cubic-odd polynomial constants
-%shP3 = OpConstant %f 0.00590896606   ; half 0x1A0D
+%shP3 = OpConstant %f 0.0029544830322265625 ; half 0x1A0D
 %shP2 = OpConstant %f -0.0344543457   ; half 0xA869
 %shP1 = OpConstant %f 0.168212891     ; half 0x3162
 %shP0 = OpConstant %f -0.560546875    ; half 0xB87C
