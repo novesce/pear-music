@@ -731,8 +731,8 @@ static bool request(struct firefox *f) {
     else if (f->request == SONGS)
         n = snprintf(
             code, sizeof code,
-            "%s('GET','/v1/me/library/%s?limit=50&offset=%u&include=catalog&extend=inFavorites')",
-            js_Session, f->route, f->offset);
+            "%s('GET','/v1/me/library/%s?limit=%u&offset=%u&include=catalog&extend=inFavorites')",
+            js_Session, f->route, !strcmp(f->route, "recently-added") ? 25u : 50u, f->offset);
     else if (f->request == SAVE)
         n = snprintf(code, sizeof code, "%s('POST','/v1/me/library?ids%%5B%s%%5D=%s')", js_Session,
                      f->route, f->favorite);

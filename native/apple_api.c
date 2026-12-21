@@ -603,8 +603,8 @@ bool apple_api_collection(struct app *a, const char *route, unsigned offset,
             snprintf(url, sizeof url, BASE "me/library/playlists?limit=100&offset=%u&l=en-US", offset);
         else
             snprintf(url, sizeof url,
-                     BASE "me/library/%s?limit=50&offset=%u&include=catalog&extend=inFavorites", route,
-                     offset);
+                     BASE "me/library/%s?limit=%u&offset=%u&include=catalog&extend=inFavorites", route,
+                     !strcmp(route, "recently-added") ? 25u : 50u, offset);
         // Anonymous private mapping, committed only for bytes actually
         // received and released on every completion or cancellation.
         s->response = area_new(APPLE_MAX, true);

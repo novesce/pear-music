@@ -75,6 +75,16 @@ test('albums, artists, playlists and live stations use constrained Apple routes'
     kit.reply = {data:{data:[]}};
     for (const path of ['songs','playlists','albums','artists','playlists/p.x-2/tracks','albums/l.z/tracks','artists/r.x/albums'])
         assert.equal((await send('GET', library + '/' + path + page)).ok,true);
+    kit.reply = {data:{data:[
+        {id:'l.1',type:'library-albums',attributes:{name:'Constant Companions',artistName:'Jamie Paige',releaseDate:'2024-07-10',inFavorites:true}},
+        {id:'p.1',type:'library-playlists',attributes:{name:'Favourite Songs'}}
+    ]}};
+    const recent = await send('GET', library + '/recently-added?limit=25&offset=0&include=catalog&extend=inFavorites');
+    assert.equal(recent.ok, true);
+    assert.equal(recent.data.data.length, 2);
+    assert.equal(recent.data.data[0].attributes.releaseDate, '2024-07-10');
+    assert.equal((await send('GET', library + '/recently-added?limit=50&offset=0&include=catalog')).ok, false);
+    kit.reply = {data:{data:[]}};
     for (const path of ['playlists/pl.zz/tracks','artists/123/albums','albums/123/tracks'])
         assert.equal((await send('GET', '/v1/catalog/jp/' + path + '?limit=50&offset=50')).ok,true);
     kit.reply = {data:{data:[{id:'p.x',type:'library-playlists',attributes:{canEdit:false,name:'Favorite Songs'}}]}};

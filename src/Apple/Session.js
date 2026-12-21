@@ -41,6 +41,8 @@
         if (/^\/v1\/catalog\/[a-z]{2}\/stations$/.test(route))
             return query === 'filter%5Bfeatured%5D=apple-music-live-radio';
         if (route === playlists && /^limit=100&offset=[0-9]{1,10}(&l=en-US)?$/.test(query)) return true;
+        if (route === '/v1/me/library/recently-added')
+            return /^limit=25&offset=[0-9]{1,10}&include=catalog(&extend=inFavorites)?$/.test(query);
         if (playlistTracks.test(route) ||
             /^\/v1\/me\/library\/(songs|playlists|albums|artists|albums\/l\.[\w-]{1,126}\/tracks|artists\/r\.[\w-]{1,126}\/albums)$/.test(route))
             return /^limit=50&offset=[0-9]{1,10}&include=catalog(&extend=inFavorites)?$/.test(query);
@@ -129,7 +131,7 @@
         const attrs = {};
         if (typeof a?.inFavorites === 'boolean') attrs.inFavorites = a.inFavorites;
         if (flags) return {...out, attributes:attrs};
-        for (const k of ['name','artistName','albumName','curatorName','stationProviderName'])
+        for (const k of ['name','artistName','albumName','curatorName','stationProviderName','releaseDate'])
             if (typeof a?.[k] === 'string') attrs[k] = a[k].slice(0,512);
         for (const k of ['canEdit','isLive'])
             if (typeof a?.[k] === 'boolean') attrs[k] = a[k];

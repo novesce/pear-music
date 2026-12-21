@@ -5838,42 +5838,62 @@ static void collection(struct app *a, int x, int end, int h) {
     }
 }
 // Cider v4.1.0 Library 4-column rich grid (Albums, Artists, Recently Added, Genres, All Playlists)
-// with editorial sub-header and right-aligned icon toolbar.
+// with Cider LibraryToolbar strip and RichAlbumGrid cards.
 static void cider_library_grid(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[a->page];
     int w = end - x, bottom = top_lcd_mode(a) ? h - 12 : h - (foot_reserve(a) + 20);
     const char *title = *a->library_title ? a->library_title : names[a->page];
+    bool is_recent = !strcmp(a->library_route, "recently-added");
     struct cider_group_card cards[CAP];
     int n = cider_build_grid_cards(l, a->library_route, a->cider_view.lib_favs_only,
                                    a->cider_view.lib_sort, a->cider_view.lib_desc, cards, CAP);
-    // Editorial sub-header + Cider icon action strip (★, ▦, ↕, ↻, 🔍)
-    accent_bar(a, x, 72, 48);
-    text(a, x, 102, w - 220, 22, WHITE, title, true);
-    char count_s[32];
+    // Cider LibraryToolbar strip (rounded subtle tinted header + right-aligned icon controls)
+    box(a, x - 8, 76, w + 16, 40, 8, PAINT(TEXT_INK, a->glass ? 10 : 14));
+    ring(a, x - 8, 76, w + 16, 40, 8, 1, RULE_SOFT);
+    accent_bar(a, x, 76, 44);
+    text(a, x + 2, 102, w - 240, 19, WHITE, title, true);
+    char count_s[48];
     snprintf(count_s, sizeof count_s, "%d %s%s", n, n == 1 ? "item" : "items",
              a->cider_view.lib_sort ? " · sorted" : "");
-    int tw = measure(a, title, title + strlen(title), 22);
-    if (x + tw + 16 < end - 210) text_tab(a, x + tw + 14, 101, 160, 11, GRAY, count_s, false);
-    int iy = 93;
-    tool(a, end - 14, iy, ICON_SEARCH, GRAY, FOCUS, 1);
-    tool(a, end - 48, iy, ICON_RELOAD, GRAY, REFRESH, 0);
-    tool(a, end - 82, iy, a->cider_view.lib_desc ? ICON_DOWN : ICON_UP,
+    int tw = measure(a, title, title + strlen(title), 19);
+    if (x + tw + 18 < end - 250) text_tab(a, x + tw + 16, 101, 160, 11, GRAY, count_s, false);
+    int iy = 96;
+    int rx = end - 14;
+    tool(a, rx, iy, ICON_SEARCH, GRAY, FOCUS, 1);
+    tool(a, rx - 34, iy, ICON_RELOAD, a->getting_library ? LIME : GRAY, REFRESH, 0);
+    tool(a, rx - 68, iy, a->cider_view.lib_desc ? ICON_DOWN : ICON_UP,
          a->cider_view.lib_sort ? LIME : GRAY, CIDER_VIEW_OP, 2);
-    tool(a, end - 116, iy, ICON_LIST, LIME, CIDER_VIEW_OP, 1);
-    tool(a, end - 150, iy, ICON_STAR, a->cider_view.lib_favs_only ? LIME : GRAY, CIDER_VIEW_OP, 0);
-    rule_h(a, x - 6, 116, w + 12, RULE_SOFT);
+    tool(a, rx - 102, iy, ICON_LIST, LIME, CIDER_VIEW_OP, 1);
+    tool(a, rx - 136, iy, ICON_STAR, a->cider_view.lib_favs_only ? LIME : GRAY, CIDER_VIEW_OP, 0);
+    if (a->next_offset && w >= 620)
+        pill(a, rx - 246, 80, 96, "Load more", REFRESH, 0);
     if (!n) {
         const char *msg = a->getting_library ? "Loading Apple Library…" :
                           a->cider_view.lib_favs_only ? "No favorite items in this view." :
                           "No items here yet. Sign in or click Refresh.";
-        text(a, x, 152, w, 15, GRAY, msg, false);
+        if (a->getting_library) {
+            int cols = clamp((w + 20) / 188, 2, 4), gap = 18;
+            int sz = clamp((w - (cols - 1) * gap) / cols, 116, 224);
+            text(a, x, 146, w, 13, GRAY, msg, false);
+            for (int i = 0; i < cols; i++) {
+                int cx = x + i * (sz + gap), cy = 162;
+                if (cy + sz <= bottom) {
+                    box(a, cx, cy, sz, sz, 12, PAINT(TEXT_INK, 12));
+                    ring(a, cx, cy, sz, sz, 12, 1, RULE_SOFT);
+                    box(a, cx, cy + sz + 10, sz * 3 / 4, 12, 4, PAINT(TEXT_INK, 14));
+                    box(a, cx, cy + sz + 28, sz / 2, 10, 4, PAINT(TEXT_INK, 10));
+                }
+            }
+        } else {
+            text(a, x, 152, w, 15, GRAY, msg, false);
+        }
         return;
     }
-    int cols = clamp((w + 20) / 184, 2, 4);
+    int cols = clamp((w + 20) / 188, 2, w >= 1100 ? 5 : 4);
     int gap = 18;
-    int sz = clamp((w - (cols - 1) * gap) / cols, 116, 220);
+    int sz = clamp((w - (cols - 1) * gap) / cols, 116, 224);
     int col_w = (w - (cols - 1) * gap) / cols;
-    int row_h = sz + 56;
+    int row_h = sz + 58;
     int total_rows = (n + cols - 1) / cols;
     int top = 128;
     int view_h = bottom - top;
@@ -5890,33 +5910,45 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
         int cx = x + c * (col_w + gap) + (col_w - sz) / 2;
         const struct cider_group_card *card = &cards[i];
         const struct song *s = &l->songs[card->song_idx];
-        int ar = card->circular ? sz / 2 : 10;
+        int ar = card->circular ? sz / 2 : 12;
         art_rounded(a, s, cx, cy, sz, ar, card->song_idx);
+        ring(a, cx, cy, sz, sz, ar, 1, RULE_SOFT);
         feedback(a, ROW, card->song_idx, cx, cy, sz, sz, ar);
-        reg(a, cx, cy, sz, sz + 44, ROW, card->song_idx);
-        // Subtle floating Play + More badges when hovered
-        if (a->tip.action == ROW && a->tip.data == card->song_idx) {
-            int bx = cx + 10, by = cy + sz - 38;
-            box(a, bx, by, 28, 28, 14, RGBA(10, 10, 14, 210));
-            ring(a, bx, by, 28, 28, 14, 1, RULE_STRONG);
-            icon(a, bx + 15, by + 14, 13, ICON_PLAY, WHITE);
-            int mx = cx + sz - 38;
-            box(a, mx, by, 28, 28, 14, RGBA(10, 10, 14, 210));
-            ring(a, mx, by, 28, 28, 14, 1, RULE_STRONG);
-            icon(a, mx + 14, by + 14, 13, ICON_MORE, WHITE);
-            reg(a, mx, by, 28, 28, TRACK_MENU, card->song_idx);
+        reg(a, cx, cy, sz, sz + 46, ROW, card->song_idx);
+        // Subtle playlist badge on Recently Added so playlists stand out from albums
+        if (is_recent && s->collection[0] == 'p') {
+            box(a, cx + 8, cy + 8, 62, 18, 9, RGBA(10, 10, 14, 188));
+            ring(a, cx + 8, cy + 8, 62, 18, 9, 1, RULE_SOFT);
+            text_tab(a, cx + 15, cy + 21, 50, 9, WHITE, "PLAYLIST", true);
         }
-        int ty = cy + sz + 19;
+        if (s->favorite && !card->circular) {
+            box(a, cx + sz - 26, cy + 8, 20, 20, 10, RGBA(10, 10, 14, 180));
+            icon(a, cx + sz - 16, cy + 18, 11, ICON_STAR, LIME);
+        }
+        // Cider-style floating Play + More overlay circles on hover
+        if (a->tip.action == ROW && a->tip.data == card->song_idx) {
+            int bx = cx + 10, by = cy + sz - 42;
+            box(a, bx, by, 32, 32, 16, LIME);
+            icon(a, bx + 17, by + 16, 14, ICON_PLAY, on_accent(LIME));
+            int mx = cx + sz - 42;
+            box(a, mx, by, 32, 32, 16, RGBA(10, 10, 14, 215));
+            ring(a, mx, by, 32, 32, 16, 1, RULE_STRONG);
+            icon(a, mx + 16, by + 16, 14, ICON_MORE, WHITE);
+            reg(a, mx, by, 32, 32, TRACK_MENU, card->song_idx);
+        }
+        int ty = cy + sz + 20;
+        const char *sub = *card->subtitle ? card->subtitle
+                          : (s->collection[0] == 'p' ? "Playlist" : "");
         if (card->circular) {
             int tw2 = clamp(measure(a, card->title, card->title + strlen(card->title), 13), 0, sz);
             text(a, cx + (sz - tw2) / 2, ty, sz, 13, WHITE, card->title, true);
-            if (*card->subtitle) {
-                int sw2 = clamp(measure(a, card->subtitle, card->subtitle + strlen(card->subtitle), 11), 0, sz);
-                text(a, cx + (sz - sw2) / 2, ty + 16, sz, 11, GRAY, card->subtitle, false);
+            if (*sub) {
+                int sw2 = clamp(measure(a, sub, sub + strlen(sub), 11), 0, sz);
+                text(a, cx + (sz - sw2) / 2, ty + 16, sz, 11, GRAY, sub, false);
             }
         } else {
             text(a, cx, ty, sz, 13, WHITE, card->title, true);
-            if (*card->subtitle) text(a, cx, ty + 16, sz, 11, GRAY, card->subtitle, false);
+            if (*sub) text(a, cx, ty + 16, sz, 11, GRAY, sub, false);
         }
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
