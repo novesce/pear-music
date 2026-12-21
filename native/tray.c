@@ -229,7 +229,7 @@ static bool append_tooltip(struct tray *t, DBusMessageIter *it) {
     tooltip_text(t, title, body);
     DBusMessageIter st;
     return dbus_message_iter_open_container(it, DBUS_TYPE_STRUCT, NULL, &st) &&
-           app_str(&st, "pear-music") &&
+           app_str(&st, t->have_icon ? "" : "pear-music") &&
            append_pixmap(t, &st) &&
            app_str(&st, title) &&
            app_str(&st, body) &&
@@ -241,7 +241,7 @@ static bool sni_prop(struct tray *t, DBusMessageIter *it, const char *name) {
     if (!strcmp(name, "Id")) return app_str(it, "pear-music");
     if (!strcmp(name, "Title")) return app_str(it, t->a->have_song && t->a->current.name[0] ? t->a->current.name : "Pear Music");
     if (!strcmp(name, "Status")) return app_str(it, "Active");
-    if (!strcmp(name, "IconName")) return app_str(it, "pear-music");
+    if (!strcmp(name, "IconName")) return app_str(it, t->have_icon ? "" : "pear-music");
     if (!strcmp(name, "IconPixmap")) return append_pixmap(t, it);
     if (!strcmp(name, "ItemIsMenu")) {
         int mode = (t->a && t->a->controls) ? t->a->controls->view.tray_icon_mode : 0;
@@ -264,7 +264,7 @@ static bool append_sni_all(struct tray *t, DBusMessageIter *it) {
               dict_str(&dict, "Id", "pear-music") &&
               dict_str(&dict, "Title", t->a->have_song && t->a->current.name[0] ? t->a->current.name : "Pear Music") &&
               dict_str(&dict, "Status", "Active") &&
-              dict_str(&dict, "IconName", "pear-music") &&
+              dict_str(&dict, "IconName", t->have_icon ? "" : "pear-music") &&
               dict_bool(&dict, "ItemIsMenu", mode == 2 ? TRUE : FALSE) &&
               dict_obj(&dict, "Menu", MENU_PATH);
     if (ok) {
