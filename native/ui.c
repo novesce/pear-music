@@ -6750,15 +6750,6 @@ void compose(struct app *a) {
                 discover(a, x, end, h);
             else
                 tracks(a, x, end, h);
-            const char *status = download_active(a) ? download_status(a) : a->status;
-            if (status && *status &&
-                !(a->page == PREFS_PAGE &&
-                  (!strcmp(status, "Apple Music") || !strcmp(status, "Offline mode")))) {
-                int sy = h - (foot_reserve(a) + 27);
-                box(a, x - 4, sy, end - x + 8, 28, 2, PAINT(PANEL_FILL, 240));
-                ring(a, x - 4, sy, end - x + 8, 28, 2, 1, RULE_SOFT);
-                text(a, x + 7, sy + 19, end - x - 18, 13, GRAY, status, false);
-            }
         }
         if (words_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS)
             words_panel(a, w, h, docked);
