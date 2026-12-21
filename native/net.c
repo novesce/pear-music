@@ -8,6 +8,10 @@
 #include <string.h>
 #include <poll.h>
 #include <errno.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/tcp.h>
 
 // libcurl handles TLS and HTTP. Only the ring decides when to wake the UI.
 enum { MAX_JOBS = 9 };
@@ -30,8 +34,35 @@ struct network {
     CURLM *m;
     struct task tasks[MAX_JOBS], library;
     struct watched watch[NET_END - NET_START];
-    bool timer, closing;
+    bool timer, closing, http3;
 };
+// Apply Linux kernel low-latency TCP tuning per socket (best-effort; never fails connect):
+// TCP_NODELAY, TCP_QUICKACK, BBR congestion control, TCP_USER_TIMEOUT, IPTOS_LOWDELAY, SO_PRIORITY.
+static int tune_socket(void *clientp, curl_socket_t fd, curlsocktype purpose) {
+    (void)clientp;
+    if (purpose != CURLSOCKTYPE_IPCXN || fd < 0) return CURL_SOCKOPT_OK;
+    int one = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#ifdef TCP_QUICKACK
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof one);
+#endif
+#ifdef TCP_CONGESTION
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, "bbr", 3);
+#endif
+#ifdef TCP_USER_TIMEOUT
+    unsigned int user_to = 15000;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_to, sizeof user_to);
+#endif
+#ifdef SO_PRIORITY
+    int prio = 6;
+    (void)setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof prio);
+#endif
+#ifdef IPTOS_LOWDELAY
+    int tos = IPTOS_LOWDELAY;
+    (void)setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
+#endif
+    return CURL_SOCKOPT_OK;
+}
 static int sock(CURL *easy, curl_socket_t fd, int what, void *data, void *socket_data) {
     (void)easy;
     (void)socket_data;
@@ -81,10 +112,16 @@ bool start_net(struct app *a) {
     curl_multi_setopt(n->m, CURLMOPT_TIMERDATA, n);
     // Seven artwork jobs must never leave a query, chart or library page
     // waiting for a free connection. HTTP/2-capable CDNs share streams.
-    curl_multi_setopt(n->m, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)MAX_JOBS + 1);
-    curl_multi_setopt(n->m, CURLMOPT_MAXCONNECTS, (long)MAX_JOBS + 1);
+    curl_multi_setopt(n->m, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)MAX_JOBS + 2);
+    curl_multi_setopt(n->m, CURLMOPT_MAXCONNECTS, (long)MAX_JOBS + 2);
     curl_multi_setopt(n->m, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
-    curl_multi_setopt(n->m, CURLMOPT_MAX_HOST_CONNECTIONS, 4L);
+    curl_multi_setopt(n->m, CURLMOPT_MAX_HOST_CONNECTIONS, 6L);
+    const curl_version_info_data *vi = curl_version_info(CURLVERSION_NOW);
+#ifdef CURL_VERSION_HTTP3
+    n->http3 = vi && (vi->features & CURL_VERSION_HTTP3) != 0;
+#else
+    (void)vi;
+#endif
     for (unsigned i = 0; i < MAX_JOBS; i++) {
         struct task *t = n->tasks + i;
         // The panorama has one reserved slot. Full 1200 px covers can
@@ -159,8 +196,29 @@ static bool begin(struct app *a, const char *url, int request, unsigned version,
     else
         curl_easy_setopt(e, CURLOPT_PROXY, "");
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_SOCKOPTFUNCTION, tune_socket);
+    curl_easy_setopt(e, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(e, CURLOPT_TCP_KEEPALIVE, 1L);
-    curl_easy_setopt(e, CURLOPT_DNS_CACHE_TIMEOUT, 180L);
+#ifdef CURLOPT_TCP_KEEPIDLE
+    curl_easy_setopt(e, CURLOPT_TCP_KEEPIDLE, 30L);
+    curl_easy_setopt(e, CURLOPT_TCP_KEEPINTVL, 10L);
+#endif
+#ifdef CURLOPT_TCP_KEEPCNT
+    curl_easy_setopt(e, CURLOPT_TCP_KEEPCNT, 3L);
+#endif
+#ifdef CURLOPT_TCP_FASTOPEN
+    curl_easy_setopt(e, CURLOPT_TCP_FASTOPEN, 1L);
+#endif
+#ifdef CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS
+    curl_easy_setopt(e, CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS, 150L);
+#endif
+#ifdef CURL_HTTP_VERSION_3
+    curl_easy_setopt(e, CURLOPT_HTTP_VERSION,
+                     n->http3 ? (long)CURL_HTTP_VERSION_3 : (long)CURL_HTTP_VERSION_2TLS);
+#else
+    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+#endif
+    curl_easy_setopt(e, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
     curl_easy_setopt(e, CURLOPT_MAXAGE_CONN, 180L);
     if (request >= 0) curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, 15000L);

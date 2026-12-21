@@ -13,6 +13,8 @@
 #include <limits.h>
 #include <linux/sched.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -284,7 +286,7 @@ static bool legacy_or_pear_user_js(const char *path) {
     close(fd);
     if (!ok || n <= 0) return false;
     // Upgrade legacy Pear v1 user.js or older pear-gecko-profile versions, never user-edited files.
-    if (!strncmp(buf, "// pear-gecko-profile v2\n", 25)) return false;
+    if (!strncmp(buf, "// pear-gecko-profile v3\n", 25)) return false;
     if (!strncmp(buf, "// pear-gecko-profile v", 23)) return true;
     return s.st_size < 650 && !strncmp(buf, "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n", 55);
 }
@@ -340,7 +342,7 @@ static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) 
         snprintf(path, PATH_MAX, "%s/%s", f->data, nightly ? "firefox-nightly" : "firefox") >= PATH_MAX)
         return false;
     static const char prefs[] =
-        "// pear-gecko-profile v2\n"
+        "// pear-gecko-profile v3\n"
         "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n"
         "user_pref(\"browser.startup.page\", 0);\n"
         "user_pref(\"browser.aboutwelcome.enabled\", false);\n"
@@ -386,6 +388,14 @@ static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) 
         "user_pref(\"network.predictor.enabled\", false);\n"
         "user_pref(\"network.captive-portal-service.enabled\", false);\n"
         "user_pref(\"network.connectivity-service.enabled\", false);\n"
+        "user_pref(\"network.http.http3.enable\", true);\n"
+        "user_pref(\"network.http.http3.enable_0rtt\", true);\n"
+        "user_pref(\"security.tls.enable_0rtt_data\", true);\n"
+        "user_pref(\"network.tcp.tcp_fastopen_enable\", true);\n"
+        "user_pref(\"network.http.keep-alive.timeout\", 180);\n"
+        "user_pref(\"network.http.max-persistent-connections-per-server\", 8);\n"
+        "user_pref(\"network.dnsCacheExpiration\", 300);\n"
+        "user_pref(\"network.dnsCacheEntries\", 256);\n"
         "user_pref(\"media.peerconnection.enabled\", false);\n"
         "user_pref(\"media.webspeech.synth.enabled\", false);\n"
         "user_pref(\"media.webspeech.recognition.enable\", false);\n"
@@ -529,6 +539,11 @@ static bool connect_step(struct firefox *f, int fd, int events) {
     if (!m || m->msg != CURLMSG_DONE || m->data.result != CURLE_OK ||
         curl_easy_getinfo(f->ws, CURLINFO_ACTIVESOCKET, &f->fd) != CURLE_OK || f->fd < 0)
         return false;
+    int one = 1;
+    (void)setsockopt(f->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+#ifdef TCP_QUICKACK
+    (void)setsockopt(f->fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof one);
+#endif
     return call(f, SESSION, "session.new", json_pack("{s:{}}", "capabilities"));
 }
 
@@ -552,6 +567,7 @@ static bool connect_line(struct firefox *f) {
     if (!f->ws || !f->multi || curl_easy_setopt(f->ws, CURLOPT_URL, url) ||
         curl_easy_setopt(f->ws, CURLOPT_PROXY, "") || curl_easy_setopt(f->ws, CURLOPT_NOSIGNAL, 1L) ||
         curl_easy_setopt(f->ws, CURLOPT_FOLLOWLOCATION, 0L) ||
+        curl_easy_setopt(f->ws, CURLOPT_TCP_NODELAY, 1L) ||
         curl_easy_setopt(f->ws, CURLOPT_CONNECT_ONLY, 2L) ||
         curl_multi_setopt(f->multi, CURLMOPT_SOCKETFUNCTION, socket_interest) ||
         curl_multi_setopt(f->multi, CURLMOPT_SOCKETDATA, f) || curl_multi_add_handle(f->multi, f->ws))
