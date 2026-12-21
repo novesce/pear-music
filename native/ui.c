@@ -1571,9 +1571,11 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
 }
 static void compact_sidebar(struct app *a, int h) {
     int sw = side_width(a, 0), bottom = h - side_foot_reserve(a), cx = 12 + sw / 2;
-    int sr = cider_glass_only(a) ? matte_panel(a, 12, 12, sw, bottom - 12, 10, SIDE_FILL)
-                                 : glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
-    if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
+    if (!cider_stage_mode(a)) {
+        int sr = cider_glass_only(a) ? matte_panel(a, 12, 12, sw, bottom - 12, 10, SIDE_FILL)
+                                     : glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
+        if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
+    }
     // Search opens as a round button.
     bool searching = a->page == SEARCH;
     feedback(a, FOCUS, 1, cx - 20, 24, 40, 40, 20);
@@ -1647,10 +1649,12 @@ static void sidebar(struct app *a, int w, int h) {
         return;
     }
     int sw = side_width(a, w), bottom = h - side_foot_reserve(a), left = 24, width = sw - 24;
-    int sr = cider_glass_only(a) ? matte_panel(a, 12, 12, sw, bottom - 12, 10, SIDE_FILL)
-                                 : glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
-    if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
-    if (sw - 2 * sr >= 16) accent_bar(a, 12 + sr, 12, clamp(sw - 2 * sr, 0, 54));
+    if (!cider_stage_mode(a)) {
+        int sr = cider_glass_only(a) ? matte_panel(a, 12, 12, sw, bottom - 12, 10, SIDE_FILL)
+                                     : glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
+        if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
+        if (sw - 2 * sr >= 16) accent_bar(a, 12 + sr, 12, clamp(sw - 2 * sr, 0, 54));
+    }
     // With the window controls on the left, they take the sidebar's top.
     int shift = 0;
     if (controls_left(a)) {
@@ -1661,8 +1665,9 @@ static void sidebar(struct app *a, int w, int h) {
         text_tab(a, left + 4, 38 + shift, width - 8, 13, LIME, "PEAR · MUSIC", true);
         shift += 26;
     }
-    search(a, left, 24 + shift, width, false);
-    int y = 68 + shift;
+    int search_y = (cider_stage_mode(a) ? 14 : 24) + shift;
+    search(a, left, search_y, width, false);
+    int y = search_y + 44;
     int foot = bottom - (a->controls->view.cider_sidebar_profile ? 56 : 12);
     unsigned hidden = a->controls->view.hidden_places;
     unsigned collapsed = a->controls->view.sidebar_collapsed;
@@ -4725,11 +4730,14 @@ static void queue_panel(struct app *a, int w, int h) {
     int px = w - 12 - pw;
     int py = (!a->decorated && !controls_left(a)) ? 62 : 12;
     int ph = h - side_foot_reserve(a) - py;
-    int r = cider_glass_only(a) ? matte_panel(a, px, py, pw, ph, 10, SIDE_FILL)
-                                : glass(a, px, py, pw, ph, 16, SIDE_FILL);
-    if (!a->glass || a->legacy) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
-    if (pw - 2 * r >= 20) accent_bar(a, px + r, py, clamp(pw - 2 * r, 0, 54));
-    int lx = px + 14, lw = pw - 28, y = py + 16;
+    if (!cider_stage_mode(a)) {
+        int r = cider_glass_only(a) ? matte_panel(a, px, py, pw, ph, 10, SIDE_FILL)
+                                    : glass(a, px, py, pw, ph, 16, SIDE_FILL);
+        if (!a->glass || a->legacy) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
+        if (pw - 2 * r >= 20) accent_bar(a, px + r, py, clamp(pw - 2 * r, 0, 54));
+    }
+    int lx = px + (cider_stage_mode(a) ? 6 : 14), lw = pw - (cider_stage_mode(a) ? 12 : 28),
+        y = py + (cider_stage_mode(a) ? 6 : 16);
     // Top queue control pill strip
     box(a, lx, y, lw, 34, 4, PAINT(TEXT_INK, 14));
     ring(a, lx, y, lw, 34, 4, 1, RULE_SOFT);
