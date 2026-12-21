@@ -183,11 +183,13 @@ for (const early of [false, true]) {
         deliver(document, added(v));
         assert.equal(v.src, '');
         assert.deepEqual(styles, [['opacity', '0', 'important']]);
-        assert.equal(document.head.children.length, 1);
-        const [policy] = document.head.children;
+        assert.equal(document.head.children.length, 2);
+        const [policy, animStyle] = document.head.children;
         assert.equal(policy.localName, 'meta');
         assert.equal(policy.httpEquiv, 'Content-Security-Policy');
         assert.equal(policy.content, 'img-src data: blob:; font-src data:');
+        assert.equal(animStyle.localName, 'style');
+        assert.ok(animStyle.textContent.includes('animation:none!important'));
     });
 }
 

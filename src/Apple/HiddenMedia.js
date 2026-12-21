@@ -15,10 +15,12 @@
         document.documentElement.style.setProperty('opacity', '0', 'important');
 
         // Pear draws its own covers and type. Do not restrict audio or APIs.
+        const style = document.createElement('style');
+        style.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}';
         const policy = document.createElement('meta');
         policy.httpEquiv = 'Content-Security-Policy';
         policy.content = "img-src data: blob:; font-src data:";
-        document.head.prepend(policy);
+        document.head.prepend(policy, style);
         return true;
     }
     if (!quietPage()) {

@@ -273,6 +273,46 @@ static bool private_directory(const char *dir) {
     return !lstat(dir, &s) && S_ISDIR(s.st_mode) && s.st_uid == getuid() && !(s.st_mode & 0022);
 }
 
+static bool legacy_or_pear_user_js(const char *path) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT;
+    struct stat s;
+    char buf[64] = {0};
+    ssize_t n = 0;
+    bool ok = !fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_uid == getuid() && !(s.st_mode & 0022);
+    if (ok && s.st_size > 0 && s.st_size < 4096) n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (!ok || n <= 0) return false;
+    // Upgrade legacy Pear v1 user.js or older pear-gecko-profile versions, never user-edited files.
+    if (!strncmp(buf, "// pear-gecko-profile v2\n", 25)) return false;
+    if (!strncmp(buf, "// pear-gecko-profile v", 23)) return true;
+    return s.st_size < 650 && !strncmp(buf, "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n", 55);
+}
+
+static bool write_user_js_sync(const char *init, const char *prefs, size_t len) {
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp.%ld", init, (long)getpid()) >= PATH_MAX) return false;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t w = write(fd, prefs + done, len - done);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            close(fd);
+            unlink(tmp);
+            return false;
+        }
+        done += (size_t)w;
+    }
+    close(fd);
+    if (rename(tmp, init)) {
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
 static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) {
     if ((!f->warming && mkdir(f->data, 0700) && errno != EEXIST) || !private_directory(f->data))
         return false;
@@ -299,22 +339,74 @@ static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) 
     if (access(exe, X_OK) ||
         snprintf(path, PATH_MAX, "%s/%s", f->data, nightly ? "firefox-nightly" : "firefox") >= PATH_MAX)
         return false;
-    if (f->warming) return private_directory(path);
-    if (mkdir(path, 0700)) return errno == EEXIST && private_directory(path);
-    // Only initialize a directory created by us. Never write over user.js.
+    static const char prefs[] =
+        "// pear-gecko-profile v2\n"
+        "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n"
+        "user_pref(\"browser.startup.page\", 0);\n"
+        "user_pref(\"browser.aboutwelcome.enabled\", false);\n"
+        "user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n"
+        "user_pref(\"browser.newtabpage.enabled\", false);\n"
+        "user_pref(\"browser.tabs.warnOnClose\", false);\n"
+        "user_pref(\"media.hardwaremediakeys.enabled\", false);\n"
+        "user_pref(\"media.eme.enabled\", true);\n"
+        "user_pref(\"dom.ipc.processPrelaunch.enabled\", false);\n"
+        "user_pref(\"dom.ipc.processCount\", 1);\n"
+        "user_pref(\"dom.ipc.processCount.webIsolated\", 1);\n"
+        "user_pref(\"dom.ipc.keepProcessesAlive.web\", 0);\n"
+        "user_pref(\"dom.ipc.forkserver.enable\", false);\n"
+        "user_pref(\"extensions.webextensions.remote\", false);\n"
+        "user_pref(\"gfx.webrender.software\", true);\n"
+        "user_pref(\"layers.acceleration.disabled\", true);\n"
+        "user_pref(\"webgl.disabled\", true);\n"
+        "user_pref(\"media.hardware-video-decoding.enabled\", false);\n"
+        "user_pref(\"media.ffmpeg.vaapi.enabled\", false);\n"
+        "user_pref(\"ui.prefersReducedMotion\", 1);\n"
+        "user_pref(\"image.animation_mode\", \"none\");\n"
+        "user_pref(\"accessibility.force_disabled\", 1);\n"
+        "user_pref(\"browser.sessionhistory.max_total_viewers\", 0);\n"
+        "user_pref(\"browser.sessionstore.resume_from_crash\", false);\n"
+        "user_pref(\"browser.sessionstore.interval\", 3600000);\n"
+        "user_pref(\"browser.cache.disk.enable\", false);\n"
+        "user_pref(\"browser.cache.memory.capacity\", 4096);\n"
+        "user_pref(\"places.history.enabled\", false);\n"
+        "user_pref(\"browser.safebrowsing.malware.enabled\", false);\n"
+        "user_pref(\"browser.safebrowsing.phishing.enabled\", false);\n"
+        "user_pref(\"browser.safebrowsing.downloads.enabled\", false);\n"
+        "user_pref(\"datareporting.healthreport.uploadEnabled\", false);\n"
+        "user_pref(\"toolkit.telemetry.enabled\", false);\n"
+        "user_pref(\"toolkit.telemetry.unified\", false);\n"
+        "user_pref(\"app.normandy.enabled\", false);\n"
+        "user_pref(\"app.shield.optoutstudies.enabled\", false);\n"
+        "user_pref(\"extensions.Pocket.enabled\", false);\n"
+        "user_pref(\"identity.fxaccounts.enabled\", false);\n"
+        "user_pref(\"app.update.enabled\", false);\n"
+        "user_pref(\"app.update.auto\", false);\n"
+        "user_pref(\"network.prefetch-next\", false);\n"
+        "user_pref(\"network.dns.disablePrefetch\", true);\n"
+        "user_pref(\"network.predictor.enabled\", false);\n"
+        "user_pref(\"network.captive-portal-service.enabled\", false);\n"
+        "user_pref(\"network.connectivity-service.enabled\", false);\n"
+        "user_pref(\"media.peerconnection.enabled\", false);\n"
+        "user_pref(\"media.webspeech.synth.enabled\", false);\n"
+        "user_pref(\"media.webspeech.recognition.enable\", false);\n"
+        "user_pref(\"dom.push.enabled\", false);\n"
+        "user_pref(\"dom.webnotifications.enabled\", false);\n"
+        "user_pref(\"layout.spellcheckDefault\", 0);\n"
+        "user_pref(\"pdfjs.disabled\", true);\n"
+        "user_pref(\"reader.parse-on-load.enabled\", false);\n"
+        "user_pref(\"javascript.options.mem.high_water_mark\", 32);\n";
     char init[PATH_MAX];
     if (snprintf(init, sizeof init, "%s/user.js", path) >= PATH_MAX) return false;
-    static const char prefs[] = "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n"
-                                "user_pref(\"browser.startup.page\", 0);\n"
-                                "user_pref(\"browser.aboutwelcome.enabled\", false);\n"
-                                "user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n"
-                                "user_pref(\"browser.newtabpage.enabled\", false);\n"
-                                "user_pref(\"browser.tabs.warnOnClose\", false);\n"
-                                "user_pref(\"media.hardwaremediakeys.enabled\", false);\n"
-                                "user_pref(\"media.eme.enabled\", true);\n"
-                                "user_pref(\"dom.ipc.processPrelaunch.enabled\", false);\n"
-                                "user_pref(\"browser.sessionhistory.max_total_viewers\", 0);\n"
-                                "user_pref(\"browser.cache.memory.capacity\", 8192);\n";
+    if (f->warming) {
+        if (!private_directory(path)) return false;
+        if (legacy_or_pear_user_js(init)) write_user_js_sync(init, prefs, sizeof prefs - 1);
+        return true;
+    }
+    if (mkdir(path, 0700)) {
+        if (errno != EEXIST || !private_directory(path)) return false;
+        if (legacy_or_pear_user_js(init)) write_user_js_sync(init, prefs, sizeof prefs - 1);
+        return true;
+    }
     if (!ring_create_file(f->ring, init, prefs, sizeof prefs - 1, PREFS)) return false;
     f->preparing = sizeof prefs - 1;
     return true;
@@ -347,10 +439,14 @@ static bool spawn(struct firefox *f) {
         char *argv[] = {
             exe, "--no-remote", "--new-instance", "--profile", path, "--remote-debugging-port",
             "0", "--headless",  "about:blank",    NULL};
+        if (setenv("MOZ_CRASHREPORTER_DISABLE", "1", 1) ||
+            setenv("MOZ_DISABLE_GFX_SANITY_TEST", "1", 1))
+            _exit(125);
         if (login) {
             argv[7] = "about:blank";
             argv[8] = NULL;
-        } else if (setenv("MOZ_HEADLESS_WIDTH", "640", 1) || setenv("MOZ_HEADLESS_HEIGHT", "480", 1)) {
+        } else if (setenv("MOZ_HEADLESS_WIDTH", "1", 1) || setenv("MOZ_HEADLESS_HEIGHT", "1", 1) ||
+                   setenv("MOZ_WEBRENDER", "0", 1)) {
             _exit(125);
         }
         // Private musl driver overrides must not follow a glibc Firefox.
