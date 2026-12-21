@@ -2612,7 +2612,7 @@ static void discover(struct app *a, int x, int end, int h) {
     int stride = compact ? 48 : 60, pad = compact ? 1 : 6;
     int more = heading + 23 + size + 96;
     int row_top = more + 18 - pad;
-    int rows = clamp((bottom - row_top) / stride, 1, 16);
+    int rows = clamp((bottom - row_top) / stride, 1, 32);
     int extra = clamp(l->n - num - 1 - rows, 0, CAP);
     int maximum = tall + extra * stride;
     a->visible = num + rows + !tall;
@@ -2668,7 +2668,7 @@ static void discover(struct app *a, int x, int end, int h) {
     }
     g->clip_top = g->clip_bottom = 0;
     if (maximum > 0) {
-        int height = h - 191, thumb = clamp(height * height / (height + maximum), 28, height);
+        int height = bottom - top, thumb = clamp(height * height / (height + maximum), 28, height);
         thumb_bar(a, end + 23, top, height, thumb, scrolled, maximum, 2, EDGE);
     }
 }
@@ -5736,8 +5736,8 @@ static void collection(struct app *a, int x, int end, int h) {
     bool compact = a->controls->view.compact;
     int stride = compact ? 48 : 60, pad = compact ? 1 : 6, w = end - x;
     int s = clamp(w * 24 / 100 < (h - 180) * 36 / 100 ? w * 24 / 100 : (h - 180) * 36 / 100, 160, 232);
-    int tall = s + 28, bottom = h - 140;
-    int rows = clamp((bottom - BAR - 32) / stride, 1, 16);
+    int tall = s + 28, bottom = h - (foot_reserve(a) + 28);
+    int rows = clamp((bottom - BAR - 32) / stride, 1, 32);
     a->visible = rows;
     int extra = clamp(l->n - rows, 0, CAP);
     int maximum = tall + extra * stride;
@@ -6212,7 +6212,7 @@ static void tracks(struct app *a, int x, int end, int h) {
     }
     bool compact = a->controls->view.compact;
     int stride = compact ? 48 : 60, top = start - (compact ? 1 : 6);
-    a->visible = clamp((h - top - (foot_reserve(a) + 28)) / stride, 1, 16);
+    a->visible = clamp((h - top - (foot_reserve(a) + 28)) / stride, 1, 32);
     int extra = clamp(l->n - a->visible, 0, CAP);
     l->first = clamp(l->first, 0, extra);
     int maximum = extra * stride;
