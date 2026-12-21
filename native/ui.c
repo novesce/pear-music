@@ -866,10 +866,12 @@ static void lens(struct app *a, int x, int y, int w, int h, int radius, float op
 static bool cider_glass_only(const struct app *a) {
     return a->glass && a->controls && a->controls->view.cider_glass;
 }
+static void glass_refract_overlay(struct app *a, int x, int y, int w, int h, int radius);
 static int glass_with_radius(struct app *a, int x, int y, int w, int h, int radius, enum paint color) {
     radius = clamp(radius, 0, (w < h ? w : h) / 2);
     float side_op = a->controls->view.sidebar * .01f;
     float opacity = color == SIDE_FILL ? (side_op > 0.f ? fmaxf(side_op, 0.72f) : 0.f) : 1.f;
+    if (a->glass) glass_refract_overlay(a, x, y, w, h, radius);
     lens(a, x, y, w, h, radius, opacity, false);
     box(a, x, y, w, h, radius, panel_fill(a, color));
     if (a->legacy)
@@ -901,6 +903,223 @@ static int matte_panel(struct app *a, int x, int y, int w, int h, int base, enum
     box(a, x, y, w, h, r, PAINT(color, alpha_byte));
     ring(a, x, y, w, h, r, 1, RULE_SOFT);
     return r;
+}
+static inline void sample_overlay_bilerp(const uint32_t *buf, int sw, int sh, float fx, float fy,
+                                         float out[4]) {
+    if (fx < 0.f) fx = 0.f;
+    if (fy < 0.f) fy = 0.f;
+    if (fx > (float)(sw - 1)) fx = (float)(sw - 1);
+    if (fy > (float)(sh - 1)) fy = (float)(sh - 1);
+    int x0 = (int)fx, y0 = (int)fy;
+    int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+    int y1 = y0 + 1 < sh ? y0 + 1 : y0;
+    float tx = fx - (float)x0, ty = fy - (float)y0;
+    float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty);
+    float w01 = (1.f - tx) * ty, w11 = tx * ty;
+    uint32_t p00 = buf[y0 * sw + x0], p10 = buf[y0 * sw + x1];
+    uint32_t p01 = buf[y1 * sw + x0], p11 = buf[y1 * sw + x1];
+    out[0] = (p00 & 255) * w00 + (p10 & 255) * w10 + (p01 & 255) * w01 + (p11 & 255) * w11;
+    out[1] = ((p00 >> 8) & 255) * w00 + ((p10 >> 8) & 255) * w10 + ((p01 >> 8) & 255) * w01 +
+             ((p11 >> 8) & 255) * w11;
+    out[2] = ((p00 >> 16) & 255) * w00 + ((p10 >> 16) & 255) * w10 + ((p01 >> 16) & 255) * w01 +
+             ((p11 >> 16) & 255) * w11;
+    out[3] = (p00 >> 24) * w00 + (p10 >> 24) * w10 + (p01 >> 24) * w01 + (p11 >> 24) * w11;
+}
+static void box_blur_rgba(uint32_t *src, uint32_t *tmp, int w, int h, int r) {
+    if (r <= 0 || w <= 1 || h <= 1) return;
+    float inv = 1.f / (float)(2 * r + 1);
+    for (int y = 0; y < h; y++) {
+        const uint32_t *row = src + (size_t)y * (size_t)w;
+        uint32_t *dst = tmp + (size_t)y * (size_t)w;
+        int sr = 0, sg = 0, sb = 0, sa = 0;
+        for (int k = -r; k <= r; k++) {
+            uint32_t p = row[clamp(k, 0, w - 1)];
+            sr += (int)(p & 255);
+            sg += (int)((p >> 8) & 255);
+            sb += (int)((p >> 16) & 255);
+            sa += (int)(p >> 24);
+        }
+        for (int x = 0; x < w; x++) {
+            dst[x] = RGBA((uint32_t)(sr * inv + .5f), (uint32_t)(sg * inv + .5f),
+                          (uint32_t)(sb * inv + .5f), (uint32_t)(sa * inv + .5f));
+            uint32_t sub = row[clamp(x - r, 0, w - 1)];
+            uint32_t add = row[clamp(x + r + 1, 0, w - 1)];
+            sr += (int)(add & 255) - (int)(sub & 255);
+            sg += (int)((add >> 8) & 255) - (int)((sub >> 8) & 255);
+            sb += (int)((add >> 16) & 255) - (int)((sub >> 16) & 255);
+            sa += (int)(add >> 24) - (int)(sub >> 24);
+        }
+    }
+    for (int x = 0; x < w; x++) {
+        int sr = 0, sg = 0, sb = 0, sa = 0;
+        for (int k = -r; k <= r; k++) {
+            uint32_t p = tmp[(size_t)clamp(k, 0, h - 1) * (size_t)w + (size_t)x];
+            sr += (int)(p & 255);
+            sg += (int)((p >> 8) & 255);
+            sb += (int)((p >> 16) & 255);
+            sa += (int)(p >> 24);
+        }
+        for (int y = 0; y < h; y++) {
+            src[(size_t)y * (size_t)w + (size_t)x] =
+                RGBA((uint32_t)(sr * inv + .5f), (uint32_t)(sg * inv + .5f),
+                     (uint32_t)(sb * inv + .5f), (uint32_t)(sa * inv + .5f));
+            uint32_t sub = tmp[(size_t)clamp(y - r, 0, h - 1) * (size_t)w + (size_t)x];
+            uint32_t add = tmp[(size_t)clamp(y + r + 1, 0, h - 1) * (size_t)w + (size_t)x];
+            sr += (int)(add & 255) - (int)(sub & 255);
+            sg += (int)((add >> 8) & 255) - (int)((sub >> 8) & 255);
+            sb += (int)((add >> 16) & 255) - (int)((sub >> 16) & 255);
+            sa += (int)(add >> 24) - (int)(sub >> 24);
+        }
+    }
+}
+// Live frosted blur + optical bevel / Clear Ice / Prism refraction of underlying
+// UI overlay content inside EVERY Liquid Glass surface (floating Songs pill,
+// pinned tabs, docks, modals/sheets). Skips immediately when the underlying
+// overlay region is empty. Keeps attenuated foreground alpha < 1.0 so the
+// Vulkan 26A434 glass shader still renders full rim specular & backdrop refraction.
+static void glass_refract_overlay(struct app *a, int x, int y, int w, int h, int radius) {
+    if (!a->glass || !a->overlay || w <= 0 || h <= 0) return;
+    ops_flush(a);
+    int x0 = clamp(pixels(a, x), 0, (int)a->width);
+    int y0 = clamp(pixels(a, y), 0, (int)a->height);
+    int x1 = clamp(pixels(a, x + w), 0, (int)a->width);
+    int y1 = clamp(pixels(a, y + h), 0, (int)a->height);
+    if (x1 <= x0 || y1 <= y0) return;
+    float s = a->scale * zoom(a) * .01f;
+    const struct preferences *p = a->controls ? &a->controls->view : NULL;
+    bool ice = (p && p->glass_recipe == GLASS_RECIPE_ICE) || a->diffusion <= 8;
+    bool prism = (p && p->glass_recipe == GLASS_RECIPE_PRISM) || a->glass == 6;
+    float refract_scale = p ? (p->glass_refract <= 50 ? p->glass_refract * 0.02f
+                                                      : 1.0f + (p->glass_refract - 50) * 0.036f)
+                            : 1.0f;
+    float bevel_scale = p ? (0.35f + p->glass_bevel * 0.014f) : 1.0f;
+    float disp = p ? p->glass_dispersion * 0.0022f : 0.05f;
+    if (ice) disp = fminf(fmaxf(disp, 0.07f), 0.13f);
+    if (prism) disp = fminf(fmaxf(disp * 1.4f, 0.16f), 0.26f);
+    int blur_r = ice ? 0 : clamp((int)lroundf((1.5f + a->diffusion * 0.075f) * s), 1, 16);
+    float max_refract = fminf(fmaxf((ice ? 9.5f : 8.5f) * refract_scale * s,
+                                    (refract_scale > 0.05f ? 2.5f * s : 0.f)),
+                              20.f * s);
+    int pad = blur_r * 2 + (int)ceilf(max_refract * (1.f + disp)) + 4;
+    int sx0 = clamp(x0 - pad, 0, (int)a->width), sy0 = clamp(y0 - pad, 0, (int)a->height);
+    int sx1 = clamp(x1 + pad, 0, (int)a->width), sy1 = clamp(y1 + pad, 0, (int)a->height);
+    int sw = sx1 - sx0, sh = sy1 - sy0;
+    size_t count = (size_t)sw * (size_t)sh;
+    if (sw <= 1 || sh <= 1 || count > 2400000) return;
+    // Fast-exit when no overlay UI content was drawn underneath this surface.
+    uint32_t any = 0;
+    for (int row = sy0; row < sy1 && !any; row++) {
+        const uint32_t *src = a->overlay + (size_t)row * a->width;
+        for (int col = sx0; col < sx1; col++) {
+            any |= src[col];
+            if (any) break;
+        }
+    }
+    if (!any) return;
+    uint32_t *buf = malloc(count * (blur_r > 0 ? 2 : 1) * sizeof *buf);
+    if (!buf) return;
+    for (int row = 0; row < sh; row++) {
+        memcpy(buf + (size_t)row * (size_t)sw,
+               a->overlay + (size_t)(sy0 + row) * a->width + (size_t)sx0,
+               (size_t)sw * sizeof *buf);
+    }
+    if (blur_r > 0) {
+        uint32_t *tmp = buf + count;
+        box_blur_rgba(buf, tmp, sw, sh, blur_r);
+        box_blur_rgba(buf, tmp, sw, sh, blur_r > 2 ? blur_r * 2 / 3 : blur_r);
+    }
+    float cx = (float)(x0 + x1) * .5f, cy = (float)(y0 + y1) * .5f;
+    float hw = (float)(x1 - x0) * .5f, hh = (float)(y1 - y0) * .5f;
+    float cr = fminf((float)pixels(a, radius), fminf(hw, hh));
+    float bevel_px = fminf(fminf(hw, hh) * .92f, fmaxf(14.f * bevel_scale * s, cr * .75f));
+    float mag = p ? p->glass_magnify * 0.0014f : 0.f;
+    float ice_ripple = ice ? (0.85f * refract_scale * s) : 0.f;
+    float inv_cell = 0.048f / fmaxf(s, 0.5f);
+    // Attenuate underlying overlay content inside the glass so foreground icons
+    // stay legible and alpha stays < 255 (keeping glass.spvasm rim/backdrop active).
+    float keep = (p && p->cider_glass) ? 0.52f : ice ? 0.62f : 0.66f;
+    for (int gy = y0; gy < y1; gy++) {
+        uint32_t *dst_row = a->overlay + (size_t)gy * a->width;
+        float py_f = ((float)gy + .5f) - cy;
+        for (int gx = x0; gx < x1; gx++) {
+            float px_f = ((float)gx + .5f) - cx;
+            float qx = fabsf(px_f) - (hw - cr), qy = fabsf(py_f) - (hh - cr);
+            float ox = qx > 0.f ? qx : 0.f, oy = qy > 0.f ? qy : 0.f;
+            float outside = hypotf(ox, oy);
+            float inside = fminf(fmaxf(qx, qy), 0.f);
+            float d = outside + inside - cr;
+            float cov = 0.5f - d;
+            if (cov <= 0.f) continue;
+            if (cov > 1.f) cov = 1.f;
+            float nx = 0.f, ny = 0.f;
+            if (outside > 1e-4f) {
+                nx = copysignf(ox, px_f) / outside;
+                ny = copysignf(oy, py_f) / outside;
+            } else if (qx > qy) {
+                nx = px_f >= 0.f ? 1.f : -1.f;
+            } else {
+                ny = py_f >= 0.f ? 1.f : -1.f;
+            }
+            float d_in = d < 0.f ? -d : 0.f;
+            float edge = (bevel_px > 0.f && d_in < bevel_px) ? (1.f - d_in / bevel_px) : 0.f;
+            float bend = max_refract * (edge * edge);
+            float fx = 0.f, fy = 0.f;
+            if (ice_ripple > 0.01f) {
+                // Subtle crystalline glacial facet micro-refraction across Clear Ice.
+                float u1 = px_f * inv_cell * 0.92f + py_f * inv_cell * 0.39f;
+                float u2 = -px_f * inv_cell * 0.39f + py_f * inv_cell * 0.92f;
+                fx = sinf(u1) * cosf(u2 * 0.7f) * ice_ripple;
+                fy = cosf(u1 * 0.8f) * sinf(u2) * ice_ripple;
+            }
+            float ux = (float)(gx - sx0) - px_f * mag + fx;
+            float uy = (float)(gy - sy0) - py_f * mag + fy;
+            float g_px[4], r_px[4], b_px[4];
+            sample_overlay_bilerp(buf, sw, sh, ux - nx * bend, uy - ny * bend, g_px);
+            float rr, gg = g_px[1], bb, aa = g_px[3];
+            if (disp > 0.01f && bend > 0.4f) {
+                sample_overlay_bilerp(buf, sw, sh, ux - nx * bend * (1.f + disp),
+                                      uy - ny * bend * (1.f + disp), r_px);
+                sample_overlay_bilerp(buf, sw, sh, ux - nx * bend * (1.f - disp),
+                                      uy - ny * bend * (1.f - disp), b_px);
+                rr = r_px[0];
+                bb = b_px[2];
+                aa = (r_px[3] + g_px[3] + b_px[3]) * (1.f / 3.f);
+            } else {
+                rr = g_px[0];
+                bb = g_px[2];
+            }
+            rr *= keep;
+            gg *= keep;
+            bb *= keep;
+            aa *= keep;
+            if (ice && edge > 0.1f && aa > 4.f) {
+                // Cool glacial cyan-white internal refraction tint along ice bevel.
+                float cool = edge * 0.18f;
+                gg = fminf(255.f, gg + aa * cool * 0.35f);
+                bb = fminf(255.f, bb + aa * cool * 0.65f);
+            }
+            if (aa > 210.f) {
+                float sc = 210.f / aa;
+                rr *= sc;
+                gg *= sc;
+                bb *= sc;
+                aa = 210.f;
+            }
+            if (cov < 1.f) {
+                uint32_t orig = dst_row[gx];
+                float ic = 1.f - cov;
+                rr = (orig & 255) * ic + rr * cov;
+                gg = ((orig >> 8) & 255) * ic + gg * cov;
+                bb = ((orig >> 16) & 255) * ic + bb * cov;
+                aa = (orig >> 24) * ic + aa * cov;
+            }
+            dst_row[gx] = RGBA((uint32_t)clamp((int)(rr + .5f), 0, 255),
+                               (uint32_t)clamp((int)(gg + .5f), 0, 255),
+                               (uint32_t)clamp((int)(bb + .5f), 0, 255),
+                               (uint32_t)clamp((int)(aa + .5f), 0, 255));
+        }
+    }
+    free(buf);
 }
 static void art_rounded(struct app *a, const struct song *song, int x, int y, int size, int r, int index) {
     int m_dim = 0;
@@ -5100,13 +5319,12 @@ static void sheet(struct app *a, int w, int h) {
     int inner = a->glass ? clamp(outer - 8, 2, 14) : 3;
     if (a->glass) {
         int r = outer;
+        glass_refract_overlay(a, x, y, panel, high, r);
         lens(a, x, y, panel, high, r, 1.f, true);
-        // Reveal the soft optical background in the sheet, without sampling
-        // the dimmed UI or magnifying the page's text and artwork.
         int fill_pct = a->controls ? a->controls->view.glass_fill : 45;
         int alpha = 253 - a->intensity * (c->theme.light ? 52 : 116) / 100;
-        alpha = clamp(alpha * (20 + fill_pct) / 65, 36, 248);
-        tile_layer(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha), NULL, 0, 0, true);
+        alpha = clamp(alpha * (20 + fill_pct) / 65, 36, 224);
+        box(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha));
         if (a->legacy) {
             glint(a, x, y, panel, high, r, 128);
             ring(a, x, y, panel, high, r, 1, RULE_STRONG);
