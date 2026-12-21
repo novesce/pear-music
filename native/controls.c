@@ -476,7 +476,7 @@ void open_menu(struct app *a, enum sheet type) {
             if (!c->target.path) {
                 if (!c->target.video)
                     button(a, ICON_HEART,
-                           c->target.favorite ? "Remove from Pear favorites" : "Add to Pear favorites",
+                           c->target.favorite ? "Remove from Apple favorites" : "Add to Apple favorites",
                            FAVORITE_SONG, 0);
                 if (!c->target.video && song_id(c->target.id)) {
                     option(a, ICON_DOWNLOAD, "Download FLAC", "Match an unprotected source",

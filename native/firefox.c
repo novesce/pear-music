@@ -653,7 +653,7 @@ static bool request(struct firefox *f) {
 }
 
 static bool send_heart(struct firefox *f) {
-    char code[12288];
+    char code[16384];
     const char *operation = f->heart_recheck || f->heart_wanted == -1 ? "null"
                             : f->heart_wanted == -2                   ? "-1"
                             : f->heart_wanted == -3                   ? "0"

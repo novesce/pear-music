@@ -2178,7 +2178,7 @@ static void discover_bento(struct app *a, int x, int end, int h) {
         icon(a, tx + 22, by + 17, 15, ICON_PLAY, on_accent(LIME));
         text(a, tx + 38, by + 22, 48, 13, on_accent(LIME), "Play", true);
         reg(a, tx, by, 92, 34, ROW, 0);
-        tool(a, tx + 116, by + 17, ICON_HEART, l->songs[0].favorite ? LIME : WHITE, COMMAND, CMD_HEART);
+        tool(a, tx + 116, by + 17, ICON_HEART, l->songs[0].favorite ? LIME : WHITE, FAVORITE, 0);
         tool(a, tx + 150, by + 17, ICON_DOWNLOAD, GRAY, SAVE_COPY, 0);
     }
     // Right 4-col Stacked Bento Tiles

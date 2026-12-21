@@ -41,7 +41,9 @@
         b.click();
         return true;
     }
+    const favorites = '/v1/me/favorites';
     const rating = '/v1/me/ratings/songs/' + id;
+    const libSongId = /^i\.[\w-]{1,126}$/;
     // Region is the subscription storefront learned by pearKit, never a
     // public charts preference. Avoid acting on an alternate catalog match.
     const flag = async () => {
@@ -51,12 +53,28 @@
         if (typeof value !== 'boolean') throw {status:row ? 502 : 404};
         return value;
     };
+    const librarySongId = async () => {
+        try {
+            const rows = await read('/v1/catalog/' + region + '/songs/' + id + '/library');
+            const row = rows?.find(r => r?.type === 'library-songs' && libSongId.test(r?.id));
+            return row ? row.id : null;
+        } catch {
+            return null;
+        }
+    };
     const confirmed = (on, ratingVal) => ratingVal === undefined ? ({ok:true, id, on}) : ({ok:true, id, on, rating:ratingVal});
     const readRating = async () => {
         const ratings = await read('/v1/me/ratings/songs', {ids:id});
         if (!Array.isArray(ratings) || !ratings.length) return 0;
         const val = ratings[0]?.attributes?.value;
         return val === 1 || val === -1 ? val : 0;
+    };
+    const waitFlag = async (delays) => {
+        for (const ms of delays) {
+            if (ms) await new Promise(resolve => setTimeout(resolve, ms));
+            if (await flag() === desired) return true;
+        }
+        return false;
     };
     const started = Date.now();
     let sent = false;
@@ -88,32 +106,53 @@
         }
         if (desired === null || before === desired) return confirmed(before);
         if (!current() || Date.now() - started > 8000) return fail(408, 'stale');
+        // Match Cider v4's favorite sync: prefer Apple's modern /v1/me/favorites
+        // (POST to add, DELETE to remove) so iOS 17.1+ / Android Favorite Songs
+        // stay in sync across devices. Fall back to /v1/me/ratings only when
+        // /v1/me/favorites is explicitly unsupported or a legacy rating lingers.
         sent = true;
-        if (!toggle(before)) {
-            // Kapple's ID-bound fallback. Some MusicKit builds omit the HTTP
-            // status on empty responses. Only a subsequent read proves success.
+        if (toggle(before) && await waitFlag([0, 350, 900])) return confirmed(desired);
+        const favMethod = desired ? 'POST' : 'DELETE';
+        let usedRating = false;
+        let result;
+        try {
+            result = await music(favorites, {'ids[songs]':id}, {method:favMethod, cache:'no-store'});
+            if (!valid(result)) throw result;
+        } catch (error) {
+            // Fall back only for an explicit, unsupported favorites route.
+            // Never replay a timeout or an ambiguous mutation.
+            if (![404,405,501].includes(code(error)) || !current()) throw error;
+            usedRating = true;
             const options = {method:desired ? 'PUT' : 'DELETE', cache:'no-store'};
             if (desired) {
                 options.headers = {'Content-Type':'application/json'};
                 options.body = JSON.stringify({type:'rating', attributes:{value:1}});
             }
-            let result;
-            try {
-                result = await music(rating, {}, options);
-                if (!valid(result)) throw result;
-            } catch (error) {
-                // Fall back only for an explicit, unsupported rating route.
-                // Never replay a timeout or an ambiguous mutation.
-                if (!desired || ![404,405,501].includes(code(error)) || !current()) throw error;
-                result = await music('/v1/me/favorites', {'ids[songs]':id},
-                    {method:'POST', cache:'no-store'});
-                if (!valid(result)) throw result;
+            result = await music(rating, {}, options);
+            if (!valid(result)) throw result;
+        }
+        // If this track also exists in the user's iCloud Music Library, mirror
+        // the favorite state onto its library-songs ID too (best-effort) so
+        // Android's Library and Favorite Songs views both update immediately.
+        if (!usedRating && current()) {
+            const libId = await librarySongId();
+            if (libId && current()) {
+                try {
+                    await music(favorites, {'ids[library-songs]':libId},
+                        {method:favMethod, cache:'no-store'});
+                } catch {}
             }
         }
-        for (const ms of [0, 350, 900, 1800]) {
-            if (ms) await new Promise(resolve => setTimeout(resolve, ms));
-            if (await flag() === desired) return confirmed(desired);
+        if (await waitFlag([0, 350, 900])) return confirmed(desired);
+        // When removing a favorite that was previously stored as a legacy
+        // rating (value: 1), clear the rating route as well.
+        if (!desired && !usedRating && current()) {
+            try {
+                const cleared = await music(rating, {}, {method:'DELETE', cache:'no-store'});
+                if (!valid(cleared)) throw cleared;
+            } catch {}
         }
+        if (await waitFlag([0, 900, 1800])) return confirmed(desired);
         return fail(409, 'unconfirmed');
     } catch (error) {
         return fail(code(error) || 502, sent ? (code(error) ? 'unconfirmed' : 'uncertain') : 'lookup');

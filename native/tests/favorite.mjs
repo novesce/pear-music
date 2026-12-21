@@ -11,7 +11,7 @@ function setup(opts = {}) {
     let on = !!opts.on, delay = 0;
     const button = {
         getAttribute: name => name === 'aria-pressed' ? String(on) : null,
-        click() { toggles.push(true); on = !on; }
+        click() { toggles.push(true); if (!opts.silentToggle) on = !on; }
     };
     const kit = {
         isAuthorized:true, storefrontId:'us', nowPlayingItem:{id:opts.current},
@@ -21,6 +21,9 @@ function setup(opts = {}) {
             if (request.method === 'GET') {
                 if (path === '/v1/me/storefront') return {data:{data:[{id:'jp'}]}};
                 if (path === '/v1/me/ratings/songs') return {data:{data:opts.rated ? [{}] : []}};
+                if (path === '/v1/catalog/jp/songs/123/library') {
+                    return {data:{data:opts.libraryId ? [{type:'library-songs', id:opts.libraryId}] : []}};
+                }
                 assert.equal(path,'/v1/catalog/jp/songs');
                 assert.equal(query.extend,'inFavorites');
                 assert.equal(query.ids,'123');
@@ -29,10 +32,11 @@ function setup(opts = {}) {
                 return {data:{data:[{id:opts.other ? '999':'123', type:'songs',
                     attributes:{inFavorites:opts.noFlag ? undefined : flag}}]}};
             }
-            writes.push({path, ...request});
+            writes.push({path, query, ...request});
             if (opts.denied) throw {response:{status:403}};
             if (opts.lost) throw new Error('unknown completion');
-            if (opts.unsupported && path.includes('/ratings/')) throw {status:405};
+            if (opts.unsupported && path === '/v1/me/favorites') throw {status:405};
+            if (opts.legacyPinned && path === '/v1/me/favorites' && request.method === 'DELETE') return {response:{status:202}};
             if (!opts.ignored) on = request.method !== 'DELETE';
             delay = opts.delay ?? 0;
             return {}; // some successful responses omit a status
@@ -52,15 +56,44 @@ test('use only a matching now-playing button', async () => {
     assert.equal(toggles.length,1);
     assert.equal(writes.length,0);
 });
-test('scoped rating write and removal, wait for Apple flag, no duplicate changes', async () => {
+test('falls back to /v1/me/favorites if now-playing DOM click has no effect', async () => {
+    const {op,writes,toggles} = setup({current:'123', silentToggle:true});
+    assert.equal((await op('123',true,'jp')).on,true);
+    assert.equal(toggles.length,1);
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].path,'/v1/me/favorites');
+    assert.equal(writes[0].method,'POST');
+    assert.deepEqual({...writes[0].query},{'ids[songs]':'123'});
+});
+test('Cider-style /v1/me/favorites add and remove, wait for Apple flag, no duplicate changes', async () => {
     const {op,writes,toggles} = setup({current:'456',delay:2});
     assert.equal((await op('123',true,'')).on,true);
     assert.equal((await op('123',false,'jp')).on,false);
     assert.equal(toggles.length,0);
     assert.equal(writes.length,2);
-    assert.equal(writes[0].path,'/v1/me/ratings/songs/123');
-    assert.equal(writes[0].method,'PUT');
-    assert.equal(JSON.parse(writes[0].body).attributes.value,1);
+    assert.equal(writes[0].path,'/v1/me/favorites');
+    assert.equal(writes[0].method,'POST');
+    assert.deepEqual({...writes[0].query},{'ids[songs]':'123'});
+    assert.equal(writes[1].path,'/v1/me/favorites');
+    assert.equal(writes[1].method,'DELETE');
+    assert.deepEqual({...writes[1].query},{'ids[songs]':'123'});
+});
+test('mirrors favorite state onto library-songs ID when track is in user library', async () => {
+    const {op,writes} = setup({current:'456', libraryId:'i.libTrack_42'});
+    assert.equal((await op('123',true,'jp')).on,true);
+    assert.equal(writes.length,2);
+    assert.equal(writes[0].path,'/v1/me/favorites');
+    assert.deepEqual({...writes[0].query},{'ids[songs]':'123'});
+    assert.equal(writes[1].path,'/v1/me/favorites');
+    assert.deepEqual({...writes[1].query},{'ids[library-songs]':'i.libTrack_42'});
+});
+test('clears legacy rating on unfavorite if /v1/me/favorites DELETE alone leaves inFavorites true', async () => {
+    const {op,writes} = setup({current:'456', on:true, legacyPinned:true});
+    assert.equal((await op('123',false,'jp')).on,false);
+    assert.equal(writes.length,2);
+    assert.equal(writes[0].path,'/v1/me/favorites');
+    assert.equal(writes[0].method,'DELETE');
+    assert.equal(writes[1].path,'/v1/me/ratings/songs/123');
     assert.equal(writes[1].method,'DELETE');
 });
 test('do not mark success or retry on lost, refused or unconfirmed changes', async () => {
@@ -77,10 +110,13 @@ test('no writes on invalid targets or eligibility checks', async () => {
     assert.equal((await op('123',null,'jp')).on,false);
     assert.equal(writes.length,0);
 });
-test('explicit unsupported rating operation can use Apple favorites', async () => {
+test('explicit unsupported favorites route falls back to Apple ratings', async () => {
     const {op,writes} = setup({unsupported:true,sdk:true});
     assert.equal((await op('123',true,'jp')).on,true);
-    assert.equal(writes[1].path,'/v1/me/favorites');
+    assert.equal(writes[0].path,'/v1/me/favorites');
+    assert.equal(writes[1].path,'/v1/me/ratings/songs/123');
+    assert.equal(writes[1].method,'PUT');
+    assert.equal(JSON.parse(writes[1].body).attributes.value,1);
 });
 test('Suggest Less (-1) and Clear Rating (0) write and confirm via Apple ratings route without clicking heart', async () => {
     const writes = [];
