@@ -784,12 +784,13 @@ static uint32_t panel_fill(const struct app *a, enum paint color) {
                                  : color == SIDE_FILL ? 0xff171414u
                                                       : 0xff1a1616u);
     bool ice = p && p->glass_recipe == GLASS_RECIPE_ICE;
-    uint32_t base = !standard ? surface
+    bool cider = p && p->cider_glass;
+    uint32_t base = (!standard || cider) ? surface
                     : ice     ? RGBA(224, 244, 255, 255)
                     : color == PANEL_FILL ? RGBA(186, 197, 218, 255)
                                           : RGBA(245, 252, 255, 255);
     int strength = a->intensity, tint = a->tint * strength / 100;
-    int mix = alpha[a->glass] + (standard ? 0 : 100);
+    int mix = cider ? 132 : (alpha[a->glass] + (standard ? 0 : 100));
     if (a->controls->theme.light) mix = ice ? 42 : 185;
     mix += tint / 3;
     int cover = (100 - strength) * (100 - strength);
@@ -862,6 +863,9 @@ static void lens(struct app *a, int x, int y, int w, int h, int radius, float op
     float material[] = {corner, base_depth * bevel_mul * s, style[1], style[2] * opacity};
     pear_pack_lens(&a->lenses[a->count++], geometry, material);
 }
+static bool cider_glass_only(const struct app *a) {
+    return a->glass && a->controls && a->controls->view.cider_glass;
+}
 static int glass_with_radius(struct app *a, int x, int y, int w, int h, int radius, enum paint color) {
     radius = clamp(radius, 0, (w < h ? w : h) / 2);
     float side_op = a->controls->view.sidebar * .01f;
@@ -891,6 +895,13 @@ static uint32_t on_accent(uint32_t c) {
 }
 #define RULE_SOFT PAINT(TEXT_INK, CONTRAST ? 64 : 28)
 #define RULE_STRONG PAINT(TEXT_INK, CONTRAST ? 110 : 52)
+static int matte_panel(struct app *a, int x, int y, int w, int h, int base, enum paint color) {
+    int r = clamp(base * a->roundness / 50, 2, (w < h ? w : h) / 2);
+    int alpha_byte = color == SIDE_FILL ? clamp(178 + a->controls->view.sidebar * 70 / 100, 178, 248) : 242;
+    box(a, x, y, w, h, r, PAINT(color, alpha_byte));
+    ring(a, x, y, w, h, r, 1, RULE_SOFT);
+    return r;
+}
 static void art_rounded(struct app *a, const struct song *song, int x, int y, int size, int r, int index) {
     int m_dim = 0;
     const uint32_t *m_px = NULL;
@@ -1110,13 +1121,15 @@ static void tool(struct app *a, int x, int y, enum icon_id id, uint32_t color, e
 }
 static void pill(struct app *a, int x, int y, int w, const char *name, enum action op, int arg) {
     int r = 2;
-    if (a->glass)
+    bool use_glass = a->glass && !cider_glass_only(a);
+    if (use_glass)
         r = glass(a, x, y, w, 34, 9, PANEL_FILL);
     else {
-        box(a, x, y, w, 34, r, PAINT(TEXT_INK, 24));
+        r = cider_glass_only(a) ? clamp(9 * a->roundness / 50, 2, 17) : 2;
+        box(a, x, y, w, 34, r, PAINT(TEXT_INK, 22));
         ring(a, x, y, w, 34, r, 1, RULE_STRONG);
     }
-    if (a->glass && a->legacy) ring(a, x, y, w, 34, r, 1, RULE_STRONG);
+    if (use_glass && a->legacy) ring(a, x, y, w, 34, r, 1, RULE_STRONG);
     feedback(a, op, arg, x, y, w, 34, r);
     text(a, x + 15, y + 22, w - 22, 13, WHITE, name, true);
     reg(a, x, y, w, 34, op, arg);
@@ -1429,15 +1442,16 @@ static int measure(struct app *a, const char *s, const char *stop, int size) {
 // words and a button that clears them. A long query keeps its end in view.
 static void search(struct app *a, int l, int y, int width, bool chrome) {
     int r = a->glass ? clamp(10 * a->roundness / 50, 0, 18) : 2;
-    if (chrome && a->glass)
+    bool use_glass = chrome && a->glass && !cider_glass_only(a);
+    if (use_glass)
         r = glass_with_radius(a, l, y, width, 36, r, PANEL_FILL);
     else
-        box(a, l, y, width, 36, r, PAINT(TEXT_INK, chrome ? 26 : a->glass ? 10 : 14));
+        box(a, l, y, width, 36, r, PAINT(TEXT_INK, chrome ? 22 : a->glass ? 10 : 14));
     bool typing = a->typing, words = *a->query;
     if (typing) {
         ring(a, l, y, width, 36, r, 1, LIME);
         if (r <= 4) accent_bar(a, l, y + 34, width);
-    } else if (!chrome || !a->glass || a->legacy)
+    } else if (!use_glass || a->legacy)
         ring(a, l, y, width, 36, r, 1, RULE_STRONG);
     icon(a, l + 20, y + 18, 16, ICON_SEARCH, typing ? WHITE : GRAY);
     reg(a, l, y, width, 36, FOCUS, 1);
@@ -1557,7 +1571,8 @@ static void side_icon(struct app *a, int cx, int y, int h, enum icon_id glyph, e
 }
 static void compact_sidebar(struct app *a, int h) {
     int sw = side_width(a, 0), bottom = h - side_foot_reserve(a), cx = 12 + sw / 2;
-    int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
+    int sr = cider_glass_only(a) ? matte_panel(a, 12, 12, sw, bottom - 12, 10, SIDE_FILL)
+                                 : glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     // Search opens as a round button.
     bool searching = a->page == SEARCH;
@@ -1632,7 +1647,8 @@ static void sidebar(struct app *a, int w, int h) {
         return;
     }
     int sw = side_width(a, w), bottom = h - side_foot_reserve(a), left = 24, width = sw - 24;
-    int sr = glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
+    int sr = cider_glass_only(a) ? matte_panel(a, 12, 12, sw, bottom - 12, 10, SIDE_FILL)
+                                 : glass(a, 12, 12, sw, bottom - 12, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, 12, 12, sw, bottom - 12, sr, 1, RULE_SOFT);
     if (sw - 2 * sr >= 16) accent_bar(a, 12 + sr, 12, clamp(sw - 2 * sr, 0, 54));
     // With the window controls on the left, they take the sidebar's top.
@@ -1722,13 +1738,15 @@ struct control {
 static int capsule(struct app *a, int x, int y, const struct control *c, int n) {
     int width = n * 36 + 8;
     int r = 2;
-    if (a->glass)
+    bool use_glass = a->glass && !cider_glass_only(a);
+    if (use_glass)
         r = glass(a, x, y, width, 37, 10, PANEL_FILL);
     else {
-        box(a, x, y, width, 37, r, PAINT(TEXT_INK, 26));
+        r = cider_glass_only(a) ? clamp(10 * a->roundness / 50, 2, 18) : 2;
+        box(a, x, y, width, 37, r, PAINT(TEXT_INK, 20));
         ring(a, x, y, width, 37, r, 1, RULE_SOFT);
     }
-    if (a->glass && a->legacy) ring(a, x, y, width, 37, r, 1, RULE_SOFT);
+    if (use_glass && a->legacy) ring(a, x, y, width, 37, r, 1, RULE_SOFT);
     for (int i = 0; i < n; i++)
         tool(a, x + 22 + 36 * i, y + 18, c[i].icon,
              c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
@@ -4707,7 +4725,8 @@ static void queue_panel(struct app *a, int w, int h) {
     int px = w - 12 - pw;
     int py = (!a->decorated && !controls_left(a)) ? 62 : 12;
     int ph = h - side_foot_reserve(a) - py;
-    int r = glass(a, px, py, pw, ph, 16, SIDE_FILL);
+    int r = cider_glass_only(a) ? matte_panel(a, px, py, pw, ph, 10, SIDE_FILL)
+                                : glass(a, px, py, pw, ph, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
     if (pw - 2 * r >= 20) accent_bar(a, px + r, py, clamp(pw - 2 * r, 0, 54));
     int lx = px + 14, lw = pw - 28, y = py + 16;
@@ -4794,7 +4813,10 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
         box(a, x, y, width, height, wr, PAINT(WINDOW_FILL, 242));
         reg(a, x, y, width, height, PANEL_BLOCK, 0);
     }
-    glass_with_radius(a, x, y, width, height, wr, SIDE_FILL);
+    if (docked && cider_glass_only(a))
+        matte_panel(a, x, y, width, height, 10, SIDE_FILL);
+    else
+        glass_with_radius(a, x, y, width, height, wr, SIDE_FILL);
     int pad = 26, size = lyric_scale(a, clamp((width - 2 * pad) * 9 / 100, 22, 30));
     if (!a->have_song) {
         text(a, x + pad, y + 54, width - 2 * pad, 15, GRAY, "Play a song to see its lyrics.", false);

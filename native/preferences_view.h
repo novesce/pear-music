@@ -247,7 +247,7 @@ static void pref_connections(struct app *a, int x, int y, int w) {
 static int appearance_height(struct app *a) {
     struct preferences *p = &a->controls->view;
     int fine_h = p->fine ? 196 + (p->glass_pro ? 514 : 0) : 0;
-    return 238 + (a->glass ? 136 + fine_h : 0) + (p->translucent ? 75 : 0) + 465;
+    return 238 + (a->glass ? 176 + fine_h : 0) + (p->translucent ? 75 : 0) + 465;
 }
 static void pref_appearance(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
@@ -307,11 +307,12 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
             reg(a, left, bar, len, 40, PREF_ACTION, PR_LOOK + i + 2);
         }
         pref_slider(a, x, y + 86, w, "Intensity", a->intensity, PR_AMOUNT);
-        text(a, x, y + 130, 90, 14, WHITE, p->fine ? "Show less" : "Fine tune", true);
-        icon(a, x + 83, y + 125, 15, p->fine ? ICON_UP : ICON_DOWN, GRAY);
-        reg(a, x, y + 108, 103, 34, PREF_ACTION, PR_FINE);
-        pref_link(a, x + w - 76, y + 125, 76, ICON_RELOAD, "Reset", PREF_ACTION, PR_RESET);
-        y += 136;
+        pref_switch(a, x, y + 128, w, "Less Liquid Glass (Cider)", p->cider_glass, PR_GLASS_CIDER);
+        text(a, x, y + 170, 90, 14, WHITE, p->fine ? "Show less" : "Fine tune", true);
+        icon(a, x + 83, y + 165, 15, p->fine ? ICON_UP : ICON_DOWN, GRAY);
+        reg(a, x, y + 148, 103, 34, PREF_ACTION, PR_FINE);
+        pref_link(a, x + w - 76, y + 165, 76, ICON_RELOAD, "Reset", PREF_ACTION, PR_RESET);
+        y += 176;
         if (p->fine) {
             pref_slider(a, x, y + 22, w, "Diffusion", a->diffusion, PR_DIFFUSION);
             pref_slider(a, x, y + 61, w, "Accent tint", a->tint, PR_TINT);

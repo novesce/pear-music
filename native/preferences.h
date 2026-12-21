@@ -12,8 +12,8 @@ struct glass_optics;
 enum { SCROLL_MIN = 10, SCROLL_DEFAULT = 50 };
 struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
-    bool fine, glass_pro, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
-    // Full Liquid Glass optics (0..100; recipe 0=Apple 26, 1=Liquid, 2=Glass, 3=Clear Ice, 4=Prism, -1=Custom).
+    bool fine, glass_pro, cider_glass, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
+    // Full Liquid Glass optics (0..100; recipe 0=Apple 26, 1=Liquid, 2=Glass, 3=Clear Ice, 4=Prism, 5=Cider, -1=Custom).
     int glass_recipe;
     int glass_refract, glass_bevel, glass_dispersion, glass_specular, glass_rim_w;
     int glass_caustic, glass_fresnel, glass_outer, glass_shadow, glass_fill;
@@ -217,8 +217,9 @@ enum {
 enum {
     PR_GLASS_OPTICS = 1100,
     PR_GLASS_PRO = PR_GLASS_OPTICS,
-    PR_RECIPE,                    // five recipes follow (Apple 26, Liquid, Glass, Clear Ice, Prism)
-    PR_RECIPE_END = PR_RECIPE + 5,
+    PR_RECIPE,                    // six recipes follow (Apple 26, Liquid, Glass, Clear Ice, Prism, Cider)
+    PR_RECIPE_END = PR_RECIPE + 6,
+    PR_GLASS_CIDER = 1109,
     PR_OPT_REFRACT = 1110,
     PR_OPT_BEVEL,
     PR_OPT_DISPERSION,
@@ -235,7 +236,7 @@ enum {
     PR_GLASS_OPTICS_END
 };
 enum { GLASS_RECIPE_APPLE26, GLASS_RECIPE_LIQUID, GLASS_RECIPE_GLASS, GLASS_RECIPE_ICE, GLASS_RECIPE_PRISM,
-       GLASS_RECIPE_COUNT };
+       GLASS_RECIPE_CIDER, GLASS_RECIPE_COUNT };
 bool pear_proxy_valid(const char *url);
 extern const char *const start_names[START_COUNT];
 int start_page(const struct app *); // the page to open, or -1 for the default

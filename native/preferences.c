@@ -34,7 +34,7 @@ bool pear_proxy_valid(const char *url) {
 
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
 const char *const glass_styles[] = {"Regular", "Clear", "Frosted", "Vivid", "Crystal"};
-const char *const glass_recipes[] = {"Apple 26", "Liquid", "Glass", "Clear Ice", "Prism"};
+const char *const glass_recipes[] = {"Apple 26", "Liquid", "Glass", "Clear Ice", "Prism", "Cider"};
 const uint32_t swatches[] = {0xff64ceb5, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
                              0xffbee186, 0xffffce8f, 0xffffacc1};
 static const int diffusion[] = {50, 20, 85, 45, 0};
@@ -54,10 +54,13 @@ static const struct glass_recipe_spec glass_recipe_table[GLASS_RECIPE_COUNT] = {
     {3, 94, 4, 56, 82, 70, 44, 98, 64, 92, 88, 72, 54, 8, 62, 38, 61},
     // 4: Prism (vivid high-dispersion crystal rainbow optics)
     {6, 96, 10, 80, 96, 88, 96, 84, 68, 76, 80, 92, 52, 10, 92, 55, 63},
+    // 5: Cider (restrained Cider v4 frosted glaze: blur ~24px, subtle rim, low refraction, floating chrome only)
+    {4, 46, 62, 52, 18, 24, 4, 34, 28, 0, 24, 26, 38, 68, 64, 0, 75},
 };
 static void optics_defaults(struct preferences *p) {
     const struct glass_recipe_spec *r = &glass_recipe_table[GLASS_RECIPE_APPLE26];
     p->glass_recipe = GLASS_RECIPE_APPLE26;
+    p->cider_glass = false;
     p->glass_refract = r->refract;
     p->glass_bevel = r->bevel;
     p->glass_dispersion = r->dispersion;
@@ -81,6 +84,7 @@ static void apply_glass_recipe(struct app *a, int idx) {
     a->diffusion = r->diffusion;
     a->roundness = r->roundness;
     p->glass_recipe = idx;
+    p->cider_glass = (idx == GLASS_RECIPE_CIDER);
     p->glass_refract = r->refract;
     p->glass_bevel = r->bevel;
     p->glass_dispersion = r->dispersion;
@@ -313,6 +317,8 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     a->roundness = number(j, "roundness", 0, 100, 50);
     const struct glass_recipe_spec *dr = &glass_recipe_table[GLASS_RECIPE_APPLE26];
     p->glass_recipe = number(j, "glassRecipe", -1, GLASS_RECIPE_COUNT - 1, GLASS_RECIPE_APPLE26);
+    p->cider_glass = json_is_true(json_object_get(j, "ciderGlass")) ||
+                     (json_object_get(j, "ciderGlass") == NULL && p->glass_recipe == GLASS_RECIPE_CIDER);
     p->glass_refract = number(j, "glassRefraction", 0, 100, dr->refract);
     p->glass_bevel = number(j, "glassBevel", 0, 100, dr->bevel);
     p->glass_dispersion = number(j, "glassDispersion", 0, 100, dr->dispersion);
@@ -342,6 +348,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("roundness", a->roundness);
     NUM("diffusion", a->diffusion);
     NUM("glassRecipe", p->glass_recipe);
+    FLAG("ciderGlass", p->cider_glass);
     NUM("glassRefraction", p->glass_refract);
     NUM("glassBevel", p->glass_bevel);
     NUM("glassDispersion", p->glass_dispersion);
@@ -909,6 +916,16 @@ void preferences_action(struct app *a, int id) {
     if (id >= PR_GLASS_OPTICS && id < PR_GLASS_OPTICS_END) {
         if (id == PR_GLASS_PRO) {
             p->glass_pro = !p->glass_pro;
+            return;
+        }
+        if (id == PR_GLASS_CIDER) {
+            if (!p->cider_glass) {
+                apply_glass_recipe(a, GLASS_RECIPE_CIDER);
+            } else {
+                p->cider_glass = false;
+                if (p->glass_recipe == GLASS_RECIPE_CIDER) apply_glass_recipe(a, GLASS_RECIPE_APPLE26);
+            }
+            c->changed = true;
             return;
         }
         if (id >= PR_RECIPE && id < PR_RECIPE_END) {

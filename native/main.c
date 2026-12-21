@@ -1721,7 +1721,7 @@ static bool check_preferences(struct app *a) {
     if (a->glass != 6 || a->diffusion != 0) return false;
     for (int z = 85; z <= 125; z += 20) {
         p->zoom = z;
-        p->scroll = 548; // past the title and the 48 px section bar
+        p->scroll = 588; // past the title and the 48 px section bar
         compose(a);
         int found = 0;
         for (int i = 0; i < a->nhits; i++) {
@@ -1748,8 +1748,20 @@ static bool check_preferences(struct app *a) {
     p->scroll = 0;
     p->zoom = 100;
     p->fine = false;
+    // Verify Less Liquid Glass (Cider) scopes lenses to floating controls only.
+    enum page saved_page = a->page;
+    a->page = DISCOVER;
+    compose(a);
+    unsigned full_lenses = a->count;
+    preferences_action(a, PR_GLASS_CIDER);
+    if (!p->cider_glass || p->glass_recipe != GLASS_RECIPE_CIDER) return false;
+    compose(a);
+    unsigned cider_lenses = a->count;
+    if (cider_lenses == 0 || cider_lenses >= full_lenses) return false;
+    a->page = saved_page;
     preferences_action(a, PR_RESET);
-    if (a->glass != 2 || a->intensity != 70 || a->tint || a->diffusion != 50 || a->roundness != 50)
+    if (a->glass != 2 || a->intensity != 70 || a->tint || a->diffusion != 50 || a->roundness != 50 ||
+        p->cider_glass || p->glass_recipe != GLASS_RECIPE_APPLE26)
         return false;
     a->glass = old;
     return true;
