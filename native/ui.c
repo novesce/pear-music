@@ -3211,7 +3211,8 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     if (n > 0 && lyrics_end(a, n - 1) < 0)
         key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     key = (key ^ (uint64_t)(pv->drop_sung | pv->join_words << 1 | pv->syllable_pace << 4 |
-                            pv->lyric_style << 5 | pv->roman_display << 7 | pv->no_bg_pop << 9)) * 1099511628211ull;
+                            pv->lyric_style << 5 | pv->roman_display << 7 | pv->no_bg_pop << 9 |
+                            pv->cider_parens_bg << 10)) * 1099511628211ull;
     if (key == lay.key && lay.count == n) return;
     bool content_changed = (ckey != lay.content_key || n != lay.count);
     lay.key = key;
@@ -3262,9 +3263,19 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             lay.verses++;
             continue;
         }
-        v->rtl = sl_is_rtl(s, strlen(s));
-        v->rows = wrap_rows(a, s, width, size, &rows);
-        v->height = v->rows * line;
+        const char *raw_bg = lyrics_background(a, i);
+        size_t slen = strlen(s);
+        bool parens_bg = pv->cider_parens_bg && !*raw_bg &&
+                         ((slen >= 2 && s[0] == '(' && s[slen - 1] == ')') ||
+                          (slen >= 6 && (unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbc &&
+                           (unsigned char)s[2] == 0x88 && (unsigned char)s[slen - 3] == 0xef &&
+                           (unsigned char)s[slen - 2] == 0xbc && (unsigned char)s[slen - 1] == 0x89));
+        v->is_bg = parens_bg;
+        if (parens_bg && lead_idx > 0 && !lay.verse[lead_idx - 1].is_bg && !lay.verse[lead_idx - 1].dots)
+            v->parent_verse = (short)(lead_idx - 1);
+        v->rtl = sl_is_rtl(s, slen);
+        v->rows = wrap_rows(a, s, width, parens_bg ? small : size, &rows);
+        v->height = v->rows * (parens_bg ? small_line : line);
         v->opposite = lyrics_opposite(a, i);
         double lead_end_s = lyrics_end(a, i);
         if (lead_end_s < 0) {
@@ -3297,7 +3308,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         }
         if (timed) {
             int next_ms = (i + 1 < n) ? (int)lround(lyrics_time(a, i + 1) * 1000) : 0;
-            lay_words(a, i, false, s, v->row, v->rows, size, v->start, v->lead_end, next_ms);
+            lay_words(a, i, false, s, v->row, v->rows, parens_bg ? small : size, v->start, v->lead_end, next_ms);
             if (lay.laid > v->word) {
                 if (lay.word[v->word].ms > v->lead_word_start)
                     v->lead_word_start = lay.word[v->word].ms;
@@ -3307,7 +3318,6 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             }
         }
         v->words = lay.laid - v->word;
-        const char *raw_bg = lyrics_background(a, i);
         const char *roman_bg = lyrics_romanized(a, i, true);
         const char *bg = (pv->roman_display == SL_ROMAN_REPLACE && *roman_bg) ? roman_bg : raw_bg;
         bool has_bg = (*bg != 0) && lay.verses + 1 < VERSES;
@@ -3950,8 +3960,8 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
     int px = v->is_bg ? small : device;
     int row_line = v->is_bg ? (line * 75 / 100) : line;
     int text_size = v->is_bg ? (size * 75 / 100) : size;
-    // Lines scale about their bottom-leading corner in Bloom, left-middle in Spring.
-    float lx = v->rtl ? (float)(pad + span + inset) : (float)pad;
+    // Lines scale about their leading edge (flipped for duet OppositeAligned or RTL, Mixed.css:1520).
+    float lx = (v->opposite != v->rtl) ? (float)(pad + span + inset) : (float)pad;
     float ly = bloom ? (float)(pad + pixels(a, v->height)) : (pad + pixels(a, v->height) / 2.f);
 
     // Precompute continuous line sweep edges for Bloom style using real row pixel offsets.
@@ -4668,8 +4678,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
         }
     }
 
-    // Background Vocal Pop-Out state (LyricsAnimator.ts:914-945).
-    bool bg_pop_enabled = bloom && !p->no_bg_pop && timed;
+    // Background Vocal Pop-Out state (LyricsAnimator.ts:914-945), active in both Spring and Bloom when enabled.
+    bool bg_pop_enabled = !p->no_bg_pop && timed;
     bool list_moving = sl_scroll.cascade_active || sl_scroll.force_glide || sl_scroll.pending_active;
     static double bg_open[VERSES + 2];
     static double top[VERSES + 2];
@@ -4932,7 +4942,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                     double lo_a = v->is_bg ? BG_WAIT_ALPHA : 0.35;
                     a_val = state == NOT_SUNG ? lo_a : state == ACTIVE ? (lo_a + (hi_a - lo_a) * ease_on) : hi_a;
                 }
-                struct pen pn = {line_scale, pad * (1 - line_scale),
+                float lm_lx = (v->opposite != v->rtl) ? (float)(pad + span + inset) : (float)pad;
+                struct pen pn = {line_scale, lm_lx * (1 - line_scale),
                                  (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                  1 << 24, 1, (int)lround(255 * a_val), (int)lround(255 * a_val), span, v->rtl};
                 for (int r = 0; r < v->rows; r++) {

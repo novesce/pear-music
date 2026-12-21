@@ -107,12 +107,12 @@ static void word_timing(const char *dir)
     assert(lyrics_load(&a, ttml));
     pump(LRC_READ);
     assert(lyrics_count(&a) == 2 && lyrics_time(&a, 0) == 1.5 && lyrics_end(&a, 0) == 3.2);
-    assert(!strcmp(lyrics_text(&a, 0), "Paper lan&terns") && !strcmp(lyrics_background(&a, 0), "(drift on)"));
+    assert(!strcmp(lyrics_text(&a, 0), "Paper lan&terns") && !strcmp(lyrics_background(&a, 0), "drift on"));
     const struct lyric_word *w;
     assert(lyrics_words(&a, 0, false, &w) == 3);
     assert(w[0].ms == 1500 && w[0].at == 0 && w[0].len == 2 && !w[0].space);
     assert(w[1].at == 2 && w[1].len == 3 && w[1].space && w[2].at == 6 && w[2].len == 9 && w[2].end == 3200);
-    assert(lyrics_words(&a, 0, true, &w) == 2 && w[0].space && w[1].at == 7 && w[1].len == 3);
+    assert(lyrics_words(&a, 0, true, &w) == 2 && w[0].at == 0 && w[0].len == 5 && w[0].space && w[1].at == 6 && w[1].len == 2);
     assert(!lyrics_opposite(&a, 0) && lyrics_opposite(&a, 1));
     assert(strstr(lyrics_credit(&a), "Written by Ada Pear, Bo Quince"));
     assert(lyrics_load(&a, lrc));
@@ -121,6 +121,24 @@ static void word_timing(const char *dir)
     assert(lyrics_words(&a, 0, false, &w) == 3 && w[2].at == 10 && w[2].end == 2600 && w[0].space);
     assert(lyrics_words(&a, 1, false, &w) == 0 && lyrics_end(&a, 1) < 0);
     assert(!unlink(ttml) && !unlink(lrc));
+
+    // Duet agent inheritance from <div>/<body> and v2-first OppositeAligned ordering.
+    char dttml[160];
+    snprintf(dttml, sizeof dttml, "%s/duet.ttml", dir);
+    put(dttml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Word\">"
+               "<body ttm:agent=\"v1\">"
+               "<div ttm:agent=\"v2\"><p begin=\"1.0\" end=\"2.0\"><span begin=\"1.0\" end=\"2.0\">Guest first</span>"
+               "<span ttm:role=\"x-bg\"><span begin=\"1.4\" end=\"1.9\">(Hm-hm)</span></span></p></div>"
+               "<div><p begin=\"2.2\" end=\"3.2\"><span begin=\"2.2\" end=\"3.2\">Lead reply</span></p>"
+               "<p begin=\"3.4\" end=\"4.4\" ttm:agent=\"v2000\"><span begin=\"3.4\" end=\"4.4\">Duet alt</span></p>"
+               "<p begin=\"4.6\" end=\"5.6\" ttm:agent=\"v1000\"><span begin=\"4.6\" end=\"5.6\">Together</span></p>"
+               "</div></body></tt>");
+    assert(lyrics_load(&a, dttml));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 4);
+    assert(lyrics_opposite(&a, 0) && !strcmp(lyrics_background(&a, 0), "Hm-hm"));
+    assert(!lyrics_opposite(&a, 1) && lyrics_opposite(&a, 2) && !lyrics_opposite(&a, 3));
+    assert(!unlink(dttml));
 
     // TTML <transliterations>, <translations>, inline x-roman/x-translation, and itunes:timing modes.
     char rttml[160];

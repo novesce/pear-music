@@ -391,6 +391,42 @@ struct voice {
     struct lyric_word w[MAX_WORDS];
     unsigned count;
 };
+static void strip_bg_parens(struct voice *v) {
+    while (v->n && v->text[v->n - 1] == ' ') v->n--;
+    size_t open_len = 0, close_len = 0;
+    if (v->n >= 2 && v->text[0] == '(' && v->text[v->n - 1] == ')') {
+        open_len = 1;
+        close_len = 1;
+    } else if (v->n >= 6 && (unsigned char)v->text[0] == 0xef && (unsigned char)v->text[1] == 0xbc &&
+               (unsigned char)v->text[2] == 0x88 && (unsigned char)v->text[v->n - 3] == 0xef &&
+               (unsigned char)v->text[v->n - 2] == 0xbc && (unsigned char)v->text[v->n - 1] == 0x89) {
+        open_len = 3;
+        close_len = 3;
+    }
+    if (!open_len) return;
+    v->n -= close_len;
+    while (v->n > open_len && v->text[v->n - 1] == ' ') v->n--;
+    size_t drop = open_len;
+    while (drop < v->n && v->text[drop] == ' ') drop++;
+    if (drop >= v->n) return;
+    v->n -= drop;
+    memmove(v->text, v->text + drop, v->n);
+    v->text[v->n] = 0;
+    unsigned out = 0;
+    for (unsigned i = 0; i < v->count; i++) {
+        struct lyric_word w = v->w[i];
+        size_t s = w.at, e = (size_t)w.at + w.len;
+        if (e <= drop) continue;
+        s = s > drop ? s - drop : 0;
+        e -= drop;
+        if (e > v->n) e = v->n;
+        if (e <= s) continue;
+        w.at = (unsigned short)s;
+        w.len = (unsigned short)(e - s);
+        v->w[out++] = w;
+    }
+    v->count = out;
+}
 static bool finish_voice(struct sheet *d, struct voice *v, unsigned *offset, unsigned *first, unsigned *count) {
     while (v->n && v->text[v->n - 1] == ' ') v->n--;
     v->text[v->n] = 0;
@@ -418,7 +454,7 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
     int head_n = 0;
 
     static struct voice voice[2], roman_v[2], trans_v;
-    char lead[16] = "", writers[160] = "", p_key[16] = "";
+    char lead[16] = "", body_agent[16] = "", div_agent[16] = "", writers[160] = "", p_key[16] = "";
     char timing_attr[16] = "";
     size_t written = 0;
     bool in_p = false, in_head = false, writer = false, timed_doc = true;
@@ -524,9 +560,14 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                     if (m >= 0 && (unsigned)m + 1 == v->count + 1 && close_mark(&v->w[m], v->text, v->n))
                         v->count++;
                 }
+            } else if (is_tag(tag, "div") && !in_head) {
+                div_agent[0] = 0;
+            } else if (is_tag(tag, "body")) {
+                body_agent[0] = 0;
             } else if (in_p && is_tag(tag, "p")) {
                 in_p = false;
                 struct cue c = {.ms = p_begin};
+                strip_bg_parens(&voice[1]);
                 if (!finish_voice(d, &voice[0], &c.offset, &c.first, &c.count)) {
                     // A line of only background vocals takes the lead.
                     voice[0] = voice[1];
@@ -586,6 +627,16 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
             }
         } else if (in_head && is_tag(tag, "songwriter")) {
             writer = e[-1] != '/';
+        } else if (is_tag(tag, "body") && !in_head) {
+            const char *agent;
+            size_t n = attribute(tag, e, "ttm:agent", &agent);
+            if (n && n < sizeof body_agent) memcpy(body_agent, agent, n), body_agent[n] = 0;
+            else body_agent[0] = 0;
+        } else if (is_tag(tag, "div") && !in_head) {
+            const char *agent;
+            size_t n = attribute(tag, e, "ttm:agent", &agent);
+            if (n && n < sizeof div_agent) memcpy(div_agent, agent, n), div_agent[n] = 0;
+            else div_agent[0] = 0;
         } else if (is_tag(tag, "p") && !in_head) {
             in_p = e[-1] != '/';
             depth = 0;
@@ -604,8 +655,21 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
             size_t n = attribute(tag, e, "ttm:agent", &agent);
             char who[16] = "";
             if (n && n < sizeof who) memcpy(who, agent, n), who[n] = 0;
-            if (!*lead && *who && strcmp(who, "v1000")) COPY(lead, who);
-            opposite = *who && *lead && strcmp(who, lead) && strcmp(who, "v1000");
+            else if (*div_agent) COPY(who, div_agent);
+            else if (*body_agent) COPY(who, body_agent);
+            // Match Spicy Lyrics ttml/parser.ts: v1/v1000 stay lead, v2/v2000 are
+            // always OppositeAligned even when v2 sings first.
+            if (!strcmp(who, "v1") || !strcmp(who, "v1000")) {
+                if (!strcmp(who, "v1")) COPY(lead, "v1");
+                opposite = false;
+            } else if (!strcmp(who, "v2") || !strcmp(who, "v2000")) {
+                opposite = true;
+            } else if (*who) {
+                if (!*lead) COPY(lead, who);
+                opposite = strcmp(who, lead) != 0;
+            } else {
+                opposite = false;
+            }
         } else if (in_p && is_tag(tag, "span") && e[-1] != '/' && depth < 16) {
             const char *role;
             size_t n = attribute(tag, e, "ttm:role", &role);
