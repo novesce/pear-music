@@ -53,7 +53,7 @@ publish desktop/launcher "$bin/pear-music" 755
 publish assets/pear-music.svg "$icons/scalable/apps/pear-music.svg" 644
 publish assets/pear-music.png "$icons/256x256/apps/pear-music.png" 644
 if command -v rsvg-convert >/dev/null; then
-    for sz in 48 64 128 512; do
+    for sz in 16 22 24 32 48 64 128 512; do
         mkdir -p "$icons/${sz}x${sz}/apps"
         tmp_ic=$(mktemp "$icons/${sz}x${sz}/apps/pear-music.png.XXXXXXXX")
         rsvg-convert -w "$sz" -h "$sz" assets/pear-music.svg -o "$tmp_ic"
@@ -65,6 +65,7 @@ touch "$icons"
 if command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
 fi
+rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache" 2>/dev/null || true
 # The graphical session may not have ~/.local/bin on PATH.
 launcher="$bin/pear-music"
 launcher=${launcher//%/%%}

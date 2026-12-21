@@ -84,6 +84,13 @@ install -Dm644 "$notice" "$root/usr/share/doc/pear-music/libjpeg-copyright"
 install -Dm644 ../desktop/pear-music.desktop "$root/usr/share/applications/pear-music.desktop"
 install -Dm644 ../assets/pear-music.svg "$root/usr/share/icons/hicolor/scalable/apps/pear-music.svg"
 install -Dm644 ../assets/pear-music.png "$root/usr/share/icons/hicolor/256x256/apps/pear-music.png"
+if command -v rsvg-convert >/dev/null 2>&1; then
+    for sz in 16 22 24 32 48 64 128 512; do
+        mkdir -p "$root/usr/share/icons/hicolor/${sz}x${sz}/apps"
+        rsvg-convert -w "$sz" -h "$sz" ../assets/pear-music.svg -o "$root/usr/share/icons/hicolor/${sz}x${sz}/apps/pear-music.png"
+        chmod 644 "$root/usr/share/icons/hicolor/${sz}x${sz}/apps/pear-music.png"
+    done
+fi
 mkdir -p "$root/usr/bin"
 # pear-music is the only client. pear-native stays for existing launchers.
 ln -s ../lib/pear-music/pear-native "$root/usr/bin/pear-music"

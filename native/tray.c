@@ -27,7 +27,7 @@ extern const unsigned char pear_logo[], pear_logo_end[];
 #define PROPS "org.freedesktop.DBus.Properties"
 #define INTRO "org.freedesktop.DBus.Introspectable"
 
-enum { WATCHES = 8, ICON_DIM = 32 };
+enum { WATCHES = 8, ICON_DIM = 64 };
 enum { MENU_ROOT = 0, MENU_PLAY = 1, MENU_NEXT = 2, MENU_PREV = 3, MENU_POPOVER = 4, MENU_SHOW = 5, MENU_QUIT = 6 };
 
 static const char sni_xml[] =
@@ -156,15 +156,35 @@ static bool decode_logo(struct tray *t) {
         return false;
     }
     for (unsigned y = 0; y < ICON_DIM; y++) {
-        unsigned sy = y * img.height / ICON_DIM;
+        unsigned y0 = y * img.height / ICON_DIM;
+        unsigned y1 = (y + 1) * img.height / ICON_DIM;
+        if (y1 <= y0) y1 = y0 + 1;
         for (unsigned x = 0; x < ICON_DIM; x++) {
-            unsigned sx = x * img.width / ICON_DIM;
-            const unsigned char *src = rgba + (sy * img.width + sx) * 4;
+            unsigned x0 = x * img.width / ICON_DIM;
+            unsigned x1 = (x + 1) * img.width / ICON_DIM;
+            if (x1 <= x0) x1 = x0 + 1;
+            unsigned sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+            for (unsigned sy = y0; sy < y1 && sy < img.height; sy++) {
+                for (unsigned sx = x0; sx < x1 && sx < img.width; sx++) {
+                    const unsigned char *src = rgba + (sy * img.width + sx) * 4;
+                    unsigned a = src[3];
+                    sr += src[0] * a;
+                    sg += src[1] * a;
+                    sb += src[2] * a;
+                    sa += a;
+                    cnt++;
+                }
+            }
             unsigned char *dst = t->icon + (y * ICON_DIM + x) * 4;
-            dst[0] = src[3]; // A
-            dst[1] = src[0]; // R
-            dst[2] = src[1]; // G
-            dst[3] = src[2]; // B
+            unsigned a = cnt ? (sa + cnt / 2) / cnt : 0;
+            dst[0] = (unsigned char)a;
+            if (sa > 0) {
+                dst[1] = (unsigned char)((sr + sa / 2) / sa);
+                dst[2] = (unsigned char)((sg + sa / 2) / sa);
+                dst[3] = (unsigned char)((sb + sa / 2) / sa);
+            } else {
+                dst[1] = dst[2] = dst[3] = 0;
+            }
         }
     }
     free(rgba);
