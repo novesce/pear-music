@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "lyrics.h"
+#include "romanize.h"
 #include "firefox.h"
 #include "tools/desktop.h"
 #include <ctype.h>
@@ -238,6 +239,7 @@ static bool store_words(struct sheet *d, const char *text) {
     d->used += (unsigned)size;
     return true;
 }
+static void auto_romanize_sheet(struct sheet *d);
 static bool parse(struct sheet *d, char *in, size_t bytes) {
     if (!bytes || bytes > MAX_BYTES || !utf8(in, bytes)) return false;
     in[bytes] = 0;
@@ -277,7 +279,39 @@ static bool parse(struct sheet *d, char *in, size_t bytes) {
         w->ms = w->ms < offset ? 0 : w->ms - offset;
         w->end = w->end < offset ? 0 : w->end - offset;
     }
+    auto_romanize_sheet(d);
     return true;
+}
+static void auto_romanize_sheet(struct sheet *d) {
+    char buf[LINE_BYTES];
+    struct lyric_word rw[MAX_WORDS];
+    for (int i = 0; i < d->n; i++) {
+        struct cue *c = &d->lines[i];
+        if (!c->roman) {
+            const char *src = d->words + c->offset;
+            unsigned rn = 0;
+            if (pear_romanize_line(src, buf, sizeof buf, c->count ? d->marks + c->first : NULL, c->count, rw, &rn,
+                                   MAX_WORDS)) {
+                unsigned off = d->used;
+                if (store_words(d, buf)) {
+                    c->roman = off + 1;
+                    if (rn) keep_marks(d, rw, rn, &c->roman_first, &c->roman_count);
+                }
+            }
+        }
+        if (c->bg && !c->roman_bg) {
+            const char *src = d->words + c->bg - 1;
+            unsigned rn = 0;
+            if (pear_romanize_line(src, buf, sizeof buf, c->bg_count ? d->marks + c->bg_first : NULL, c->bg_count, rw,
+                                   &rn, MAX_WORDS)) {
+                unsigned off = d->used;
+                if (store_words(d, buf)) {
+                    c->roman_bg = off + 1;
+                    if (rn) keep_marks(d, rw, rn, &c->roman_bg_first, &c->roman_bg_count);
+                }
+            }
+        }
+    }
 }
 // Static lyrics: plain lines without times, shown as they are.
 static bool parse_plain(struct sheet *d, char *in, size_t bytes) {
@@ -294,7 +328,9 @@ static bool parse_plain(struct sheet *d, char *in, size_t bytes) {
         d->lines[d->n++] = (struct cue){.ms = -1, .offset = offset};
         words |= *text != 0;
     }
-    return words;
+    if (!words) return false;
+    auto_romanize_sheet(d);
+    return true;
 }
 
 // Apple's TTML: <p begin end ttm:agent> lines of <span begin end>
@@ -826,6 +862,7 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
         d->mode = LYRIC_LINE;
     }
     if (*writers) snprintf(d->credit, sizeof d->credit, "Written by %s", writers);
+    auto_romanize_sheet(d);
     return true;
 }
 static int compare(const void *left, const void *right) {

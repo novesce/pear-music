@@ -159,6 +159,30 @@ static void word_timing(const char *dir)
            w[2].at == 10 && w[2].len == 3);
     assert(!unlink(bttml));
 
+    // Offline C11 auto-romanization (Korean 1:1 Revised Romanization, Japanese Kana, Cyrillic, Greek)
+    // without overwriting Apple <transliterations>.
+    char attml[160];
+    snprintf(attml, sizeof attml, "%s/autorom.ttml", dir);
+    put(attml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Word\">"
+               "<body><div>"
+               "<p begin=\"1.0\" end=\"3.0\"><span begin=\"1.0\" end=\"2.0\">사랑해</span> "
+               "<span begin=\"2.0\" end=\"2.5\">같이</span> <span begin=\"2.5\" end=\"3.0\">먹는</span></p>"
+               "<p begin=\"3.5\" end=\"5.5\"><span begin=\"3.5\" end=\"4.5\">ありがとう</span> "
+               "<span begin=\"4.5\" end=\"5.0\">しゃしん</span> <span begin=\"5.0\" end=\"5.5\">コーヒー</span></p>"
+               "<p begin=\"6.0\" end=\"7.5\"><span begin=\"6.0\" end=\"7.5\">Привет щедрый</span></p>"
+               "<p begin=\"8.0\" end=\"9.5\"><span begin=\"8.0\" end=\"9.5\">Καλημέρα</span></p>"
+               "</div></body></tt>");
+    assert(lyrics_load(&a, attml));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 4);
+    assert(!strcmp(lyrics_romanized(&a, 0, false), "saranghae gachi meongneun"));
+    assert(lyrics_romanized_words(&a, 0, false, &w) == 3 && w[0].ms == 1000 && w[0].at == 0 && w[0].len == 9 &&
+           w[1].at == 10 && w[1].len == 5 && w[2].at == 16 && w[2].len == 9);
+    assert(!strcmp(lyrics_romanized(&a, 1, false), "arigatou shashin koohii"));
+    assert(!strcmp(lyrics_romanized(&a, 2, false), "Privet shchedryy"));
+    assert(!strcmp(lyrics_romanized(&a, 3, false), "Kalimera"));
+    assert(!unlink(attml));
+
     // TTML <transliterations>, <translations>, inline x-roman/x-translation, and itunes:timing modes.
     char rttml[160];
     snprintf(rttml, sizeof rttml, "%s/roman.ttml", dir);
