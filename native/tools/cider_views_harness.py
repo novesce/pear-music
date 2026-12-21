@@ -50,7 +50,7 @@ SIDEBAR_ITEMS = [
     ("CIDER_NAV_HOME",           0, "Home",            "ICON_COMPASS",  0, "DISCOVER",  "",               "Ctrl+H"),
     ("CIDER_NAV_NEW",            0, "New",             "ICON_CHART",    0, "TOP",       "",               "Ctrl+N"),
     ("CIDER_NAV_RADIO",          0, "Radio",           "ICON_RADIO",    0, "RADIO",     "",               ""),
-    ("CIDER_NAV_CONCERTS",       0, "Concerts",        "ICON_SPARKLE",  3, "SEARCH",    "live concert",   ""),
+    ("CIDER_NAV_CONCERTS",       0, "Concerts",        "ICON_SPARKLE",  0, "CONCERTS",  "",               ""),
     ("CIDER_NAV_VIDEOS",         0, "Videos",          "ICON_VIDEO",    0, "VIDEOS",    "",               ""),
     # Section 1: 02 · LIBRARY
     ("CIDER_NAV_RECENTLY_ADDED", 1, "Recently Added",  "ICON_HISTORY",  1, "LIBRARY",   "recently-added", "Ctrl+1"),

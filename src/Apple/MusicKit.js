@@ -260,7 +260,7 @@
             if ((id || stationId || videoId !== '') && serial !== last) {
                 const numeric = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
                 const song = stationId === '' && videoId === '' && numeric(id);
-                const station = id === '' && videoId === '' && typeof stationId === 'string' && /^ra\.[1-9][0-9]{0,19}$/.test(stationId);
+                const station = id === '' && videoId === '' && typeof stationId === 'string' && /^ra\.([1-9][0-9]{0,19}|[qu]-[A-Za-z0-9_-]{4,88})$/.test(stationId);
                 const movie = id === '' && stationId === '' && numeric(videoId);
                 last = serial;
                 unwatchRadio();

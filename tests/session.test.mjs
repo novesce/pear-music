@@ -89,6 +89,57 @@ test('albums, artists, playlists and live stations use constrained Apple routes'
     assert.equal(radio.data.data[0].attributes.url,'https://music.apple.com/jp/station/ra.1');
 });
 
+test('Cider-compatible editorial hubs (Home, New, Radio, Concerts) project safely and redact secrets', async () => {
+    const {send, kit, calls} = fixture();
+    // 1. Radio groupings
+    kit.reply = {data:{data:[{relationships:{tabs:{data:[{relationships:{children:{data:[
+        {attributes:{editorialElementKind:'316',name:''},relationships:{children:{data:[
+            {attributes:{editorialElementKind:'383'},relationships:{contents:{data:[
+                {type:'stations',id:'ra.978194965',attributes:{name:'Apple Music 1',isLive:true,
+                    artwork:{url:'https://is1-ssl.mzstatic.com/image/{w}x{h}bb.jpg?secret'},private:'redact'}}
+            ]}}}
+        ]}}},
+        {attributes:{editorialElementKind:'326',name:'Hear Nonstop Music'},relationships:{contents:{data:[
+            {type:'stations',id:'ra.6825447412',attributes:{name:'Holiday Hits',
+                artwork:{url:'https://is1-ssl.mzstatic.com/image/{w}x{h}bb.jpg'}}}
+        ]}}}
+    ]}}}]}}}]}};
+    const radio = await send('GET', '/v1/editorial/auto/groupings?name=radio');
+    assert.equal(radio.ok, true);
+    assert.equal(calls.at(-1).route, '/v1/editorial/th/groupings');
+    assert.equal(radio.data.shelves.length, 2);
+    assert.equal(radio.data.shelves[0].kind, 'live-radio');
+    assert.equal(radio.data.shelves[0].items[0].id, 'ra.978194965');
+    assert.equal(radio.data.shelves[1].title, 'Hear Nonstop Music');
+    assert.equal(JSON.stringify(radio).includes('secret'), false);
+    assert.equal(JSON.stringify(radio).includes('redact'), false);
+
+    // 2. Home recommendations
+    kit.reply = {data:{data:[{attributes:{display:{kind:'MusicNotesHeroShelf'},
+        title:{stringForDisplay:'Top Picks for You'}},relationships:{contents:{data:[
+            {type:'stations',id:'ra.u-abc123',attributes:{name:'My Station'}}
+        ]}}}]}};
+    const home = await send('GET', '/v1/me/recommendations?name=listen-now');
+    assert.equal(home.ok, true);
+    assert.equal(home.data.shelves[0].kind, 'hero');
+    assert.equal(home.data.shelves[0].items[0].id, 'ra.u-abc123');
+
+    // 3. Concerts hub
+    kit.reply = {data:{results:{meta:{containers:{order:['concerts-this-week']}},
+        containers:{'concerts-this-week':{name:'This Week',data:[
+            {type:'concerts',id:'c.1',attributes:{name:'Live Tour',startDate:'2026-12-25T20:00:00Z'},
+                relationships:{venues:{data:[{attributes:{name:'Arena',city:'Bangkok'}}]},
+                               artists:{data:[{id:'12345',attributes:{name:'Artist'}}]}}}
+        ]}}}}};
+    const concerts = await send('GET', '/v1/concerts/auto/hub');
+    assert.equal(concerts.ok, true);
+    assert.equal(calls.at(-1).route, '/v1/concerts/th/hub');
+    assert.equal(concerts.data.shelves[0].kind, 'concerts');
+    assert.equal(concerts.data.shelves[0].items[0].subtitle, 'Arena · Bangkok');
+    assert.equal(concerts.data.shelves[0].items[0].badge, '2026-12-25');
+    assert.equal(concerts.data.shelves[0].items[0].catalogId, '12345');
+});
+
 test('return favorite flags and explicitly add or remove one song without retries', async () => {
     const {send,kit,calls} = fixture();
     kit.reply = {data:{data:[{id:'11',type:'songs',attributes:{name:'Private title',inFavorites:true}}]}};

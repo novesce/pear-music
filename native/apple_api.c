@@ -577,6 +577,8 @@ static bool route_ok(const char *route) {
         route += 9;
     else if (!strncmp(route, "playlists/p.", 12))
         route += 12;
+    else if (!strncmp(route, "catalog/playlists/pl.", 21))
+        route += 21;
     else if (!strncmp(route, "artists/r.", 10)) {
         route += 10;
         tail = "/albums";
@@ -594,7 +596,7 @@ bool apple_api_collection(struct app *a, const char *route, unsigned offset,
     struct apple_api *s = a->api;
     // Resolve writable destinations in precisely the account that will
     // perform the append. A saved REST user can be a different account.
-    if (ready(a) && s->personal && strcmp(route, "editable")) {
+    if (ready(a) && s->personal && strcmp(route, "editable") && strncmp(route, "catalog/", 8)) {
         if (s->done) return false;
         char url[384];
         if (!strcmp(route, "favorite-playlists"))

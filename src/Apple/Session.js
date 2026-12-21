@@ -22,9 +22,18 @@
     const membership = /^\/v1\/catalog\/[a-z]{2}\/(songs|albums|music-videos)\/[1-9][0-9]{0,19}\/library$/.test(route);
     // Timed lyrics for the playing song, word by word where Apple has them.
     const lyrics = /^\/v1\/catalog\/([a-z]{2})\/songs\/[1-9][0-9]{0,19}\/(syllable-lyrics|lyrics)$/.exec(route);
+    // Cider-compatible Apple Music editorial hubs: Home (listen-now), New (music), Radio (radio), Concerts.
+    const editorialHome = route === '/v1/me/recommendations' && query === 'name=listen-now';
+    const editorialGrouping = (query === 'name=music' || query === 'name=radio')
+        ? /^\/v1\/editorial\/([a-z]{2}|auto)\/groupings$/.exec(route) : null;
+    const editorialConcerts = !query ? /^\/v1\/concerts\/([a-z]{2}|auto)\/hub$/.exec(route) : null;
+    const editorialKind = editorialHome ? 'home'
+        : editorialGrouping ? (query === 'name=radio' ? 'radio' : 'new')
+        : editorialConcerts ? 'concerts' : '';
     // Match the exact routes emitted by AppleApi. Reject unknown query fields,
     // duplicate IDs in writes, unrelated operations and untrusted next URLs.
     function readable() {
+        if (editorialKind) return true;
         if (artistAlbums) return true;
         if (lyrics) return !query;
         if (route === storefront || membership || detail) return !query;
@@ -153,6 +162,185 @@
         const publicRegion = detail?.[1] || artistAlbums?.[1];
         if (publicRegion && publicRegion !== country) return fail(400);
         if (lyrics && lyrics[1] !== country) return fail(400);
+        if (editorialGrouping && editorialGrouping[1] !== 'auto' && editorialGrouping[1] !== country) return fail(400);
+        if (editorialConcerts && editorialConcerts[1] !== 'auto' && editorialConcerts[1] !== country) return fail(400);
+        if (editorialKind) {
+            const safeStr = (v, max = 180) => typeof v === 'string'
+                ? v.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, max) : '';
+            const pickArt = (a, sz = '320') => {
+                const raw = a?.artwork?.url || a?.editorialArtwork?.subscriptionHero?.url ||
+                    a?.editorialArtwork?.storeFlowcase?.url || a?.editorialArtwork?.superHeroWide?.url ||
+                    a?.editorialArtwork?.bannerUber?.url || a?.editorialArtwork?.staticDetailSquare?.url || '';
+                if (!raw) return '';
+                return link(raw.replaceAll('{w}', sz).replaceAll('{h}', sz).replaceAll('{f}', 'jpg').replaceAll('{c}', 'cc'), '', true);
+            };
+            const projectEditorialItem = (row, fallbackBadge = '', fallbackArt = '') => {
+                if (!row || typeof row !== 'object') return null;
+                const type = typeof row.type === 'string' ? row.type : '';
+                if (!/^(songs|albums|playlists|stations|artists|music-videos|uploaded-videos|library-songs|library-albums|library-playlists|editorial-items|concerts)$/.test(type))
+                    return null;
+                const id = typeof row.id === 'string' && /^[\w.:-]{1,92}$/.test(row.id) ? row.id : '';
+                const a = row.attributes || {};
+                const cat = row.relationships?.catalog?.data?.[0];
+                const catA = cat?.attributes || {};
+                const name = safeStr(a.name || catA.name || a.title?.stringForDisplay || a.editorialNotes?.name || fallbackBadge);
+                if (!name) return null;
+                let subtitle = safeStr(a.artistName || catA.artistName || a.curatorName || a.stationProviderName || a.editorialNotes?.short || a.editorialNotes?.tagline || '');
+                let badge = safeStr(fallbackBadge || a.designBadge || a.designTag || '', 60);
+                let art = pickArt(a) || pickArt(catA) || fallbackArt;
+                let catalogId = String(a.playParams?.catalogId || cat?.id || '');
+                if (!number.test(catalogId)) catalogId = '';
+                if (type === 'concerts') {
+                    const venue = row.relationships?.venues?.data?.[0]?.attributes;
+                    const artist = row.relationships?.artists?.data?.[0];
+                    if (venue) {
+                        const vn = safeStr(venue.name, 90);
+                        const vc = safeStr(venue.city || venue.address?.city || '', 60);
+                        subtitle = vn && vc ? `${vn} · ${vc}` : (vn || vc || subtitle);
+                    }
+                    if (!badge && typeof a.startDate === 'string') badge = safeStr(a.startDate.slice(0, 10), 24);
+                    if (!art && artist?.attributes) art = pickArt(artist.attributes);
+                    if (!catalogId && artist?.id && number.test(String(artist.id))) catalogId = String(artist.id);
+                }
+                const out = {type, id, name};
+                if (catalogId) out.catalogId = catalogId;
+                if (subtitle) out.subtitle = subtitle;
+                if (badge) out.badge = badge;
+                if (art) out.art = art;
+                if (a.isLive === true) out.isLive = true;
+                return out;
+            };
+            const reqParams = editorialKind === 'home' ? {
+                'art[url]': 'f',
+                'displayFilter[kind]': 'MusicCircleCoverShelf,MusicCoverGrid,MusicCoverShelf,MusicNotesHeroShelf,MusicSocialCardShelf,MusicSuperHeroShelf',
+                extend: 'editorialVideo,plainEditorialCard,plainEditorialNotes',
+                'extend[playlists]': 'artistNames',
+                'extend[stations]': 'airTime,supportsAirTimeUpdates',
+                'fields[artists]': 'name,artwork,url',
+                'include[albums]': 'artists',
+                'include[personal-recommendation]': 'primary-content',
+                name: 'listen-now',
+                'omit[resource]': 'autos',
+                types: 'activities,albums,apple-curators,artists,curators,editorial-items,library-albums,library-playlists,music-movies,playlists,songs,stations,uploaded-videos',
+                with: 'friendsMix,library,social'
+            } : editorialKind === 'new' ? {
+                'art[url]': 'f',
+                extend: 'artistUrl,editorialArtwork,plainEditorialNotes',
+                'fields[albums]': 'artistName,artistUrl,artwork,contentRating,editorialArtwork,plainEditorialNotes,name,playParams,releaseDate,url,trackCount',
+                'fields[artists]': 'name,url,artwork,editorialArtwork',
+                'include[albums]': 'artists',
+                'include[music-videos]': 'artists',
+                'include[songs]': 'artists',
+                name: 'music',
+                'omit[resource:artists]': 'autos',
+                platform: 'web',
+                'relate[songs]': 'albums',
+                tabs: 'subscriber'
+            } : editorialKind === 'radio' ? {
+                'art[url]': 'f',
+                extend: 'editorialArtwork,artistUrl',
+                'fields[artists]': 'name,url,artwork,editorialArtwork,genreNames,editorialNotes',
+                'include[albums]': 'artists',
+                'include[music-videos]': 'artists',
+                'include[songs]': 'artists',
+                name: 'radio',
+                'omit[resource:artists]': 'relationships',
+                platform: 'web'
+            } : {
+                'art[artists:url]': 'c',
+                'art[url]': 'f',
+                containers: 'concerts-this-week,concerts-next-week,popular-concerts,favorite-artists-concerts,all-upcoming-concerts,more-upcoming-concerts',
+                extend: 'editorialArtwork,hero',
+                'include[concerts]': 'venues,artists',
+                'limit[concerts-next-week]': '12',
+                'limit[concerts-this-week]': '12',
+                'omit[resource]': 'autos',
+                platform: 'web'
+            };
+            const actualRoute = editorialKind === 'home' ? '/v1/me/recommendations'
+                : editorialKind === 'concerts' ? '/v1/concerts/' + country + '/hub'
+                : '/v1/editorial/' + country + '/groupings';
+            const res = await kit.api.music(actualRoute, reqParams, {fetchOptions});
+            if (!current()) return fail(401);
+            const st = statusOf(res);
+            const raw = res?.data;
+            if (st !== undefined && !(st >= 200 && st < 300) || raw?.errors?.length) return failed(st);
+            const shelves = [];
+            if (editorialKind === 'home') {
+                const list = Array.isArray(raw?.data) ? raw.data : [];
+                for (const sh of list) {
+                    if (shelves.length >= 14) break;
+                    const a = sh?.attributes || {};
+                    const disp = a.display?.kind || '';
+                    const title = safeStr(a.title?.stringForDisplay || a.titleWithoutName?.stringForDisplay || '');
+                    const subtitle = safeStr(a.reason?.stringForDisplay || '');
+                    const rawItems = Array.isArray(sh?.relationships?.contents?.data) ? sh.relationships.contents.data : [];
+                    const items = [];
+                    for (const it of rawItems) {
+                        if (items.length >= 20) break;
+                        const p = projectEditorialItem(it);
+                        if (p) items.push(p);
+                    }
+                    if (!items.length) continue;
+                    const kind = (disp === 'MusicNotesHeroShelf' || disp === 'MusicSuperHeroShelf') ? 'hero' : 'cards';
+                    shelves.push({title: title || 'Recommended', subtitle, kind, items});
+                }
+            } else if (editorialKind === 'new' || editorialKind === 'radio') {
+                const children = raw?.data?.[0]?.relationships?.tabs?.data?.[0]?.relationships?.children?.data;
+                if (Array.isArray(children)) {
+                    for (const ch of children) {
+                        if (shelves.length >= 14) break;
+                        const a = ch?.attributes || {};
+                        const ek = String(a.editorialElementKind || '');
+                        if (ek === '322' || ek === '488' || ek === '323') continue;
+                        if (ek === '316' || ek === '385') {
+                            const sub = Array.isArray(ch?.relationships?.children?.data) ? ch.relationships.children.data : [];
+                            const items = [];
+                            let liveRadio = false;
+                            for (const sc of sub) {
+                                if (items.length >= 20) break;
+                                const sa = sc?.attributes || {};
+                                const c0 = sc?.relationships?.contents?.data?.[0];
+                                if (!c0) continue;
+                                if (String(sa.editorialElementKind || '') === '383' || c0.type === 'stations') liveRadio = true;
+                                const p = projectEditorialItem(c0, sa.designBadge || sa.name || '', pickArt(sa));
+                                if (p) items.push(p);
+                            }
+                            if (!items.length) continue;
+                            const kind = (editorialKind === 'radio' && liveRadio) ? 'live-radio' : 'hero';
+                            shelves.push({title: safeStr(a.name || a.title || ''), subtitle: '', kind, items});
+                        } else if (ek === '326' || ek === '387' || ek === '345' || ek === '327') {
+                            const rawItems = Array.isArray(ch?.relationships?.contents?.data) ? ch.relationships.contents.data : [];
+                            const items = [];
+                            for (const it of rawItems) {
+                                if (items.length >= 20) break;
+                                const p = projectEditorialItem(it);
+                                if (p) items.push(p);
+                            }
+                            if (!items.length) continue;
+                            shelves.push({title: safeStr(a.name || a.title || 'Featured'), subtitle: '', kind: 'cards', items});
+                        }
+                    }
+                }
+            } else if (editorialKind === 'concerts') {
+                const containers = raw?.results?.containers || {};
+                const order = raw?.results?.meta?.containers?.order || Object.keys(containers);
+                for (const cid of order) {
+                    if (shelves.length >= 10) break;
+                    const ct = containers[cid];
+                    const rawItems = Array.isArray(ct?.data) ? ct.data : [];
+                    const items = [];
+                    for (const it of rawItems) {
+                        if (items.length >= 20) break;
+                        const p = projectEditorialItem(it);
+                        if (p) items.push(p);
+                    }
+                    if (!items.length) continue;
+                    shelves.push({title: safeStr(ct?.name || cid), subtitle: '', kind: 'concerts', items});
+                }
+            }
+            return {ok: true, data: {shelves}};
+        }
         // MusicKit v3 takes URL parameters separately from fetch options.
         // Never retry a mutation or follow an arbitrary response link.
         // The Apple Music page reads the HTTP method directly from options.

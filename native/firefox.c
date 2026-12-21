@@ -52,12 +52,12 @@ enum step {
     STANDBY,
     CLOSING
 };
-enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, PLAYLIST_RENAME, PLAYLIST_REMOVE, PLAYLIST_REORDER, FORMATS, LYRICS };
+enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, PLAYLIST_RENAME, PLAYLIST_REMOVE, PLAYLIST_REORDER, FORMATS, LYRICS, EDITORIAL };
 struct firefox {
     struct area storage;
     struct ring *ring;
     struct ff_state state;
-    char data[PATH_MAX], market[3], context[128], song[24];
+    char data[PATH_MAX], market[3], context[128], song[96];
     bool windowed, video, login, verified, changed_store, station, audio, end, preview, blocked, keyed;
     bool watching, timer, busy, restarting, guest, fresh, submitted;
     bool warming, quick, no_spatial, motion_covers;
@@ -92,7 +92,7 @@ struct firefox {
     int interest;
     int seq;
     size_t received, sent, len;
-    char tx[49152], rx[1024 * 1024];
+    char tx[65536], rx[1024 * 1024];
 };
 
 static int64_t millis(void) {
@@ -108,6 +108,17 @@ static const char *text(json_t *o, const char *key) {
 static bool yes(json_t *o, const char *key) { return json_is_true(json_object_get(o, key)); }
 static bool numeric(const char *id) {
     return id && id[0] >= '1' && id[0] <= '9' && strlen(id) <= 20 && id[strspn(id, "0123456789")] == 0;
+}
+static bool station_id(const char *id) {
+    if (!id || strncmp(id, "ra.", 3)) return false;
+    const char *s = id + 3;
+    if (numeric(s)) return true;
+    if ((s[0] == 'q' || s[0] == 'u') && s[1] == '-') {
+        const char *p = s + 2;
+        size_t n = strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+        return n >= 4 && n <= 88 && p[n] == 0;
+    }
+    return false;
 }
 static bool country(const char *s) {
     return s && strlen(s) == 2 && strspn(s, "abcdefghijklmnopqrstuvwxyz") == 2;
@@ -486,7 +497,7 @@ static bool home(struct firefox *f) {
 
 static bool eval(struct firefox *f, enum step step, const char *code, bool isolated) {
     // Check on each invocation, even after redirects or a tab replacement.
-    char expr[24576];
+    char expr[49152];
     int n =
         snprintf(expr, sizeof expr,
                  "(location.origin==='https://music.apple.com' && window===window.top && !window.opener)"
@@ -598,7 +609,7 @@ static bool yield_read(struct firefox *f) {
         return standby(f);
     }
     if ((!f->song[0] && !heart_waiting(f)) || f->step != REQUEST ||
-        (f->request != SONGS && f->request != FORMATS && f->request != LYRICS))
+        (f->request != SONGS && f->request != FORMATS && f->request != LYRICS && f->request != EDITORIAL))
         return true;
     if (!ring_timeout(f->ring, 15000, READ_CLOCK, false)) return true;
     f->read_seq = f->seq;
@@ -607,7 +618,7 @@ static bool yield_read(struct firefox *f) {
 }
 
 static bool request(struct firefox *f) {
-    char code[22600];
+    char code[40960];
     int n;
     // A timeout or process restart must never repeat a non-idempotent POST/PATCH/PUT/DELETE.
     if (f->request == PLAYLIST || f->request == APPEND || f->request == PLAYLIST_RENAME ||
@@ -618,6 +629,9 @@ static bool request(struct firefox *f) {
     if (f->request == SONGS && (!strcmp(f->route, "editable") || !strcmp(f->route, "favorite-playlists")))
         n = snprintf(code, sizeof code, "%s('GET','/v1/me/library/playlists?limit=100&offset=%u%s')",
                      js_Session, f->offset, !strcmp(f->route, "favorite-playlists") ? "&l=en-US" : "");
+    else if (f->request == SONGS && !strncmp(f->route, "catalog/", 8))
+        n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/%s?limit=50&offset=%u')",
+                     js_Session, country(f->region) ? f->region : f->market, f->route + 8, f->offset);
     else if (f->request == SONGS)
         n = snprintf(
             code, sizeof code,
@@ -646,7 +660,15 @@ static bool request(struct firefox *f) {
     else if (f->request == LYRICS)
         n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs/%s/%s')", js_Session, f->market,
                      f->favorite, f->route);
-    else
+    else if (f->request == EDITORIAL) {
+        const char *ep = !strcmp(f->route, "home")       ? "/v1/me/recommendations?name=listen-now"
+                         : !strcmp(f->route, "new")      ? "/v1/editorial/auto/groupings?name=music"
+                         : !strcmp(f->route, "radio")    ? "/v1/editorial/auto/groupings?name=radio"
+                         : !strcmp(f->route, "concerts") ? "/v1/concerts/auto/hub"
+                                                         : NULL;
+        if (!ep) return false;
+        n = snprintf(code, sizeof code, "%s('GET','%s')", js_Session, ep);
+    } else
         return false;
     if (n < 0 || (size_t)n >= sizeof code) return false;
     return eval(f, REQUEST, code, false) && yield_read(f);
@@ -704,8 +726,8 @@ static bool tick(struct firefox *f) {
     // A paginated library callback can enqueue the next GET synchronously.
     // Hand control back to the song first. Never cancel or replay writes.
     if (f->state.authorized && f->request != NONE && !f->read_seq && !f->login &&
-        !((f->request == SONGS || f->request == FORMATS || f->request == LYRICS) && f->song[0] &&
-          f->state.pending))
+        !((f->request == SONGS || f->request == FORMATS || f->request == LYRICS || f->request == EDITORIAL) &&
+          f->song[0] && f->state.pending))
         return request(f);
     return media(f);
 }
@@ -1296,7 +1318,7 @@ void firefox_idle_policy(struct firefox *f, bool quick) {
 static bool play_kind(struct firefox *f, const char *id, double volume, bool video) {
     if (!f || !id || !isfinite(volume)) return false;
     bool station = !strncmp(id, "ra.", 3);
-    if (!numeric(station ? id + 3 : id)) return false;
+    if (station ? !station_id(id) : !numeric(id)) return false;
     if (f->login && f->state.pending) {
         message(f, "Finish signing in to Apple Music first");
         return false;
@@ -1394,6 +1416,8 @@ static bool collection_route(const char *route) {
         suffix = "/albums";
     } else if (!strncmp(route, "playlists/p.", 12))
         s = route + 12;
+    else if (!strncmp(route, "catalog/playlists/pl.", 21))
+        s = route + 21;
     else
         return false;
     size_t n = strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
@@ -1424,6 +1448,16 @@ bool firefox_lyrics(struct firefox *f, const char *id, bool words, void (*done)(
     strcpy(f->favorite, id);
     strcpy(f->route, words ? "syllable-lyrics" : "lyrics");
     f->request = LYRICS;
+    f->done = done;
+    f->opaque = opaque;
+    return ensure(f, false);
+}
+bool firefox_editorial(struct firefox *f, const char *hub, void (*done)(void *, json_t *), void *opaque) {
+    if (!f || !done || !hub || f->request != NONE || f->login) return false;
+    if (strcmp(hub, "home") && strcmp(hub, "new") && strcmp(hub, "radio") && strcmp(hub, "concerts"))
+        return false;
+    strcpy(f->route, hub);
+    f->request = EDITORIAL;
     f->done = done;
     f->opaque = opaque;
     return ensure(f, false);

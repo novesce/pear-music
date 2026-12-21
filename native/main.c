@@ -27,6 +27,7 @@
 #include "apple_api.h"
 #include "room.h"
 #include "fm.h"
+#include "editorial.h"
 #include "scrobble.h"
 #include "deeplink.h"
 #include "desktop.h"
@@ -357,6 +358,18 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
             break;
         }
         break;
+    case EDITORIAL_ITEM:
+        editorial_activate(a, (h.data >> 12) & 0xF, (h.data >> 6) & 0x3F, h.data & 0x3F);
+        break;
+    case EDITORIAL_PREV:
+        editorial_scroll(a, (h.data >> 8) & 0xF, h.data & 0xFF, -3);
+        break;
+    case EDITORIAL_NEXT:
+        editorial_scroll(a, (h.data >> 8) & 0xF, h.data & 0xFF, 3);
+        break;
+    case EDITORIAL_TOGGLE_CHART:
+        if (a->editorial) a->editorial->new_show_chart = !a->editorial->new_show_chart;
+        break;
     case CATALOG_ARTIST:
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
         break;
@@ -378,9 +391,12 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         a->controls->changed = true;
         preferences_action(a, PR_GLASS);
         break;
-    case REFRESH:
+    case REFRESH: {
+        int hub = editorial_hub_for_page(a->page);
+        if (hub >= 0 && a->editorial) editorial_load(a, hub, true);
         refresh(a);
         break;
+    }
     case FAVORITE: {
         struct list *l = a->tabs + a->page;
         if (h.data < 0 || h.data >= l->n) break;
@@ -1521,6 +1537,11 @@ static bool run(struct view *v) {
         a->fm = fm_open(a);
         fm_sync_radio_tab(a);
     }
+    a->editorial = editorial_open();
+    if (a->editorial && !a->guest && !a->offline) {
+        int init_hub = editorial_hub_for_page(a->page);
+        if (init_hub >= 0) editorial_load(a, init_hub, false);
+    }
     v->registry = wl_display_get_registry(v->display);
     wl_registry_add_listener(v->registry, &registry_listen, v);
     sync_display(v);
@@ -1539,6 +1560,7 @@ static bool run(struct view *v) {
         if (a->motion_cover) motion_cover_update(a->motion_cover);
         if (a->rpc) rpc_update(a->rpc);
         if (a->fm && a->dirty) fm_update_presence(a);
+        if (a->editorial) editorial_tick(a);
         if (a->cast) cast_update_metadata(a);
         if (a->airplay2) airplay2_update_playback(a);
 #ifdef PEAR_DBUS
@@ -2414,6 +2436,10 @@ out:
     if (a->motion_cover) motion_cover_close(a->motion_cover);
     if (a->rpc) rpc_close(a->rpc);
     if (a->fm) fm_close(a->fm);
+    if (a->editorial) {
+        editorial_close(a->editorial);
+        a->editorial = NULL;
+    }
     active_view = NULL;
     dispose(&v);
     if (a->ring) {

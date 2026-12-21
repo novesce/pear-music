@@ -26,7 +26,7 @@ LDFLAGS += -Wl,--gc-sections,-O1,--as-needed,-z,relro,-z,now,-z,noexecstack
 # different JPEG sonames. Source builds keep the host's default shared library.
 JPEG_LIBS ?= $(shell pkg-config --libs libjpeg)
 LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm
-SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c airplay2.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c fm.c community.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c updater.c $(wildcard vk*.c)
+SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c airplay2.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c fm.c community.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c editorial.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c updater.c $(wildcard vk*.c)
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
 ifeq ($(DBUS),1)
 DEPS += dbus-1

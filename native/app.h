@@ -52,6 +52,7 @@ enum page {
     SMART,
     PREFS_PAGE,
     CATALOG, // an album or an artist from the public catalog
+    CONCERTS, // Cider Apple Music Concerts Hub
     PAGES
 };
 enum repeat_mode { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
@@ -111,7 +112,11 @@ enum action {
     CLEAR_SEARCH,
     SIDE_SECTION,
     SIDE_NAV,
-    CIDER_VIEW_OP
+    CIDER_VIEW_OP,
+    EDITORIAL_ITEM,
+    EDITORIAL_PREV,
+    EDITORIAL_NEXT,
+    EDITORIAL_TOGGLE_CHART
 };
 struct hit {
     int x, y, w, h;
@@ -120,7 +125,7 @@ struct hit {
 };
 enum library_view { ALL_ROWS, FAVORITE_ROWS, LOCATE_FAVORITES, FAVORITE_TRACKS, EDITABLE_ROWS };
 struct song {
-    char id[25], name[240], artist[192], album[192], art[768], collection[130];
+    char id[96], name[240], artist[192], album[192], art[768], collection[130];
     char year[12], genre[40];
     const char *path;
     int duration;
@@ -175,6 +180,7 @@ struct app {
     struct rpc *rpc;
     struct deeplink_bus *deeplink_bus;
     struct updater *updater;
+    struct editorial_state *editorial;
     char gpu_summary[220];
     bool mini, market_explicit;
     struct lyrics *lyrics;

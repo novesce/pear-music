@@ -115,7 +115,7 @@ static const struct cider_nav_spec cider_nav_items[CIDER_NAV_ITEM_COUNT] = {
     {CIDER_NAV_HOME, 0, "Home", ICON_COMPASS, CIDER_NAV_TAB, DISCOVER, "", "Ctrl+H"},
     {CIDER_NAV_NEW, 0, "New", ICON_CHART, CIDER_NAV_TAB, TOP, "", "Ctrl+N"},
     {CIDER_NAV_RADIO, 0, "Radio", ICON_RADIO, CIDER_NAV_TAB, RADIO, "", ""},
-    {CIDER_NAV_CONCERTS, 0, "Concerts", ICON_SPARKLE, CIDER_NAV_QUERY, SEARCH, "live concert", ""},
+    {CIDER_NAV_CONCERTS, 0, "Concerts", ICON_SPARKLE, CIDER_NAV_TAB, CONCERTS, "", ""},
     {CIDER_NAV_VIDEOS, 0, "Videos", ICON_VIDEO, CIDER_NAV_TAB, VIDEOS, "", ""},
     {CIDER_NAV_RECENTLY_ADDED, 1, "Recently Added", ICON_HISTORY, CIDER_NAV_LIBRARY, LIBRARY, "recently-added", "Ctrl+1"},
     {CIDER_NAV_SONGS, 1, "Songs", ICON_MUSIC, CIDER_NAV_LIBRARY, LIBRARY, "songs", "Ctrl+2"},

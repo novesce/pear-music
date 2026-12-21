@@ -12,6 +12,7 @@
 #include "apple_api.h"
 #include "room.h"
 #include "fm.h"
+#include "editorial.h"
 #include "queue.h"
 #include "scrobble.h"
 #include "output.h"
@@ -66,6 +67,8 @@ static void go(struct app *a, enum page page) {
     a->status[0] = 0;
     if (page == LIBRARY && !a->tabs[page].n) refresh(a);
     if ((page == TOP || page == DISCOVER) && !a->tabs[TOP].n && !a->load_chart && !a->offline) refresh(a);
+    int hub = editorial_hub_for_page(page);
+    if (hub >= 0 && a->editorial) editorial_load(a, hub, false);
 }
 void navigate(struct app *a, enum page page) {
     if ((unsigned)page >= PAGES) return;

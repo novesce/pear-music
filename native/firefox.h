@@ -49,6 +49,8 @@ bool firefox_variants(struct firefox *, const char *id, void (*done)(void *, jso
 // Apple's TTML lyrics for a catalog song: {ttml} or NULL. words asks for
 // word-by-word timing; otherwise lines.
 bool firefox_lyrics(struct firefox *, const char *id, bool words, void (*done)(void *, json_t *), void *opaque);
+// Cider-compatible Apple Music editorial hubs: "home", "new", "radio", or "concerts".
+bool firefox_editorial(struct firefox *, const char *hub, void (*done)(void *, json_t *), void *opaque);
 bool firefox_login(struct firefox *);
 void firefox_control(struct firefox *, const char *command, double value);
 // Session.js projects a 50-song page with data and optional next fields.
