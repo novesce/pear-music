@@ -538,9 +538,10 @@ static void pref_sections(struct app *a, int x, int y, int width, bool pinned, i
     }
     int br = 2;
     if (pinned) {
-        if (a->glass)
-            br = glass(a, x - 6, y - 4, used + 6, 40, 11, PANEL_FILL);
-        else {
+        if (a->glass) {
+            int pr = clamp(11 * a->roundness / 50, 0, 20);
+            br = glass_float(a, x - 6, y - 4, used + 6, 40, pr, PANEL_FILL);
+        } else {
             box(a, x - 6, y - 4, used + 6, 40, br, PAINT(PANEL_FILL, 245));
             ring(a, x - 6, y - 4, used + 6, 40, br, 1, RULE_STRONG);
         }

@@ -91,6 +91,52 @@ int main(void) {
             assert(near(px[3], 1.0f, 1e-6f));
         }
     }
-    printf("glass_math SIMD assembly parity passed (max error %.2e across all 26A434/26B123 roles & KeyFillHighlight).\n", max_err);
+    // Verify SSE2/NEON overlay scan, 2x downsample (pavgb/urhadd), and u16 horizontal blur
+    {
+        uint32_t img[10 * 14];
+        for (int i = 0; i < 140; i++) img[i] = 0x081a1816u;
+        assert(pear_overlay_has_variation(img, 14, 11, 8) == 0);
+        img[7 * 14 + 10] = 0xffeeddccu;
+        assert(pear_overlay_has_variation(img, 14, 11, 8) == 1);
+        assert(pear_overlay_has_variation(img, 14, 10, 7) == 0);
+
+        uint32_t src[6 * 10], ds[3 * 5];
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 10; x++)
+                src[y * 10 + x] = (uint32_t)((x * 20) | ((y * 40) << 8) | (((x + y) * 15) << 16) | (200u << 24));
+        pear_overlay_downsample2x(src, 10, ds, 5, 3);
+        for (int y = 0; y < 3; y++) {
+            for (int x = 0; x < 5; x++) {
+                uint32_t p00 = src[(2 * y) * 10 + (2 * x)], p10 = src[(2 * y) * 10 + (2 * x + 1)];
+                uint32_t p01 = src[(2 * y + 1) * 10 + (2 * x)], p11 = src[(2 * y + 1) * 10 + (2 * x + 1)];
+                for (int sh = 0; sh < 32; sh += 8) {
+                    int v0 = (((int)((p00 >> sh) & 255) + (int)((p01 >> sh) & 255) + 1) >> 1);
+                    int v1 = (((int)((p10 >> sh) & 255) + (int)((p11 >> sh) & 255) + 1) >> 1);
+                    int want = (v0 + v1 + 1) >> 1;
+                    int got = (int)((ds[y * 5 + x] >> sh) & 255);
+                    assert(got == want);
+                }
+            }
+        }
+
+        uint32_t row[29], out[29];
+        for (int i = 0; i < 29; i++)
+            row[i] = (uint32_t)(((i * 9) & 255) | (((255 - i * 7) & 255) << 8) | (((i * 13) & 255) << 16) | (180u << 24));
+        uint32_t r = 4, recip = (65536u + (2u * r + 1u) / 2u) / (2u * r + 1u);
+        pear_overlay_blur_row_h(row, out, 29, r, recip);
+        for (int x = 0; x < 29; x++) {
+            uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
+            for (int k = -(int)r; k <= (int)r; k++) {
+                int idx = x + k < 0 ? 0 : (x + k >= 29 ? 28 : x + k);
+                uint32_t p = row[idx];
+                sr += p & 255; sg += (p >> 8) & 255; sb += (p >> 16) & 255; sa += p >> 24;
+            }
+            assert((out[x] & 255) == ((sr * recip) >> 16));
+            assert(((out[x] >> 8) & 255) == ((sg * recip) >> 16));
+            assert(((out[x] >> 16) & 255) == ((sb * recip) >> 16));
+            assert((out[x] >> 24) == ((sa * recip) >> 16));
+        }
+    }
+    printf("glass_math SIMD assembly parity passed (max error %.2e across all 26A434/26B123 roles, KeyFillHighlight & overlay kernels).\n", max_err);
     return 0;
 }

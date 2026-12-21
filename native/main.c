@@ -2202,7 +2202,7 @@ int main(int argc, char **argv) {
         return gecko_cli(!strcmp(argv[1], "--scheduled-gecko"));
     int code = 1, signal_fd = -1;
     int startup = -1;
-    bool enable_sq = false, smoke = false, picture = false, use_curl = false;
+    bool enable_sq = !getenv("PEAR_NO_SQPOLL"), smoke = false, picture = false, use_curl = false;
     struct area storage = area_new(80 * MIB, false);
     struct app *a = take(&storage, sizeof(*a));
     if (!a) return 1;
@@ -2236,6 +2236,8 @@ int main(int argc, char **argv) {
             startup = CMD_COUNT;
         else if (!strcmp(arg, "--sqpoll"))
             enable_sq = true;
+        else if (!strcmp(arg, "--no-sqpoll"))
+            enable_sq = false;
         else if (!strcmp(arg, "--gpu") && i + 1 < argc)
             v.device = argv[++i];
         else if (!strcmp(arg, "--dmabuf"))

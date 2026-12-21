@@ -348,6 +348,217 @@ fun pear_glass_kf_blend1
     ret
 .size pear_glass_kf_blend1,.-pear_glass_kf_blend1
 
+// int pear_overlay_has_variation(base: %rdi, stride: %esi, w: %edx, h: %ecx)
+// Returns 1 if any pixel in [w x h] differs from base[0], else 0.
+fun pear_overlay_has_variation
+    test %edx, %edx
+    jz .Lvar_no
+    test %ecx, %ecx
+    jz .Lvar_no
+    mov (%rdi), %r8d               // first = base[0]
+    movd %r8d, %xmm0
+    pshufd $0, %xmm0, %xmm0        // [first, first, first, first]
+    mov %esi, %r9d
+    shl $2, %r9                    // row_bytes = stride * 4
+.Lvar_row:
+    mov %rdi, %r10
+    mov %edx, %r11d
+.Lvar_vec:
+    cmp $4, %r11d
+    jb .Lvar_tail
+    movdqu (%r10), %xmm1
+    pcmpeqd %xmm0, %xmm1
+    pmovmskb %xmm1, %eax
+    cmp $0xffff, %eax
+    jne .Lvar_yes
+    add $16, %r10
+    sub $4, %r11d
+    jmp .Lvar_vec
+.Lvar_tail:
+    test %r11d, %r11d
+    jz .Lvar_next
+.Lvar_tail_lp:
+    cmp %r8d, (%r10)
+    jne .Lvar_yes
+    add $4, %r10
+    dec %r11d
+    jnz .Lvar_tail_lp
+.Lvar_next:
+    add %r9, %rdi
+    dec %ecx
+    jnz .Lvar_row
+.Lvar_no:
+    xor %eax, %eax
+    ret
+.Lvar_yes:
+    mov $1, %eax
+    ret
+.size pear_overlay_has_variation,.-pear_overlay_has_variation
+
+// void pear_overlay_downsample2x(src: %rdi, src_stride: %esi, dst: %rdx, dw: %ecx, dh: %r8d)
+// 2x2 RGBA box downsample using SSE2 pavgb (2 output pixels per vector iteration).
+fun pear_overlay_downsample2x
+    test %ecx, %ecx
+    jz .Lds_done
+    test %r8d, %r8d
+    jz .Lds_done
+    mov %esi, %r9d
+    shl $2, %r9                    // row_bytes = src_stride * 4
+    lea (%r9, %r9, 1), %rax        // step = 2 * row_bytes
+.Lds_row:
+    mov %rdi, %r10                 // row 2y
+    lea (%rdi, %r9, 1), %r11       // row 2y + 1
+    push %rcx
+.Lds_vec:
+    cmp $2, %ecx
+    jb .Lds_tail
+    movdqu (%r10), %xmm0           // [p0, p1, p2, p3]
+    movdqu (%r11), %xmm1           // [q0, q1, q2, q3]
+    pavgb %xmm1, %xmm0             // vertical avg: [v0, v1, v2, v3]
+    pshufd $0xf5, %xmm0, %xmm1     // [v1, v1, v3, v3]
+    pavgb %xmm1, %xmm0             // [avg01, _, avg23, _]
+    pshufd $0xd8, %xmm0, %xmm0     // [avg01, avg23, _, _]
+    movq %xmm0, (%rdx)
+    add $16, %r10
+    add $16, %r11
+    add $8, %rdx
+    sub $2, %ecx
+    jmp .Lds_vec
+.Lds_tail:
+    test %ecx, %ecx
+    jz .Lds_next
+    movq (%r10), %xmm0             // [p0, p1, 0, 0]
+    movq (%r11), %xmm1             // [q0, q1, 0, 0]
+    pavgb %xmm1, %xmm0
+    pshufd $0x55, %xmm0, %xmm1     // [v1, v1, v1, v1]
+    pavgb %xmm1, %xmm0
+    movd %xmm0, (%rdx)
+    add $4, %rdx
+.Lds_next:
+    pop %rcx
+    add %rax, %rdi
+    dec %r8d
+    jnz .Lds_row
+.Lds_done:
+    ret
+.size pear_overlay_downsample2x,.-pear_overlay_downsample2x
+
+// void pear_overlay_blur_row_h(src: %rdi, dst: %rsi, w: %edx, r: %ecx, recip_q16: %r8d)
+// Sliding-window 4-channel u16 SSE2 box blur with branchless interior loop.
+// Assumes w >= 1 and r <= 16 (max sum = 33 * 255 = 8415 < 65535).
+fun pear_overlay_blur_row_h
+    test %edx, %edx
+    jz .Lbh_done
+    test %ecx, %ecx
+    jz .Lbh_copy
+    push %rbx
+    push %r12
+    pxor %xmm7, %xmm7              // zero register for byte->u16 unpack
+    movd %r8d, %xmm6
+    pshuflw $0, %xmm6, %xmm6       // [recip, recip, recip, recip] in u16
+    movd (%rdi), %xmm0
+    punpcklbw %xmm7, %xmm0         // u16[4] = src[0]
+    lea 1(%rcx), %eax
+    movd %eax, %xmm1
+    pshuflw $0, %xmm1, %xmm1
+    pmullw %xmm1, %xmm0            // sum = (r + 1) * src[0]
+    lea -1(%rdx), %r12d            // w_minus_1
+    mov $1, %r9d                   // k = 1..r
+.Lbh_init:
+    cmp %ecx, %r9d
+    ja .Lbh_init_done
+    mov %r9d, %eax
+    cmp %r12d, %eax
+    cmova %r12d, %eax
+    movd (%rdi, %rax, 4), %xmm1
+    punpcklbw %xmm7, %xmm1
+    paddw %xmm1, %xmm0
+    inc %r9d
+    jmp .Lbh_init
+.Lbh_init_done:
+    xor %r9d, %r9d                 // x = 0
+    mov %ecx, %r10d
+    cmp %edx, %r10d
+    cmova %edx, %r10d
+.Lbh_left:
+    cmp %r10d, %r9d
+    jae .Lbh_mid_prep
+    movdqa %xmm0, %xmm2
+    pmulhuw %xmm6, %xmm2
+    packuswb %xmm2, %xmm2
+    movd %xmm2, (%rsi, %r9, 4)
+    movd (%rdi), %xmm3
+    punpcklbw %xmm7, %xmm3
+    psubw %xmm3, %xmm0
+    lea 1(%r9, %rcx, 1), %eax
+    cmp %r12d, %eax
+    cmova %r12d, %eax
+    movd (%rdi, %rax, 4), %xmm4
+    punpcklbw %xmm7, %xmm4
+    paddw %xmm4, %xmm0
+    inc %r9d
+    jmp .Lbh_left
+.Lbh_mid_prep:
+    mov %edx, %r11d
+    sub %ecx, %r11d
+    dec %r11d                      // mid_end = w - r - 1
+    cmp %r11d, %r9d
+    jge .Lbh_right
+    mov %r9d, %ebx
+    sub %ecx, %ebx                 // sub_idx = x - r
+    lea 1(%r9, %rcx, 1), %eax      // add_idx = x + r + 1
+.Lbh_mid:
+    movdqa %xmm0, %xmm2
+    pmulhuw %xmm6, %xmm2
+    packuswb %xmm2, %xmm2
+    movd %xmm2, (%rsi, %r9, 4)
+    movd (%rdi, %rbx, 4), %xmm3
+    punpcklbw %xmm7, %xmm3
+    movd (%rdi, %rax, 4), %xmm4
+    punpcklbw %xmm7, %xmm4
+    psubw %xmm3, %xmm0
+    paddw %xmm4, %xmm0
+    inc %rbx
+    inc %rax
+    inc %r9d
+    cmp %r11d, %r9d
+    jl .Lbh_mid
+.Lbh_right:
+    cmp %edx, %r9d
+    jae .Lbh_pop
+    movdqa %xmm0, %xmm2
+    pmulhuw %xmm6, %xmm2
+    packuswb %xmm2, %xmm2
+    movd %xmm2, (%rsi, %r9, 4)
+    mov %r9d, %ebx
+    sub %ecx, %ebx
+    xor %eax, %eax
+    cmp $0, %ebx
+    cmovl %eax, %ebx
+    movd (%rdi, %rbx, 4), %xmm3
+    punpcklbw %xmm7, %xmm3
+    movd (%rdi, %r12, 4), %xmm4
+    punpcklbw %xmm7, %xmm4
+    psubw %xmm3, %xmm0
+    paddw %xmm4, %xmm0
+    inc %r9d
+    jmp .Lbh_right
+.Lbh_pop:
+    pop %r12
+    pop %rbx
+    ret
+.Lbh_copy:
+    xor %eax, %eax
+.Lbh_copy_lp:
+    mov (%rdi, %rax, 4), %r9d
+    mov %r9d, (%rsi, %rax, 4)
+    inc %rax
+    cmp %edx, %eax
+    jb .Lbh_copy_lp
+.Lbh_done:
+    ret
+.size pear_overlay_blur_row_h,.-pear_overlay_blur_row_h
+
 .section .rodata
 .balign 16
 c_64:     .float 64.0, 64.0, 64.0, 64.0
@@ -735,6 +946,141 @@ fun pear_glass_kf_blend1
     str q7, [x0]
     ret
 .size pear_glass_kf_blend1,.-pear_glass_kf_blend1
+
+// int pear_overlay_has_variation(base: x0, stride: w1, w: w2, h: w3)
+fun pear_overlay_has_variation
+    cbz w2, .La_var_no
+    cbz w3, .La_var_no
+    ldr w4, [x0]
+    dup v0.4s, w4
+    lsl x5, x1, #2
+.La_var_row:
+    mov x6, x0
+    mov w7, w2
+.La_var_vec:
+    cmp w7, #4
+    b.lo .La_var_tail
+    ld1 {v1.4s}, [x6], #16
+    cmeq v1.4s, v1.4s, v0.4s
+    uminv s1, v1.4s
+    fmov w8, s1
+    cbz w8, .La_var_yes
+    sub w7, w7, #4
+    b .La_var_vec
+.La_var_tail:
+    cbz w7, .La_var_next
+.La_var_tail_lp:
+    ldr w8, [x6], #4
+    cmp w8, w4
+    b.ne .La_var_yes
+    subs w7, w7, #1
+    b.ne .La_var_tail_lp
+.La_var_next:
+    add x0, x0, x5
+    subs w3, w3, #1
+    b.ne .La_var_row
+.La_var_no:
+    mov w0, #0
+    ret
+.La_var_yes:
+    mov w0, #1
+    ret
+.size pear_overlay_has_variation,.-pear_overlay_has_variation
+
+// void pear_overlay_downsample2x(src: x0, src_stride: w1, dst: x2, dw: w3, dh: w4)
+fun pear_overlay_downsample2x
+    cbz w3, .La_ds_done
+    cbz w4, .La_ds_done
+    lsl x5, x1, #2
+    lsl x6, x5, #1
+.La_ds_row:
+    mov x7, x0
+    add x8, x0, x5
+    mov w9, w3
+.La_ds_vec:
+    cmp w9, #2
+    b.lo .La_ds_tail
+    ld1 {v0.16b}, [x7], #16
+    ld1 {v1.16b}, [x8], #16
+    urhadd v0.16b, v0.16b, v1.16b
+    uzp1 v1.4s, v0.4s, v0.4s
+    uzp2 v2.4s, v0.4s, v0.4s
+    urhadd v0.16b, v1.16b, v2.16b
+    str d0, [x2], #8
+    sub w9, w9, #2
+    b .La_ds_vec
+.La_ds_tail:
+    cbz w9, .La_ds_next
+    ldr d0, [x7]
+    ldr d1, [x8]
+    urhadd v0.8b, v0.8b, v1.8b
+    uzp2 v1.2s, v0.2s, v0.2s
+    urhadd v0.8b, v0.8b, v1.8b
+    str s0, [x2], #4
+.La_ds_next:
+    add x0, x0, x6
+    subs w4, w4, #1
+    b.ne .La_ds_row
+.La_ds_done:
+    ret
+.size pear_overlay_downsample2x,.-pear_overlay_downsample2x
+
+// void pear_overlay_blur_row_h(src: x0, dst: x1, w: w2, r: w3, recip_q16: w4)
+fun pear_overlay_blur_row_h
+    cbz w2, .La_bh_done
+    cbz w3, .La_bh_copy
+    dup v6.4h, w4
+    ldr s0, [x0]
+    uxtl v0.8h, v0.8b
+    add w5, w3, #1
+    dup v1.4h, w5
+    mul v0.4h, v0.4h, v1.4h
+    sub w6, w2, #1                 // w_minus_1
+    mov w7, #1
+.La_bh_init:
+    cmp w7, w3
+    b.hi .La_bh_init_done
+    cmp w7, w6
+    csel w8, w7, w6, ls
+    ldr s1, [x0, w8, uxtw #2]
+    uxtl v1.8h, v1.8b
+    add v0.4h, v0.4h, v1.4h
+    add w7, w7, #1
+    b .La_bh_init
+.La_bh_init_done:
+    mov w7, #0
+.La_bh_lp:
+    cmp w7, w2
+    b.hs .La_bh_done
+    umull v2.4s, v0.4h, v6.4h
+    shrn v2.4h, v2.4s, #16
+    uqxtn v2.8b, v2.8h
+    str s2, [x1, w7, uxtw #2]
+    subs w8, w7, w3
+    csel w8, w8, wzr, ge
+    add w9, w7, w3
+    add w9, w9, #1
+    cmp w9, w6
+    csel w9, w9, w6, ls
+    ldr s3, [x0, w8, uxtw #2]
+    uxtl v3.8h, v3.8b
+    ldr s4, [x0, w9, uxtw #2]
+    uxtl v4.8h, v4.8b
+    sub v0.4h, v0.4h, v3.4h
+    add v0.4h, v0.4h, v4.4h
+    add w7, w7, #1
+    b .La_bh_lp
+.La_bh_copy:
+    mov w7, #0
+.La_bh_copy_lp:
+    ldr w8, [x0, w7, uxtw #2]
+    str w8, [x1, w7, uxtw #2]
+    add w7, w7, #1
+    cmp w7, w2
+    b.lo .La_bh_copy_lp
+.La_bh_done:
+    ret
+.size pear_overlay_blur_row_h,.-pear_overlay_blur_row_h
 
 .section .rodata
 .balign 16

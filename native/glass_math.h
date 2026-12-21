@@ -60,4 +60,14 @@ void pear_glass_kf_alpha4(float out_alpha[4], const float d_in[4], const float d
 // Transforms linear rgb[0..2] by kf->m0..m2, clamps [-0.75, clampMax], blends by alpha in-place.
 void pear_glass_kf_blend1(float rgb[4], float alpha, const struct pear_glass_kf *kf);
 
+// Hand-written SIMD (x86-64 SSE2 / AArch64 NEON) live overlay refraction kernels:
+// 1. Scan [w x h] RGBA region (stride in pixels); returns 1 if any pixel differs from base[0], else 0.
+int pear_overlay_has_variation(const uint32_t *base, uint32_t stride, uint32_t w, uint32_t h);
+// 2. 2x2 RGBA premultiplied box downsample using hardware pavgb / urhadd.
+void pear_overlay_downsample2x(const uint32_t *src, uint32_t src_stride,
+                               uint32_t *dst, uint32_t dw, uint32_t dh);
+// 3. Sliding-window 4-channel u16 SIMD horizontal box blur (recip_q16 = round(65536 / (2*r + 1))).
+void pear_overlay_blur_row_h(const uint32_t *src, uint32_t *dst,
+                             uint32_t w, uint32_t r, uint32_t recip_q16);
+
 #endif
