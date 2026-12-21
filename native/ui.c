@@ -3027,7 +3027,7 @@ static int glyphs(const char *s, const char *e) {
 // only as a whole share their length between words by size, so the words
 // still light one after another.
 static void lay_words(struct app *a, int index, bool bg, const char *text, int first, int rows, int size, int start,
-                      int end) {
+                      int end, int next_start) {
     int begin = lay.laid;
     const struct lyric_word *w;
     int n = lyrics_words(a, index, bg, &w);
@@ -3075,6 +3075,31 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         d->x = advance(a, lay.row[d->row], d->s, size);
         d->width = advance(a, d->s, d->e, size);
         d->bg = bg;
+    }
+    // Repair stub-duration last words (e.g. 20-120ms KPoe/TTML final syllables)
+    // using the line's cadence so bounce, sweep, and glow never snap off in 1 frame.
+    if (has_real_marks && lay.laid > begin) {
+        struct laid *last = &lay.word[lay.laid - 1];
+        int raw_dur = last->end - last->ms;
+        if (raw_dur < 180) {
+            int64_t sum_dur = 0;
+            int cnt = 0;
+            for (int k = begin; k < lay.laid - 1; k++) {
+                int kd = lay.word[k].end - lay.word[k].ms;
+                if (kd >= 80 && kd <= 2000) {
+                    sum_dur += kd;
+                    cnt++;
+                }
+            }
+            int avg = cnt > 0 ? (int)(sum_dur / cnt) : 480;
+            int target = clamp(avg * 5 / 4, 460, 720);
+            int cap = (next_start > last->ms + 260) ? next_start
+                      : (next_start > last->ms)     ? last->ms + 260
+                                                    : last->ms + target;
+            int new_end = last->ms + target;
+            if (new_end > cap) new_end = cap;
+            if (new_end > last->end) last->end = new_end;
+        }
     }
     // Pieces up to one followed by a space make a word. Use Spicy Lyrics'
     // JoinSplitWords rules (OFF, FULL, STEADY, HELD), Unicode UnspacedScript,
@@ -3271,9 +3296,15 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             v->height += small_gap / 2 + v->trans_rows * trans_line;
         }
         if (timed) {
-            lay_words(a, i, false, s, v->row, v->rows, size, v->start, v->lead_end);
-            if (lay.laid > v->word && lay.word[v->word].ms > v->lead_word_start)
-                v->lead_word_start = lay.word[v->word].ms;
+            int next_ms = (i + 1 < n) ? (int)lround(lyrics_time(a, i + 1) * 1000) : 0;
+            lay_words(a, i, false, s, v->row, v->rows, size, v->start, v->lead_end, next_ms);
+            if (lay.laid > v->word) {
+                if (lay.word[v->word].ms > v->lead_word_start)
+                    v->lead_word_start = lay.word[v->word].ms;
+                int wend = lay.word[lay.laid - 1].end;
+                if (wend > v->lead_end) v->lead_end = wend;
+                if (wend > v->end) v->end = wend;
+            }
         }
         v->words = lay.laid - v->word;
         const char *raw_bg = lyrics_background(a, i);
@@ -3308,11 +3339,18 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
                     int bend = bw[bwn - 1].end > bw[bwn - 1].ms ? bw[bwn - 1].end : bw[bwn - 1].ms + 1;
                     bgv->end = bgv->lead_end = bend;
                 }
-                lay_words(a, i, true, bg, bgv->row, bgv->rows, small, bgv->start, bgv->lead_end);
-                if (lay.laid > bgv->word && lay.word[bgv->word].ms > bgv->start)
-                    bgv->lead_word_start = lay.word[bgv->word].ms;
-                else
+                lay_words(a, i, true, bg, bgv->row, bgv->rows, small, bgv->start, bgv->lead_end, v->end);
+                if (lay.laid > bgv->word) {
+                    if (lay.word[bgv->word].ms > bgv->start)
+                        bgv->lead_word_start = lay.word[bgv->word].ms;
+                    else
+                        bgv->lead_word_start = bgv->start;
+                    int bwend = lay.word[lay.laid - 1].end;
+                    if (bwend > bgv->lead_end) bgv->lead_end = bwend;
+                    if (bwend > bgv->end) bgv->end = bwend;
+                } else {
                     bgv->lead_word_start = bgv->start;
+                }
             }
             bgv->words = lay.laid - bgv->word;
             top += bgv->height + gap;
@@ -3887,11 +3925,10 @@ static uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 1099511628211ull;
 // Uses grapheme/virama/ZWJ-aware sl_split_letters() so Thai combining marks,
 // Indic conjuncts, and Arabic cursive shaping stay intact.
 static double sl_glow_spring_step(struct sl_spring *s, double goal, double rise_freq, double rise_damp, double dt) {
-    if (goal < s->p) {
-        // Smooth critically-damped release so lyrics unglow gracefully instead of
-        // slamming through zero with underdamped overshoot.
-        if (s->v > 0.0) s->v *= 0.5;
-        sl_spring_set_frequency(s, 0.52);
+    if (goal < s->p && (s->v <= 0.0 || goal <= 0.01)) {
+        // Smooth critically-damped release once the glow crests (never kill upward
+        // momentum mid-rise) so lyrics unglow gracefully with zero overshoot.
+        sl_spring_set_frequency(s, 0.45);
         sl_spring_set_damping(s, 1.0);
     } else {
         sl_spring_set_frequency(s, rise_freq);
@@ -4155,19 +4192,24 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             sl_spring_init(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, init_pct), 1.45, 0.52, sl_spline_at(&sp->word_y, init_pct));
             sl_spring_init(&sl_anim.word[n].glow, sl_spline_at(&sp->word_glow, init_pct), 1.18, 0.56, sl_spline_at(&sp->word_glow, init_pct));
         }
+        bool is_last_word = (idx == v->words - 1) || (d->to >= v->lead_end - 5);
         if (!d->letters) {
             float scale, lift, raw_shine, shine;
-            // Give very short syllables (e.g. 40-200ms last words) a 320ms minimum glow
-            // window so the glow actually blooms instead of flickering and cutting off.
-            double glow_to = to - from < 320.0 ? from + 320.0 : to;
+            // Ensure short syllables (and especially line-ending words) have enough
+            // spring window to complete a full Spicy Lyrics bounce and glow tail.
+            double min_bounce = is_last_word ? 480.0 : 260.0;
+            double min_glow = is_last_word ? 560.0 : 340.0;
+            double bounce_to = to - from < min_bounce ? from + min_bounce : to;
+            double glow_to = to - from < min_glow ? from + min_glow : to;
+            if (is_last_word && glow_to < to + 140.0) glow_to = to + 140.0;
             if (deterministic || n >= LAID) {
-                scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, to, clock);
-                lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, to, clock) * device * lift_share;
+                scale = (float)sl_spring_eval_follow(&sp->word_scale, 0.88, 0.64, 1e9, from, bounce_to, clock);
+                lift = (float)sl_spring_eval_follow(&sp->word_y, 1.45, 0.52, 1e9, from, bounce_to, clock) * device * lift_share;
                 raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->word_glow, 0.65, 1.0, 1e9, from, glow_to, clock));
                 shine = raw_shine * glow_share;
                 if (clock < glow_to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
             } else {
-                double pct = clock < from ? 0.0 : clock >= to ? 1.0 : (clock - from) / (to - from);
+                double pct = clock < from ? 0.0 : clock >= bounce_to ? 1.0 : (clock - from) / (bounce_to - from);
                 double gpct = clock < from ? 0.0 : clock >= glow_to ? 1.0 : (clock - from) / (glow_to - from);
                 sl_spring_set_goal(&sl_anim.word[n].scale, sl_spline_at(&sp->word_scale, pct), false);
                 sl_spring_set_goal(&sl_anim.word[n].y, sl_spline_at(&sp->word_y, pct), false);
@@ -4258,15 +4300,16 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 le = ps + (pe - ps) * (i - before + 1) / pn_cnt;
             }
             float lsc, llift, raw_shine, shine;
+            double lglow_to = is_last_word ? to + 140.0 : to;
             if (deterministic || lslot < 0) {
                 lsc = (float)sl_spring_eval_follow(&sp->letter_scale, 0.88, 0.80, 1e9, ls, le, clock);
                 llift = 2 * (float)sl_spring_eval_follow(&sp->letter_y, 1.45, 0.75, 1e9, ls, le, clock) * device * lift_share;
-                raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->letter_glow, 0.65, 1.0, 1.0, ls, to, clock));
+                raw_shine = (float)fmax(0.0, sl_spring_eval_follow(&sp->letter_glow, 0.65, 1.0, 1.0, ls, lglow_to, clock));
                 shine = raw_shine * glow_share;
-                if (clock < to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
+                if (clock < lglow_to + SL_SPRING_SETTLE_MS && clock > from) moving = true;
             } else {
                 double lpct = clock < ls ? 0.0 : clock >= le ? 1.0 : (clock - ls) / (le - ls > 1 ? le - ls : 1);
-                double lglow_pct = clock < ls ? 0.0 : clock >= to ? 1.0 : (clock - ls) / (to - ls > 1 ? to - ls : 1);
+                double lglow_pct = clock < ls ? 0.0 : clock >= lglow_to ? 1.0 : (clock - ls) / (lglow_to - ls > 1 ? lglow_to - ls : 1);
                 double lglow_goal = fmin(1.0, sl_spline_at(&sp->letter_glow, lglow_pct));
                 sl_spring_set_goal(&sl_anim.letter_pool[lslot].scale[i], sl_spline_at(&sp->letter_scale, lpct), false);
                 sl_spring_set_goal(&sl_anim.letter_pool[lslot].y[i], sl_spline_at(&sp->letter_y, lpct), false);
