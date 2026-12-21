@@ -140,6 +140,25 @@ static void word_timing(const char *dir)
     assert(!lyrics_opposite(&a, 1) && lyrics_opposite(&a, 2) && !lyrics_opposite(&a, 3));
     assert(!unlink(dttml));
 
+    // Inline trailing parenthesized background vocals without x-bg (e.g. Weathergirl).
+    char bttml[160];
+    snprintf(bttml, sizeof bttml, "%s/inline_bg.ttml", dir);
+    put(bttml, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Word\">"
+               "<body><div><p begin=\"38.929\" end=\"46.036\" ttm:agent=\"v1\">"
+               "<span begin=\"38.929\" end=\"39.096\">I'll</span> <span begin=\"39.096\" end=\"39.495\">stay</span> "
+               "<span begin=\"42.640\" end=\"44.059\">week</span><span begin=\"44.059\" end=\"45.475\">day</span> "
+               "<span begin=\"45.475\" end=\"45.675\">(come</span> <span begin=\"45.675\" end=\"46.016\">what</span> "
+               "<span begin=\"46.016\" end=\"46.036\">may)</span></p></div></body></tt>");
+    assert(lyrics_load(&a, bttml));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 1);
+    assert(!strcmp(lyrics_text(&a, 0), "I'll stay weekday"));
+    assert(!strcmp(lyrics_background(&a, 0), "Come what may"));
+    assert(lyrics_words(&a, 0, false, &w) == 4 && !w[3].space);
+    assert(lyrics_words(&a, 0, true, &w) == 3 && w[0].ms == 45475 && w[0].at == 0 && w[0].len == 4 &&
+           w[2].at == 10 && w[2].len == 3);
+    assert(!unlink(bttml));
+
     // TTML <transliterations>, <translations>, inline x-roman/x-translation, and itunes:timing modes.
     char rttml[160];
     snprintf(rttml, sizeof rttml, "%s/roman.ttml", dir);

@@ -427,6 +427,86 @@ static void strip_bg_parens(struct voice *v) {
     }
     v->count = out;
 }
+// Split a trailing inline parenthesized background vocal (e.g.
+// "I'll stay afraid in weekday (come what may)") out of lead into bg when the
+// TTML omitted <span ttm:role="x-bg">, preserving exact word timestamps.
+static void split_trailing_bg(struct voice *lead, struct voice *bg) {
+    if (!lead->n || bg->n) return;
+    while (lead->n && lead->text[lead->n - 1] == ' ') lead->n--;
+    if (lead->n < 5) return;
+    size_t end = lead->n;
+    bool cjk = false;
+    if (lead->text[end - 1] == ')') {
+        cjk = false;
+    } else if (end >= 6 && (unsigned char)lead->text[end - 3] == 0xef &&
+               (unsigned char)lead->text[end - 2] == 0xbc && (unsigned char)lead->text[end - 1] == 0x89) {
+        cjk = true;
+    } else {
+        return;
+    }
+    int depth = 0;
+    size_t open_pos = 0;
+    bool found = false;
+    if (!cjk) {
+        for (size_t i = end; i-- > 0;) {
+            if (lead->text[i] == ')')
+                depth++;
+            else if (lead->text[i] == '(') {
+                if (--depth == 0) {
+                    open_pos = i;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    } else {
+        for (size_t i = end; i >= 3;) {
+            if ((unsigned char)lead->text[i - 3] == 0xef && (unsigned char)lead->text[i - 2] == 0xbc &&
+                (unsigned char)lead->text[i - 1] == 0x89) {
+                depth++;
+                i -= 3;
+            } else if ((unsigned char)lead->text[i - 3] == 0xef && (unsigned char)lead->text[i - 2] == 0xbc &&
+                       (unsigned char)lead->text[i - 1] == 0x88) {
+                if (--depth == 0) {
+                    open_pos = i - 3;
+                    found = true;
+                    break;
+                }
+                i -= 3;
+            } else {
+                i--;
+            }
+        }
+    }
+    // Require real lead text + space before the trailing (...) group.
+    if (!found || open_pos < 2 || lead->text[open_pos - 1] != ' ') return;
+    size_t bglen = end - open_pos;
+    if (bglen >= LINE_BYTES) return;
+    memcpy(bg->text, lead->text + open_pos, bglen);
+    bg->n = bglen;
+    bg->text[bg->n] = 0;
+    bg->count = 0;
+    unsigned kept = 0;
+    for (unsigned i = 0; i < lead->count; i++) {
+        struct lyric_word w = lead->w[i];
+        if ((size_t)w.at >= open_pos) {
+            if (bg->count < MAX_WORDS) {
+                w.at = (unsigned short)(w.at - open_pos);
+                bg->w[bg->count++] = w;
+            }
+        } else {
+            if ((size_t)w.at + w.len > open_pos) w.len = (unsigned short)(open_pos - w.at);
+            lead->w[kept++] = w;
+        }
+    }
+    lead->count = kept;
+    lead->n = open_pos;
+    while (lead->n && lead->text[lead->n - 1] == ' ') lead->n--;
+    lead->text[lead->n] = 0;
+    if (lead->count) lead->w[lead->count - 1].space = false;
+    strip_bg_parens(bg);
+    if (bg->n && bg->text[0] >= 'a' && bg->text[0] <= 'z') bg->text[0] = (char)(bg->text[0] - 'a' + 'A');
+}
 static bool finish_voice(struct sheet *d, struct voice *v, unsigned *offset, unsigned *first, unsigned *count) {
     while (v->n && v->text[v->n - 1] == ' ') v->n--;
     v->text[v->n] = 0;
@@ -568,6 +648,7 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                 in_p = false;
                 struct cue c = {.ms = p_begin};
                 strip_bg_parens(&voice[1]);
+                split_trailing_bg(&voice[0], &voice[1]);
                 if (!finish_voice(d, &voice[0], &c.offset, &c.first, &c.count)) {
                     // A line of only background vocals takes the lead.
                     voice[0] = voice[1];
