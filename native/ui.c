@@ -3349,7 +3349,9 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
                     int bend = bw[bwn - 1].end > bw[bwn - 1].ms ? bw[bwn - 1].end : bw[bwn - 1].ms + 1;
                     bgv->end = bgv->lead_end = bend;
                 }
-                lay_words(a, i, true, bg, bgv->row, bgv->rows, small, bgv->start, bgv->lead_end, v->end);
+                int next_ms = (i + 1 < n) ? (int)lround(lyrics_time(a, i + 1) * 1000) : 0;
+                lay_words(a, i, true, bg, bgv->row, bgv->rows, small, bgv->start, bgv->lead_end,
+                          next_ms > 0 ? next_ms : v->end);
                 if (lay.laid > bgv->word) {
                     if (lay.word[bgv->word].ms > bgv->start)
                         bgv->lead_word_start = lay.word[bgv->word].ms;
@@ -3358,6 +3360,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
                     int bwend = lay.word[lay.laid - 1].end;
                     if (bwend > bgv->lead_end) bgv->lead_end = bwend;
                     if (bwend > bgv->end) bgv->end = bwend;
+                    if (bwend > v->end) v->end = bwend;
                 } else {
                     bgv->lead_word_start = bgv->start;
                 }
@@ -4790,7 +4793,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
         double cascade_y = (!deterministic && bloom && !sl_scroll.user_scrolling && !sl_scroll.force_glide)
                                ? sl_scroll_cascade_row_offset(&sl_scroll, j)
                                : 0.0;
-        double vtop = (timed ? focus + top[j] - scroll : focus + v->top) + cascade_y;
+        double bg_slide = (v->is_bg && bg_pop_enabled) ? (-0.6 * (size * 0.75) * (1.0 - bg_open[j])) : 0.0;
+        double vtop = (timed ? focus + top[j] - scroll : focus + v->top) + cascade_y + bg_slide;
         if (vtop + v->height + 40 < y || vtop - 40 > y + h) continue;
         float device_top = (float)(vtop * a->scale * zoom(a) / 100.0);
         if (v->credit) {
@@ -4857,12 +4861,13 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             }
         } else {
             opacity = (float)sl_spring_line_opacity((enum sl_line_state)state, proc_ms, start, end);
+            if (v->is_bg && state == NOT_SUNG && v->parent_verse == now) opacity = 0.85f;
             if (mode == LYRIC_LINE && !v->is_bg)
                 line_scale = (float)sl_spring_line_scale((enum sl_line_state)state, proc_ms, start, end);
         }
         if (v->is_bg && bg_pop_enabled) {
             opacity *= (float)bg_open[j];
-            line_scale *= (float)(0.85 + 0.15 * bg_open[j]);
+            line_scale *= (float)(0.80 + 0.20 * bg_open[j]);
         }
         if (p->drop_sung && timed && !all_sung) {
             // MinimalLyricsMode ("Fade away previous lines") + KeepOverlappingLines.
