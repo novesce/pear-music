@@ -19,6 +19,7 @@ enum panel_op {
     LYRIC_OFFSET,
     LYRIC_CHANGE,
     LYRIC_TIME,
+    TRANSLATE_TO,
     API_CONNECT,
     API_CLEAR,
     MIX_SAVE,
@@ -164,5 +165,6 @@ enum menu_op {
     PICK_SCREEN,
     REPLAY_CHOICE,
     WIDGET_TOGGLE,
-    QUEUE_BATCH
+    QUEUE_BATCH,
+    QUEUE_BATCH_LATER
 };

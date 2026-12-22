@@ -5,6 +5,8 @@
 #include "replay_panel.h"
 #include "library.h"
 #include "lyrics.h"
+#include "lyric_find.h"
+#include "translate.h"
 #include "lyric_timeline.h"
 #include "discord.h"
 #include "download.h"
@@ -18,6 +20,7 @@
 #include "fm.h"
 #include "editorial.h"
 #include "queue.h"
+#include "pages.h"
 #include "scrobble.h"
 #include "output.h"
 #include "panels.h"
@@ -81,36 +84,8 @@ static void go(struct app *a, enum page page) {
 }
 void navigate(struct app *a, enum page page) {
     if ((unsigned)page >= PAGES) return;
-    struct controls *c = a->controls;
-    if (!c->restoring_catalog && (a->page != page || page == CATALOG)) {
-        c->pages[c->nav] = a->page;
-        if (c->nav == (int)LEN(c->pages) - 1) {
-            memmove(c->pages, c->pages + 1, (LEN(c->pages) - 1) * sizeof(*c->pages));
-            memmove(c->catalog_history, c->catalog_history + 1,
-                    (LEN(c->catalog_history) - 1) * sizeof *c->catalog_history);
-            c->nav--;
-        }
-        c->last = ++c->nav;
-        c->pages[c->nav] = page;
-        c->catalog_history[c->nav] = (struct catalog_location){0};
-    }
+    if (a->page != page || page == CATALOG) history_push(a, page);
     go(a, page);
-}
-// Artist, release and related artist all use CATALOG. History needs the
-// concrete object to reopen, not just the shared page number.
-static void history_go(struct app *a, int slot) {
-    struct controls *c = a->controls;
-    struct catalog_location loc = c->catalog_history[slot];
-    if (c->pages[slot] == CATALOG && *loc.id) {
-        if (a->offline) { show(a, "Offline mode"); return; }
-        c->nav = slot;
-        c->restoring_catalog = true;
-        catalog_show(a, loc.id, loc.how);
-        c->restoring_catalog = false;
-    } else {
-        c->nav = slot;
-        go(a, c->pages[slot]);
-    }
 }
 static bool current_song(struct app *a, struct song *out) {
     if (!a->have_song) {
@@ -404,8 +379,34 @@ static void welcome_account(struct app *a) {
          account == FF_SIGNED_OUT ? "Sign in" : "Open account");
     item->op = account == FF_SIGNED_IN || account == FF_SIGNING_IN || a->offline ? TEXT_ONLY : APPLY_PREF;
 }
+static bool batch_loading(const struct app *a) {
+    return a->page == LIBRARY && (a->getting_library || a->library_deferred || a->next_offset);
+}
+
+static void batch_choices(struct app *a, int count, bool group) {
+    struct controls *c = a->controls;
+    if (batch_loading(a)) {
+        button(a, ICON_QUEUE, "Load the full list to queue it together", TEXT_ONLY, 0);
+        return;
+    }
+    bool partial = (a->page == LIBRARY && a->library_incomplete) ||
+                   (a->page == CATALOG && a->pages && a->pages->track_count > count);
+    c->batch_page = a->page;
+    c->batch_revision = a->tabs[a->page].revision;
+    c->batch_epoch = a->snapshot_epoch;
+    char note[64];
+    snprintf(note, sizeof note, "%d %s%s", count, partial ? "available " : "", count == 1 ? "song" : "songs");
+    option(a, ICON_NEXT, group ? "Play next" : partial ? "Play available tracks next" : "Play all next",
+           note, QUEUE_BATCH, count);
+    option(a, ICON_QUEUE, group ? "Play later" : partial ? "Play available tracks later" : "Play all later",
+           note, QUEUE_BATCH_LATER, count);
+    option(a, ICON_LIST, group ? "Play after this list" : partial ? "Play available tracks after this list" :
+           "Play all after this list", note, QUEUE_BATCH, -count);
+}
+
 void open_menu(struct app *a, enum sheet type) {
     struct controls *c = a->controls;
+    if (type == LYRIC_FIND && c->sheet != LYRIC_FIND) c->lyric_return = c->sheet;
     a->nhits = 0;
     c->paste_page = PAGES;
     if (type != KEY_CAPTURE) c->view.shortcut_here = false;
@@ -524,10 +525,7 @@ void open_menu(struct app *a, enum sheet type) {
             int count = a->tabs[a->page].n;
             if (count > 1 && ((a->page == CATALOG && !a->catalog_mode) || a->page == PLAYLISTS ||
                               (a->page == LIBRARY && !strncmp(a->library_route, "playlists/", 10)))) {
-                char note[64];
-                snprintf(note, sizeof note, "All %d loaded tracks in order", count);
-                option(a, ICON_NEXT, "Play all next", note, QUEUE_BATCH, count);
-                option(a, ICON_QUEUE, "Play all after this list", note, QUEUE_BATCH, -count);
+                batch_choices(a, count, false);
             }
         }
         if (song_id(c->target.id) && !c->target.video && !c->target.path) {
@@ -938,9 +936,32 @@ void open_menu(struct app *a, enum sheet type) {
         c->cursor = -1;
         lyric_timeline_open(a);
         break;
+    case LYRIC_FIND:
+        lyric_find_open(a);
+        break;
+    case LYRIC_TRANSLATE:
+        COPY(c->title, "Translate lyrics");
+        c->lyric_generation = lyrics_generation(a);
+        c->lyric_song = a->play_count;
+        if (a->translating) {
+            COPY(c->hint, "Local Ollama is translating this song. You can keep listening.");
+            button(a, ICON_CLOSE, "Cancel translation", TRANSLATE_TO, -1);
+            button(a, ICON_MUSIC, "Show synced lyrics", OPEN, WORDS);
+        } else if (c->lyric_generation) {
+            COPY(c->hint, "Sends lyric lines to local Ollama for this song only.");
+            if (translated_current(a))
+                option(a, ICON_LEFT, "Restore original lyrics", a->translated.language, TRANSLATE_TO, -2);
+            for (int i = 0; translation_language(i); ++i)
+                button(a, ICON_GLOBE, translation_language(i), TRANSLATE_TO, i);
+        } else button(a, ICON_MUSIC, "Load lyrics to translate this song", TEXT_ONLY, 0);
+        button(a, ICON_LEFT, "Back", OPEN, LYRIC_MENU);
+        break;
     case LYRIC_MENU:
         COPY(c->title, "Synced lyrics");
+        option(a, ICON_SEARCH, "Find in lyrics", "Ctrl+F", OPEN, LYRIC_FIND);
         if (lyrics_count(a)) {
+            option(a, ICON_GLOBE, "Translate lyrics", a->translating ? "Translating…" :
+                   translated_current(a) ? a->translated.language : "Local Ollama", OPEN, LYRIC_TRANSLATE);
             button(a, ICON_TIMER, "Edit timestamps", OPEN, LYRIC_TIMELINE);
             button(a, ICON_MUSIC, "Show synced lyrics", OPEN, WORDS);
         }
@@ -996,6 +1017,9 @@ void open_menu(struct app *a, enum sheet type) {
         break;
     case WORDS:
         COPY(c->title, "Synced lyrics");
+        if (translated_current(a))
+            snprintf(c->hint, sizeof c->hint, "%s · Local Ollama     Ctrl+F to search", a->translated.language);
+        else COPY(c->hint, "Ctrl+F to find in lyrics");
         break;
     case SONG_DETAILS:
     case SONG_CREDITS:
@@ -1070,9 +1094,7 @@ void open_menu(struct app *a, enum sheet type) {
         c->target = a->tabs[LIBRARY].songs[c->row];
         if (!strcmp(a->library_route, "artists") && !a->offline && song_id(c->target.id))
             button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
-        snprintf(detail, sizeof detail, "%d %s", n, n == 1 ? "song" : "songs");
-        option(a, ICON_NEXT, "Play next", detail, QUEUE_BATCH, n);
-        option(a, ICON_QUEUE, "Play after this list", detail, QUEUE_BATCH, -n);
+        batch_choices(a, n, true);
         break;
     }
     case ARTIST_ALBUMS:
@@ -1488,6 +1510,15 @@ void choose(struct app *a, int i) {
     const struct choice item = c->items[i];
     enum sheet origin = c->sheet;
     int x = item.argument;
+    if (item.op == OPEN && x == LYRIC_FIND) {
+        open_menu(a, LYRIC_FIND); // remember which lyrics view to return to
+        return;
+    }
+    if (origin == LYRIC_FIND && item.op != OPEN) {
+        if (lyric_find_choose(a, i))
+            open_menu(a, c->lyric_return == LYRIC_MENU ? HIDDEN : c->lyric_return);
+        return;
+    }
     if (item.op == TEXT_ONLY) return;
     if (item.op == SUBMIT && (origin == CLOUD_LIST || origin == CLOUD_RENAME_LIST)) {
         if (cloud_submit(a, origin))
@@ -1552,6 +1583,7 @@ void choose(struct app *a, int i) {
         collection(a, x);
         break;
     case QUEUE_BATCH:
+    case QUEUE_BATCH_LATER:
     case QUEUE_OP:
     case REMOVE_TRACK: {
         struct list *l = &a->tabs[a->page];
@@ -1559,11 +1591,14 @@ void choose(struct app *a, int i) {
             show(a, "Track list changed. Choose the song again.");
             break;
         }
-        if (item.op == QUEUE_BATCH) {
+        if (item.op == QUEUE_BATCH || item.op == QUEUE_BATCH_LATER) {
             int *rows = a->tabs[LIBRARY].work + a->tabs[LIBRARY].capacity;
             int n = origin == BROWSER_OPTIONS ? browser_indices(a, rows, false) : l->n;
-            if (n != abs(x)) show(a, "Track list changed. Choose the list again.");
-            else if (!queue_batch(a, x > 0 ? PLAY_NEXT : PLAY_AFTER))
+            enum action where = item.op == QUEUE_BATCH_LATER ? ENQUEUE : x > 0 ? PLAY_NEXT : PLAY_AFTER;
+            if (n != abs(x) || c->batch_page != a->page || c->batch_revision != l->revision ||
+                c->batch_epoch != a->snapshot_epoch || batch_loading(a))
+                show(a, "Track list changed. Choose the list again.");
+            else if (!queue_batch(a, where))
                 show(a, "The list did not fit. The queue is unchanged.");
         } else if (item.op == QUEUE_OP)
             player_action(a, x, c->row);
@@ -1678,6 +1713,24 @@ void choose(struct app *a, int i) {
         c->lyric_song = a->play_count;
         if (c->edit_line >= 0 && strlen(lyrics_text(a, c->edit_line)) < sizeof c->input)
             open_menu(a, LYRIC_EDIT);
+        break;
+    case TRANSLATE_TO:
+        if (x == -1) {
+            translation_cancel(a);
+            show(a, "Translation cancelled");
+            open_menu(a, c->view.lyrics ? HIDDEN : WORDS);
+        } else if (c->lyric_song != a->play_count || c->lyric_generation != lyrics_generation(a)) {
+            open_menu(a, LYRIC_MENU);
+            COPY(c->hint, "The song or its lyrics changed. Choose again.");
+        } else if (x == -2) {
+            translation_clear(a);
+            open_menu(a, c->view.lyrics ? HIDDEN : WORDS);
+        } else if (translation_start(a, x)) {
+            open_menu(a, LYRIC_TRANSLATE);
+        } else {
+            open_menu(a, LYRIC_TRANSLATE);
+            COPY(c->hint, "Could not start translation. Check your local Ollama settings.");
+        }
         break;
     case LYRIC_TIME:
         lyrics_retime(a, lyrics_current(a), a->position);
@@ -1853,12 +1906,22 @@ static void paste_text(struct app *a, const char *value) {
         memcpy(dst + used, value, n);
         dst[used + n] = 0;
         if (c->sheet == PALETTE) fill_commands(a);
+        if (c->sheet == LYRIC_FIND) lyric_find_fill(a, 0);
         if (c->sheet == CLOUD_LIST || c->sheet == CLOUD_RENAME_LIST) c->items[0].detail[0] = 0;
         a->dirty = true;
     }
 }
 bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) {
     struct controls *c = a->controls;
+    bool find = mods == 1 && xkb_keysym_to_lower(key) == XKB_KEY_f;
+    if (find && (c->sheet == LYRIC_MENU || c->sheet == WORDS || c->sheet == IMMERSIVE)) {
+        open_menu(a, LYRIC_FIND);
+        return true;
+    }
+    if (c->sheet == LYRIC_FIND && key == XKB_KEY_Escape) {
+        open_menu(a, c->lyric_return);
+        return true;
+    }
     if (c->sheet == LYRIC_TIMELINE && lyric_timeline_key(a, key, mods)) return true;
     if (c->sheet == SCREEN_HERE) {
         screen_key(a, key);
@@ -1910,6 +1973,8 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
                        len + strlen(utf8) < sizeof c->input)
                 strcpy(c->input + len, utf8);
             if (c->sheet == PALETTE) fill_commands(a);
+            if (c->sheet == LYRIC_FIND && (key == XKB_KEY_BackSpace || c->input[len]))
+                lyric_find_fill(a, 0);
             if (c->sheet == CLOUD_LIST || c->sheet == CLOUD_RENAME_LIST) c->items[0].detail[0] = 0;
         }
         return true;
@@ -1918,6 +1983,14 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
     int id = keys_match(&c->keys, key, mods, a->typing);
     if (id >= 0 && available(a, id)) {
         command(a, id);
+        return true;
+    }
+    // Give custom shortcuts priority outside a sheet. Match words_shown()
+    // so an enabled column hidden by the window size doesn't take Ctrl+F.
+    if (find && c->view.lyrics && !a->typing && !a->mini && !a->browser.editing && !c->view.filtering &&
+        (!c->view.hide_empty || (a->have_song && lyrics_count(a))) && a->scale &&
+        ui_coord(a, a->width / a->scale) >= 800 && ui_coord(a, a->height / a->scale) >= 560) {
+        open_menu(a, LYRIC_FIND);
         return true;
     }
     return false;
@@ -1946,6 +2019,7 @@ void controls_update(struct app *a) {
         lyrics_track(a);
         if (a->dirty || a->progress_dirty) discord_update(a);
     }
+    if (c->sheet == LYRIC_FIND) lyric_find_update(a);
     if ((c->sheet == WORDS || c->sheet == IMMERSIVE || c->sheet == LYRIC_TIMELINE || c->view.lyrics) &&
         (a->progress_dirty || c->cue != lyrics_current(a))) {
         c->cue = lyrics_current(a);

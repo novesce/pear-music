@@ -29,6 +29,7 @@ enum event {
     READ_PREFS,
     WRITE_PREFS,
     ART_DONE,
+    TRANSLATION_DONE,
     ART_RETRY,
     TIP_TIMER,
     FPS_TIMER, // the frame rate limit lets the next lyric frame through
@@ -129,7 +130,7 @@ enum action {
     PAGE_DRAG,   // a section's handle in Edit page, by slot
     REPLAY_ACTION,
     ARTIST_STATION,
-    WIDGET_PLAY, PLAY_AFTER, QUEUE_ROW, QUEUE_END
+    WIDGET_PLAY, PLAY_AFTER, QUEUE_ROW, QUEUE_END, UNDO_QUEUE
 };
 // Mouse and touch must capture the same controls until release or cancel.
 static inline bool action_drags(enum action action) {
@@ -187,6 +188,12 @@ struct library_browser {
     bool favorite_known, favorite;
     struct song portrait;
 };
+struct translated_lyrics {
+    char **lines;
+    int count;
+    const char *language;
+    unsigned generation, epoch;
+};
 struct app {
     struct library_browser browser;
     struct ring *ring;
@@ -228,6 +235,8 @@ struct app {
     char gpu_summary[220];
     bool mini, market_explicit;
     struct lyrics *lyrics;
+    struct translation_job *translating;
+    struct translated_lyrics translated;
     struct discord *discord;
     bool presence;
     struct area storage, frame;
@@ -248,6 +257,7 @@ struct app {
     struct art_worker *artwork;
     uint64_t clock;
     struct local local;
+    struct queue_undo_state *queue_undo;
     int queue_index, visible, glass;
     bool shuffle, started;
     enum repeat_mode repeat;
@@ -280,6 +290,11 @@ struct app {
     bool hide_side, decorated;
     char library_route[176], library_title[128];
     struct cider_view_state cider_view;
+    struct {
+        const struct list *source;
+        unsigned revision;
+        int rows, key, count;
+    } song_table;
     // The album or artist page: what it shows and the artist's albums.
     char catalog_title[240], catalog_artist[192], catalog_artist_id[24], catalog_year[8];
     int catalog_mode, catalog_albums_n;

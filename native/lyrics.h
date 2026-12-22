@@ -41,6 +41,8 @@ double lyrics_end(const struct app *, int index);              // seconds, -1 if
 bool lyrics_opposite(const struct app *, int index);           // sung by the second voice of a duet
 const char *lyrics_credit(const struct app *);                 // source and songwriters, or ""
 int lyrics_count(const struct app *);
+// Changes whenever the displayed lines are rebuilt. Zero if none belong to the current song.
+unsigned lyrics_generation(const struct app *);
 int lyrics_current(const struct app *); // -1 before the first cue
 const char *lyrics_text(const struct app *, int index);
 double lyrics_time(const struct app *, int index); // seconds, -1 if absent

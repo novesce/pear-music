@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "media.h"
 #include "popover.h"
+#include "volume_step.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -429,12 +430,8 @@ static void dispatch(struct tray *t, DBusMessage *msg) {
             dbus_int32_t delta = 0;
             const char *orient = "";
             if (dbus_message_get_args(msg, NULL, DBUS_TYPE_INT32, &delta, DBUS_TYPE_STRING, &orient,
-                                      DBUS_TYPE_INVALID) && delta) {
-                double nv = t->a->volume + (delta > 0 ? 0.05 : -0.05);
-                if (nv < 0) nv = 0;
-                if (nv > 1) nv = 1;
-                player_action(t->a, VOLUME, nv);
-            }
+                                      DBUS_TYPE_INVALID))
+                step_volume(t->a, delta);
         } else
             err = DBUS_ERROR_UNKNOWN_METHOD;
     } else if (dbus_message_has_path(msg, MENU_PATH)) {

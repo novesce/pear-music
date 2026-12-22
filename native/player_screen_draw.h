@@ -39,7 +39,7 @@ static void screen_verse(struct app *a, const struct player_layout *l, uint32_t 
         }
         text(a, x, y, width, size, ink, part, true);
     }
-    const char *translation = lyrics_translation(a, cue);
+    const char *translation = translated_line(a, cue);
     if (translation && *translation && width >= 8 * step) {
         text(a, x, y, width, small, ink, translation, false);
         y += step;

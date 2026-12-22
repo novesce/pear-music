@@ -79,7 +79,7 @@ struct lyrics {
         int seconds;
     } query;
     int64_t retry;
-    unsigned version, revision, exported;
+    unsigned version, revision, exported, generation;
     unsigned bytes;
     int groups, times[MAX_CUES];
     const char *text[MAX_CUES];
@@ -873,6 +873,9 @@ static int compare(const void *left, const void *right) {
     return (int)a->offset - (int)b->offset;
 }
 static void index_lines(struct lyrics *l) {
+    // Automatic upgrades and replacement files can also change every line
+    // without changing the edit revision or even the number of lines.
+    ++l->generation;
     struct sheet *d = l->sheet;
     qsort(d->lines, d->n, sizeof *d->lines, compare);
     l->groups = 0;
@@ -1082,14 +1085,22 @@ static void kept_path(struct app *a, char *out, size_t cap, const char *kind, co
     int n = snprintf(out, cap, "%s/lyrics/%s%s", a->root, hex, ext);
     if (n < 0 || (size_t)n >= cap) *out = 0;
 }
+static const char *lyric_track_key(const struct app *a) {
+    const struct song *s = &a->current;
+    if (!a->have_song || s->video) return "";
+    if (s->path) return s->path;
+    return strspn(s->id, "0123456789") == strlen(s->id) ? s->id : "";
+}
+unsigned lyrics_generation(const struct app *a) {
+    const struct lyrics *l = a->lyrics;
+    return l && l->groups && *l->key && !strcmp(l->key, lyric_track_key(a)) ? l->generation : 0;
+}
 void lyrics_track(struct app *a) {
     if (!a->have_song && !a->lyrics) return;
     if (!ensure(a)) return;
     struct lyrics *l = a->lyrics;
     const struct song *s = &a->current;
-    bool catalog = !s->path && *s->id && strspn(s->id, "0123456789") == strlen(s->id);
-    const char *value =
-        a->have_song && !s->video && (catalog || s->path) ? (catalog ? s->id : s->path) : "";
+    const char *value = lyric_track_key(a);
     if (!strcmp(value, l->key)) return;
     COPY(l->key, value);
     l->pending = l->edited = l->lyricsplus = l->lp_tried = false;
@@ -1102,7 +1113,7 @@ void lyrics_track(struct app *a) {
     l->groups = 0;
     a->dirty = true;
     if (!*value) return;
-    kept_path(a, l->cache, sizeof l->cache, catalog ? "catalog" : "source", value, ".lrc");
+    kept_path(a, l->cache, sizeof l->cache, s->path ? "source" : "catalog", value, ".lrc");
     if (apple_song(s)) {
         // Apple's copy holds translations into the system's language, so a
         // change of language asks Apple again.

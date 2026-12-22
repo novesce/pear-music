@@ -107,6 +107,45 @@ static bool browser_click(struct view *v, enum action op, int data) {
     return true;
 }
 
+static bool browser_hits(const struct app *a, enum action op, const int *rows, int count) {
+    int n = 0;
+    for (int i = 0; i < a->nhits; i++) {
+        if (a->hits[i].action != op) continue;
+        if (n == count || a->hits[i].data != rows[n++]) return false;
+    }
+    return n == count;
+}
+
+static bool check_artist_titles(struct view *v) {
+    struct app *a = v->a;
+    struct list *l = &a->tabs[LIBRARY];
+    const int matches[] = {5, 3, 0}, solo[] = {1, 3}, trio[] = {0, 2, 4};
+    COPY(a->library_route, "genres");
+    a->browser = (struct library_browser){.editing=true};
+    browser_key(a, 0, 0, "tiDe");
+    compose(a);
+    if (!browser_hits(a, BROWSE_PICK, NULL, 0)) return false;
+
+    COPY(a->library_route, "artists");
+    compose(a);
+    if (!browser_hits(a, BROWSE_PICK, matches, LEN(matches)) || browser_filter(a, &l->songs[5]).title)
+        return false;
+    const char *title = browser_filter(a, &l->songs[3]).title;
+    if (!title || strcmp(title, "Tides")) return false;
+    if (!browser_click(v, BROWSE_PICK, 3) || strcmp(a->browser.selected, "Solo") ||
+        !browser_hits(a, ROW, solo, LEN(solo))) return false;
+    if (!browser_click(v, BROWSE_PICK, 0) || strcmp(a->browser.selected, "Trio") ||
+        !browser_hits(a, ROW, trio, LEN(trio))) return false;
+
+    if (!browser_click(v, BROWSE_MODE, 0) || a->browser.songs || !browser_click(v, BROWSE_SEARCH, 1))
+        return false;
+    browser_key(a, 0, 0, "rain");
+    compose(a);
+    title = browser_filter(a, &l->songs[4]).title;
+    return title && !strcmp(title, "Cold Rain") && browser_hits(a, BROWSE_PICK, (int[]){4}, 1) &&
+           browser_click(v, BROWSE_PICK, 4) && browser_hits(a, ROW, trio, LEN(trio));
+}
+
 static bool check_library_browser(struct app *a) {
     struct view v = {.a = a, .w = 1240, .h = 860, .inside = true};
     struct list *l = &a->tabs[LIBRARY];
@@ -131,7 +170,8 @@ static bool check_library_browser(struct app *a) {
             compose(a);
             if (page_hit(a, BROWSE_PICK, 1).w || !browser_click(&v, BROWSE_PICK, 0) ||
                 strcmp(a->browser.selected, pass ? "Jazz" : "Trio") || a->have_song) return false;
-            if (!browser_click(&v, BROWSE_MODE, 1) || !a->browser.songs || !page_hit(a, ROW, 0).w ||
+            if (pass && (a->browser.songs || !browser_click(&v, BROWSE_MODE, 1))) return false;
+            if (!a->browser.songs || !page_hit(a, ROW, 0).w ||
                 page_hit(a, ROW, 1).w || !!page_hit(a, ROW, 2).w == !!pass) return false;
             if (!browser_click(&v, OPEN_PANEL, BROWSER_OPTIONS) || a->controls->sheet != BROWSER_OPTIONS ||
                 a->controls->count < 2) return false;
@@ -140,6 +180,13 @@ static bool check_library_browser(struct app *a) {
             if (!browser_click(&v, BROWSE_LIST, 0) || !a->browser.collapsed ||
                 !browser_click(&v, BROWSE_LIST, 0) || a->browser.collapsed) return false;
         }
+        // Both Solo and Trio have a Tides album and songs on other albums.
+        l->songs[3] = (struct song){.artist="Solo", .album="Tides", .name="Four", .id="204"};
+        l->songs[4] = (struct song){.artist="Trio", .album="Land", .name="Cold Rain", .id="205"};
+        l->songs[5] = (struct song){.artist="The Tides", .album="Tides", .name="Six", .id="206"};
+        l->n = 6;
+        if (!check_artist_titles(&v)) return false;
+        l->n = 3;
         // Exercise catalog navigation with the network detached. No HTTP
         // request is made, including when restoring a history entry.
         struct network *net = a->net;

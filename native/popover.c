@@ -10,6 +10,7 @@
 #include "media.h"
 #include "shm.h"
 #include "text.h"
+#include "volume_step.h"
 #include "wlr-layer-shell.h"
 #include <linux/input-event-codes.h>
 #include <math.h>
@@ -934,13 +935,8 @@ void popover_pointer_button(struct popover *p, uint32_t button, bool pressed) {
 }
 
 void popover_pointer_scroll(struct popover *p, double dy) {
-    if (!p || !p->visible || !p->a || dy == 0.0) return;
-    double step = dy < 0.0 ? 0.04 : -0.04;
-    double nv = p->a->volume + step;
-    if (nv < 0.0) nv = 0.0;
-    if (nv > 1.0) nv = 1.0;
-    player_action(p->a, VOLUME, nv);
-    render_popover(p);
+    if (!p || !p->visible) return;
+    if (step_volume(p->a, -dy)) render_popover(p);
 }
 
 void popover_keyboard_leave(struct popover *p) {

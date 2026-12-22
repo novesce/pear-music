@@ -48,6 +48,26 @@ static bool check_queue_drag(struct app *a) {
     open_menu(a, HIDDEN);
     for (int scale = 1; scale <= 2; scale++) {
         if (!ui_resize(a, 1240 * scale, 860 * scale, scale)) return false;
+        // The on-screen row, source index and keyboard focus must agree.
+        a->page = LIBRARY;
+        a->cider_view = (struct cider_view_state){0};
+        COPY(a->library_route, "songs");
+        struct list *songs = a->tabs + LIBRARY;
+        ++songs->revision;
+        songs->n = 3;
+        songs->songs[0] = (struct song){.id="5", .name="Zed", .favorite=true};
+        songs->songs[1] = (struct song){.id="6", .name="Bravo"};
+        songs->songs[2] = (struct song){.id="7", .name="Ace", .favorite=true};
+        struct view keyboard = {.a = a};
+        action(&keyboard, (struct hit){.action = CIDER_VIEW_OP, .data = 10 + CIDER_SORT_NAME}, 1);
+        action(&keyboard, (struct hit){.action = CIDER_VIEW_OP, .data = 0}, 2);
+        compose(a);
+        if (songs->selected != 2) return false;
+        dispatch_key(&keyboard, XKB_KEY_Down, 0, NULL);
+        if (songs->selected != 0) return false;
+        dispatch_key(&keyboard, XKB_KEY_Home, 0, NULL);
+        if (songs->selected != 2) return false;
+        a->page = QUEUE;
         struct list *q = &a->tabs[QUEUE];
         q->first = q->selected = 0;
         q->n = 2;
@@ -73,6 +93,17 @@ static bool check_queue_drag(struct app *a) {
         compose(a);
         click(&v, NULL, 4, 4, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
         if (a->drop.dragging || a->have_song || q->n != 2 || strcmp(q->songs[0].id, "42")) return false;
+        action(&v, (struct hit){.action = CLEAR_QUEUE}, 5);
+        if (q->n || !queue_can_undo(a)) return false;
+        compose(a);
+        struct hit undo = {0};
+        for (int i = 0; i < a->nhits; ++i)
+            if (a->hits[i].action == UNDO_QUEUE) undo = a->hits[i];
+        if (!undo.w) return false;
+        if (scale == 1) action(&v, undo, 6);
+        else dispatch_key(&v, XKB_KEY_z, 1, NULL);
+        if (queue_can_undo(a) || q->n != 2 || strcmp(q->songs[0].id, "42") ||
+            strcmp(q->songs[1].id, "41") || a->have_song) return false;
     }
     return true;
 }

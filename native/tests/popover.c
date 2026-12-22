@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Offline unit tests for Wayland layer-shell tray popover geometry, anchors,
-// hit-testing, pin/fallback behavior, OS accent color RGB parsing, and motion covers.
+// hit-testing, pin/fallback behavior, volume steps, OS accent color RGB parsing, and motion covers.
 #include "popover.h"
 #include "desktop.h"
 #include "motion_cover.h"
@@ -10,6 +10,7 @@
 #include "lyrics.h"
 #include "media.h"
 #include "theme.h"
+#include "volume_step.h"
 #include "wlr-layer-shell.h"
 #include <assert.h>
 #include <math.h>
@@ -51,6 +52,34 @@ static bool rect_in_bounds(const struct popover_rect *r, int w, int h) {
     return r->w > 0 && r->h > 0 && r->x >= 0 && r->y >= 0 && r->x + r->w <= w && r->y + r->h <= h;
 }
 
+static void test_volume_steps(void) {
+    // Missing or invalid settings use the default 5% step.
+    struct app a = {.volume = 0.5};
+    struct controls c = {0};
+    assert(step_volume(&a, -1) && fabs(last_val - 0.45) < 1e-9);
+    a.controls = &c;
+    assert(step_volume(&a, 1) && fabs(last_val - 0.55) < 1e-9);
+    c.view.volume_step = 21;
+    assert(step_volume(&a, -1) && fabs(last_val - 0.45) < 1e-9);
+
+    // Read each preference change immediately. Only the sign of a wheel delta matters.
+    a.volume = 0.37;
+    const int steps[] = {2, 5, 10, 1, 7, 20};
+    for (size_t i = 0; i < LEN(steps); i++) {
+        c.view.volume_step = steps[i];
+        assert(step_volume(&a, 120));
+        assert(last_act == VOLUME && fabs(last_val - (37 + steps[i]) / 100.0) < 1e-9);
+        assert(step_volume(&a, -0.125));
+        assert(last_act == VOLUME && fabs(last_val - (37 - steps[i]) / 100.0) < 1e-9);
+    }
+    a.volume = 0.99;
+    assert(step_volume(&a, 1) && last_val == 1);
+    a.volume = 0.01;
+    assert(step_volume(&a, -1) && last_val == 0);
+    last_act = NO_ACTION;
+    assert(!step_volume(&a, 0) && last_act == NO_ACTION);
+}
+
 int main(void) {
     // 1. Popover layout geometry & bounds.
     struct popover_layout l;
@@ -90,11 +119,12 @@ int main(void) {
     assert(popover_hit_test(&l, 4, 4) == POP_HIT_NONE);
     assert(popover_hit_test(&l, 160, 120) == POP_HIT_NONE);
 
-    // 3. Slider fraction clamping.
+    // 3. Slider fraction clamping and tray/popover volume steps.
     assert(fabs(popover_slider_fraction(&l.seek_bar, l.seek_bar.x - 10) - 0.0) < 1e-9);
     assert(fabs(popover_slider_fraction(&l.seek_bar, l.seek_bar.x + l.seek_bar.w + 10) - 1.0) < 1e-9);
     double mid = popover_slider_fraction(&l.seek_bar, l.seek_bar.x + l.seek_bar.w / 2);
     assert(mid > 0.48 && mid < 0.52);
+    test_volume_steps();
 
     // 4. Anchor bitmasks, margins, and name round-trip.
     assert(popover_anchor_bits(POPOVER_TOP_RIGHT) ==
@@ -160,6 +190,6 @@ int main(void) {
     motion_cover_ken_burns(2.5, &sc, &ox, &oy);
     assert(sc >= 1.0f && sc <= 1.06f && fabsf(ox) <= 0.02f && fabsf(oy) <= 0.02f);
 
-    puts("Popover layout/anchor/hit-testing/pin-fallback, OS accent parsing, and motion covers passed.");
+    puts("Popover layout/anchor/hit-testing/pin-fallback, volume steps, OS accent parsing, and motion covers passed.");
     return 0;
 }

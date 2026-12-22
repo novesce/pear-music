@@ -41,6 +41,9 @@ int main(void) {
     assert(strcmp(cider_nav_items[CIDER_NAV_ALL_PLAYLISTS].route, "playlists") == 0);
     assert(strcmp(cider_nav_items[CIDER_NAV_FAV_SONGS].label, "Favourite Songs") == 0);
 
+    assert(cider_nav_items[CIDER_NAV_SONGS].command == CMD_WEB);
+    assert(cider_nav_items[CIDER_NAV_NEW].command == CMD_CHART);
+    assert(cider_nav_items[CIDER_NAV_RECENTLY_ADDED].command == -1);
     // 2. Verify non-mutating filter & sort across all Cider sort columns
     struct list l = {0};
     assert(list_reserve(&l, CAP));

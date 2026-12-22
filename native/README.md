@@ -240,13 +240,23 @@ the full artist profile or the album track list.
 Right-click a song and choose **Play next** to put it directly after the
 current song. **Play later** puts it at the end of your requests.
 **Play after this list** puts it after the rest of the source album or
-playlist, before Autoplay. On an album or playlist, **Play all next**
-and **Play all after this list** queue the displayed number of loaded
-tracks in order. If the whole batch cannot fit, the queue stays unchanged.
+playlist, before Autoplay. The same three choices work for a whole
+album, playlist or selected artist. A partial collection shows the
+available song count. If the whole batch cannot fit, the queue stays unchanged.
+
+In Songs the current sort and favorites filter determine the order of
+playback and which songs can shuffle. Use Home, End, Page Up or Page Down
+to navigate visible songs. In Artists you can search for a remembered
+song or album title and then open the artist's entire library selection.
+Back and Forward restore library destinations, filters and position.
+Changing accounts clears those library history entries.
 
 Drag a track to the gap between two upcoming songs in the queue drawer.
-Drop it on the Queue tab to append it. Open the full queue with **Ctrl+Q**
-to rearrange tracks beyond the visible rows. The drawer shows a remaining
+Drop it on the Queue tab to append it. Scroll Playing Next independently
+or open the full queue with **Ctrl+Q**. Choose **Undo** or press **Ctrl+Z**
+to reverse the last removal, clear or batch addition. The undo lasts until
+another edit, a playback change or the end of the session.
+The drawer shows a remaining
 time only when every duration is known. Pear remembers requests between
 sessions and leaves out Autoplay suggestions.
 
@@ -353,12 +363,33 @@ HarfBuzz and FriBidi to keep marks and joined letters together during timed
 highlighting. Install libthai for dictionary breaks in Thai titles and lyrics.
 Without it, Pear can wrap at syllable and grapheme boundaries.
 Select a timed line to seek on a track with a known duration. Use
-**Ctrl+Alt+Y** to open the lyrics menu.
+**Ctrl+Alt+Y** to open the lyrics menu. Press **Ctrl+F** while viewing lyrics
+to search the original, translations, pronunciation and backing vocals.
+Click a timed match or press Enter to jump to it.
 
 In Preferences, enable **Show translated lyrics** to use translations from
 Apple when available. **Dual-language lyrics display** keeps the original
 above the translation. **Romanization** lets you put the pronunciation
 below the original or in its place.
+
+#### Optional local translation
+
+Use the globe in the lyrics column or **Ctrl+Alt+Y → Translate lyrics**.
+Choose a target language to translate this song. **Restore original lyrics**
+drops the generated text. It also disappears when the song, source lyrics
+or profile changes. AI wording can be inaccurate.
+
+Pear expects a running [Ollama](https://ollama.com/) server on your computer.
+For example, start `ollama serve` if necessary and use `ollama pull qwen2.5:3b`
+to install a multilingual model. Pear never installs models or starts a server.
+It uses the first eligible installed model by default. Launch with
+`PEAR_OLLAMA_MODEL=qwen2.5:3b pear-music` to choose one explicitly.
+`PEAR_OLLAMA_PORT` changes the port on 127.0.0.1 (default 11434).
+
+Only an explicit translation request sends lead lyric lines to the local
+server. Pear bypasses proxies, rejects cloud models and leaves Apple
+translations, saved lyrics, casting and timestamps untouched. Inference
+runs on a worker. You can cancel in the translation menu.
 
 Choose **Synced lyrics → Edit timestamps**. Drag a line on the timeline or
 use the arrow keys. Press **T** for tap sync, then press **Space** at the

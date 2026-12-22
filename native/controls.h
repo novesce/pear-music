@@ -127,6 +127,8 @@ enum sheet {
     ROOM_RELAY_EDIT,
     LYRIC_PUBLISH_CONFIRM,
     LYRIC_TIMELINE,
+    LYRIC_FIND,
+    LYRIC_TRANSLATE,
     SONG_DETAILS,
     SONG_CREDITS,
     SCREEN_PICK,
@@ -148,6 +150,17 @@ struct choice {
     enum icon_id icon;
     int op, argument;
 };
+// Only navigation state. Rows, portraits, edit permissions and fetch cursors
+// belong to the live library. A location never owns or points at those.
+struct library_location {
+    char route[176], title[128], key[130];
+    unsigned generation;
+    int first, selected, count, sort;
+    bool descending, favorites, list;
+    char group[192], filter[192];
+    int offset;
+    bool songs, collapsed;
+};
 struct controls {
     enum sheet sheet;
     char title[200], input[8193], hint[220];
@@ -162,9 +175,14 @@ struct controls {
     struct song cloud_song;
 
     int row, cue;
+    enum page batch_page;
+    unsigned batch_revision, batch_epoch;
     enum page pages[32];
     struct catalog_location { char id[24]; int how; } catalog_history[32];
-    bool restoring_catalog;
+    struct library_location library_history[32];
+    unsigned history_epoch, restore_generation;
+    int restore_first, restore_selected, restore_offset;
+    bool restoring_rows, restoring_history;
     int nav, last;
     int sleep;
     double mark, until, resume_volume;
@@ -186,6 +204,11 @@ struct controls {
     bool meter_access;
     uint32_t room_version;
     unsigned lyric_song;
+    unsigned lyric_generation;
+    uintptr_t lyric_translation;
+    enum sheet lyric_return;
+    int lyric_page;
+    double lyric_duration;
     char developer[PATH_MAX], user_token[PATH_MAX], team[11], key_id[11];
     struct mix_options draft;
     bool scene_draft, playback_access, queue_access;
@@ -205,6 +228,9 @@ void controls_import(struct app *a, const char *path);
 void controls_update(struct app *a);
 void controls_event(struct app *a, uint64_t tag, int res);
 void navigate(struct app *a, enum page page);
+void history_push(struct app *, enum page);
+void history_go(struct app *, int slot);
+void history_forget_library(struct app *);
 void open_menu(struct app *a, enum sheet type);
 void choose(struct app *a, int i);
 void plugin_controls_updated(struct app *a);

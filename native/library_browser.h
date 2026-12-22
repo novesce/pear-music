@@ -17,6 +17,18 @@ static inline const char *browser_name(const struct app *a, const struct song *s
 static inline bool browser_matches(const struct app *a, const struct song *s) {
     return !strcasecmp(a->browser.selected, browser_name(a, s));
 }
+struct browser_label {
+    const char *name, *title;
+};
+static inline struct browser_label browser_filter(const struct app *a, const struct song *s) {
+    const char *name = browser_name(a, s), *filter = a->browser.filter;
+    if (!*filter || strcasestr(name, filter)) return (struct browser_label){name, NULL};
+    if (!strcmp(a->library_route, "artists")) {
+        if (strcasestr(s->album, filter)) return (struct browser_label){name, s->album};
+        if (strcasestr(s->name, filter)) return (struct browser_label){name, s->name};
+    }
+    return (struct browser_label){0};
+}
 static inline int row_order(const void *a, const void *b) {
     return *(const int *)a - *(const int *)b;
 }
@@ -28,16 +40,29 @@ static inline int browser_cmp(const void *x, const void *y, void *context) {
 }
 static inline int browser_indices(struct app *a, int *indices, bool groups) {
     const struct list *l = &a->tabs[LIBRARY];
-    int n = 0;
+    int n = 0, direct = 0;
     for (int i = 0; i < l->n; i++) {
         const struct song *s = &l->songs[i];
         if (*s->collection) continue;
-        if (groups ? !*a->browser.filter || strcasestr(browser_name(a, s), a->browser.filter) :
-                     browser_matches(a, s))
-            indices[n++] = i;
+        // The filter finds groups. A selection always opens the entire group.
+        if (!groups) {
+            if (browser_matches(a, s)) indices[n++] = i;
+            continue;
+        }
+        struct browser_label label = browser_filter(a, s);
+        if (!label.name) continue;
+        // Keep name matches at the front, moving the first title match to the tail.
+        if (label.title) indices[n] = i;
+        else {
+            if (direct < n) indices[n] = indices[direct];
+            indices[direct++] = i;
+        }
+        ++n;
     }
     if (!groups || !n) return n;
-    qsort_r(indices, n, sizeof *indices, browser_cmp, a);
+    // Within each section the first matching source row supplies the label and artwork.
+    qsort_r(indices, direct, sizeof *indices, browser_cmp, a);
+    if (direct < n) qsort_r(indices + direct, n - direct, sizeof *indices, browser_cmp, a);
     int out = 1;
     for (int i = 1; i < n; ++i)
         if (strcasecmp(browser_name(a, l->songs + indices[i]), browser_name(a, l->songs + indices[out-1])))
@@ -53,6 +78,7 @@ static inline void browser_pick(struct app *a, int i) {
         a->browser.favorite_known = false;
     }
     COPY(a->browser.selected, browser_name(a, &l->songs[i]));
+    if (*a->browser.filter && !strcmp(a->library_route, "artists")) a->browser.songs = true;
     a->browser.editing = false;
     l->first = 0;
     l->selected = i;

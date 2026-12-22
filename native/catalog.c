@@ -3,6 +3,7 @@
 #include "apple_api.h"
 #include "library.h"
 #include "controls.h"
+#include "library_browser.h"
 #include "queue.h"
 #include "firefox.h"
 #include "pages.h"
@@ -299,6 +300,181 @@ static const char *library_key(struct app *a) {
         (a->library_kind == ALL_ROWS && !strcmp(a->library_route, "artists"))) return "songs";
     return a->library_route;
 }
+// The Favorites resolver can replace its route twice. History stores the
+// user's collection, never the resolved account-specific playlist.
+static const char *library_destination(const struct app *a) {
+    if (a->library_kind == LOCATE_FAVORITES || a->library_kind == FAVORITE_TRACKS)
+        return "favorites/songs";
+    if (a->library_kind == FAVORITE_ROWS) {
+        if (!strcmp(a->library_route, "albums")) return "favorites/albums";
+        if (!strcmp(a->library_route, "artists")) return "favorites/artists";
+        if (!strcmp(a->library_route, "playlists")) return "favorites/playlists";
+        return "favorites/songs";
+    }
+    return *a->library_route ? a->library_route : "songs";
+}
+
+// Drop private entries on either side of the cursor without breaking
+// Back/Forward between public artist and album pages.
+static void prune_library_history(struct app *a) {
+    struct controls *c = a->controls;
+    if (!c) return;
+    int out = 0, cursor = c->nav;
+    for (int i = 0; i <= c->last; ++i) {
+        if (i != cursor && c->pages[i] == LIBRARY) continue;
+        if (i == cursor) c->nav = out;
+        c->pages[out] = c->pages[i];
+        c->catalog_history[out++] = c->catalog_history[i];
+    }
+    c->last = out - 1;
+    memset(c->library_history, 0, sizeof c->library_history);
+    c->restoring_rows = false;
+    c->history_epoch = a->snapshot_epoch;
+}
+
+void history_forget_library(struct app *a) {
+    prune_library_history(a);
+    // A login can immediately refresh the visible page. Never send the
+    // previous account's playlist ID with that request.
+    if (a->controls) a->controls->cloud_count = 0;
+    a->tabs[LIBRARY].n = a->tabs[LIBRARY].first = a->tabs[LIBRARY].selected = 0;
+    a->library_route[0] = a->library_title[0] = 0;
+    a->library_kind = ALL_ROWS;
+    a->browser = (struct library_browser){0};
+    a->playlist_editable = a->playlist_complete = a->library_incomplete = false;
+    a->next_offset = 0;
+    a->dirty = true;
+}
+
+static bool restoring_rows(const struct app *a) {
+    const struct controls *c = a->controls;
+    return c && c->restoring_rows && a->page == LIBRARY &&
+           c->restore_generation == a->library_generation && c->history_epoch == a->snapshot_epoch;
+}
+
+// A user can move in the preview, or pick a different group, before the
+// next network response. Do not pull them back on a later page.
+static bool still_waiting(const struct app *a) {
+    if (!restoring_rows(a)) return false;
+    const struct controls *c = a->controls;
+    const struct library_location *loc = &c->library_history[c->nav];
+    const struct list *l = &a->tabs[LIBRARY];
+    // The Songs table moves a hidden selection to the first visible
+    // favorite as pages arrive. This adjustment is not a user choice.
+    bool hidden = loc->favorites && !strcmp(a->library_route, "songs") &&
+                  c->restore_selected >= 0 && c->restore_selected < l->n &&
+                  !l->songs[c->restore_selected].favorite && !l->songs[c->restore_selected].local_favorite;
+    return l->first == c->restore_first && (l->selected == c->restore_selected || hidden) &&
+           loc->sort == a->cider_view.lib_sort && loc->descending == a->cider_view.lib_desc &&
+           loc->favorites == a->cider_view.lib_favs_only && loc->list == a->cider_view.lib_list_mode &&
+           (!browser_page(a) || (a->browser.offset == c->restore_offset &&
+            a->browser.songs == loc->songs && !strcmp(a->browser.selected, loc->group) &&
+            !strcmp(a->browser.filter, loc->filter)));
+}
+
+static void remember_page(struct app *a) {
+    struct controls *c = a->controls;
+    c->pages[c->nav] = a->page;
+    if (a->page != LIBRARY || a->library_kind == EDITABLE_ROWS) return;
+    struct library_location *loc = &c->library_history[c->nav];
+    const struct list *l = &a->tabs[LIBRARY];
+    // Rapid Back/Forward through a page still loading must not replace its
+    // destination with the temporary empty list or a short disk preview.
+    if (!still_waiting(a)) {
+        loc->first = l->first;
+        loc->selected = l->selected;
+        loc->count = l->n;
+        // In an unfiltered, unsorted Songs view a new page only appends.
+        // Restore as soon as the old viewport and selection are available.
+        if (!strcmp(library_destination(a), "songs") && !a->cider_view.lib_sort &&
+            !a->cider_view.lib_desc && !a->cider_view.lib_favs_only && a->visible > 0) {
+            int needed = l->first + a->visible;
+            if (needed <= l->selected) needed = l->selected + 1;
+            if (needed < l->n) loc->count = needed;
+        }
+        loc->key[0] = 0;
+        if (l->selected >= 0 && l->selected < l->n)
+            COPY(loc->key, row_key(&l->songs[l->selected]));
+        loc->offset = browser_page(a) ? a->browser.offset : 0;
+    }
+    loc->generation = a->library_generation;
+    COPY(loc->route, library_destination(a));
+    COPY(loc->title, a->library_title);
+    loc->sort = a->cider_view.lib_sort;
+    loc->descending = a->cider_view.lib_desc;
+    loc->favorites = a->cider_view.lib_favs_only;
+    loc->list = a->cider_view.lib_list_mode;
+    if (browser_page(a)) {
+        COPY(loc->group, a->browser.selected);
+        COPY(loc->filter, a->browser.filter);
+        loc->songs = a->browser.songs;
+        loc->collapsed = a->browser.collapsed;
+    }
+}
+
+void history_push(struct app *a, enum page page) {
+    struct controls *c = a->controls;
+    if (!c || c->restoring_history) return;
+    if (c->history_epoch != a->snapshot_epoch) history_forget_library(a);
+    remember_page(a);
+    c->restoring_rows = false;
+    bool picker = a->page == LIBRARY && a->library_kind == EDITABLE_ROWS;
+    if (!picker && c->nav == (int)LEN(c->pages) - 1) {
+        memmove(c->pages, c->pages + 1, c->nav * sizeof *c->pages);
+        memmove(c->catalog_history, c->catalog_history + 1, c->nav * sizeof *c->catalog_history);
+        memmove(c->library_history, c->library_history + 1, c->nav * sizeof *c->library_history);
+        --c->nav;
+    }
+    // A one-time playlist picker is replaced by the next destination.
+    if (!picker) ++c->nav;
+    if (c->nav < c->last)
+        memset(c->library_history + c->nav + 1, 0, (c->last - c->nav) * sizeof *c->library_history);
+    c->last = c->nav;
+    c->pages[c->nav] = page;
+    c->catalog_history[c->nav] = (struct catalog_location){0};
+    c->library_history[c->nav] = (struct library_location){0};
+}
+
+static void restore_rows(struct app *a, bool preview) {
+    if (!restoring_rows(a)) return;
+    struct controls *c = a->controls;
+    const struct library_location *loc = &c->library_history[c->nav];
+    struct list *l = &a->tabs[LIBRARY];
+    // The UI clamps offsets against each partial result. Wait for the
+    // previous extent (including filtered/grid rows), or a shorter final page.
+    bool missing = *loc->key && a->library_ids && a->library_indexed == l->n &&
+                   a->library_revision == l->revision && !*id_slot(a, loc->key);
+    if ((preview || a->next_offset || a->getting_library) && (l->n < loc->count || missing)) {
+        // A shorter live first page can replace a full preview. Avoid
+        // mistaking a layout clamp against that shorter list for input.
+        if (!preview && l->n < loc->count) {
+            l->first = 0;
+            if (browser_page(a)) a->browser.offset = 0;
+        }
+        c->restore_first = l->first;
+        c->restore_selected = l->selected;
+        c->restore_offset = browser_page(a) ? a->browser.offset : 0;
+        return;
+    }
+    if (l->n) {
+        l->first = loc->first < 0 ? 0 : loc->first < l->n ? loc->first : l->n - 1;
+        l->selected = loc->selected < 0 ? 0 : loc->selected < l->n ? loc->selected : l->n - 1;
+        // Keep repeated playlist occurrences at their original position.
+        if (*loc->key && strcmp(loc->key, row_key(&l->songs[l->selected]))) {
+            for (int i = 0; i < l->n; ++i)
+                if (!strcmp(loc->key, row_key(&l->songs[i]))) {
+                    l->selected = i;
+                    break;
+                }
+        }
+        if (browser_page(a)) a->browser.offset = loc->offset;
+    }
+    // The first live page replaces the preview, even if it is shorter.
+    c->restoring_rows = preview;
+    c->restore_first = l->first;
+    c->restore_selected = l->selected;
+    c->restore_offset = loc->offset;
+}
 void catalog_cached(struct app *a, const char *key);
 
 static void fetch_library(struct app *a) {
@@ -517,7 +693,10 @@ void catalog_cached(struct app *a, const char *key) {
     if (a->library_kind != ALL_ROWS || a->next_offset || a->tabs[LIBRARY].n ||
         strcmp(library_key(a),key) || apple_api_enabled(a)) return;
     json_t *page = snapshot_get(a,key);
-    if (page) apply_library(a,page,true);
+    if (page) {
+        apply_library(a,page,true);
+        restore_rows(a, true);
+    }
 }
 static void library_page(void *arg, json_t *page) {
     struct library_fetch request = *(struct library_fetch *)arg;
@@ -543,6 +722,10 @@ static void library_page(void *arg, json_t *page) {
     }
     if (a->playlist_editable && !playlist_session(a))
         a->playlist_editable = a->playlist_complete = false;
+    // The initial storefront can resolve while a read is in flight. The
+    // matching reply belongs to the new epoch, unlike older locations.
+    if (a->controls && a->controls->history_epoch != request.epoch) prune_library_history(a);
+    if (restoring_rows(a) && !still_waiting(a)) a->controls->restoring_rows = false;
     struct list *l = a->tabs + LIBRARY;
     int first = l->first, selected = l->selected;
     char status[sizeof a->status];
@@ -553,9 +736,31 @@ static void library_page(void *arg, json_t *page) {
         l->first = first < l->n ? first : l->n - 1;
         l->selected = selected < l->n ? selected : l->n - 1;
     }
+    if (json_is_array(get(page, "data")) && a->library_kind != LOCATE_FAVORITES)
+        restore_rows(a, false);
+}
+static void library_view(struct app *a, const struct library_location *loc) {
+    a->cider_view.lib_favs_only = loc && loc->favorites;
+    if (loc) {
+        a->cider_view.lib_sort = loc->sort;
+        a->cider_view.lib_desc = loc->descending;
+        a->cider_view.lib_list_mode = loc->list;
+    }
 }
 static void open_library(struct app *a, const char *route, const char *title, bool editable) {
+    struct controls *c = a->controls;
+    const struct library_location *loc = c && c->restoring_history ? &c->library_history[c->nav] : NULL;
+    if (!loc && (a->page != LIBRARY || strcmp(route, library_destination(a))))
+        history_push(a, LIBRARY);
     ++a->library_generation;
+    if (c) {
+        c->restoring_rows = loc && loc->count;
+        c->restore_generation = a->library_generation;
+        c->restore_first = c->restore_selected = c->restore_offset = 0;
+    }
+    library_view(a, loc);
+    a->typing = a->mini = false;
+    a->dirty = true;
     a->playlist_editable = editable;
     a->playlist_complete = false;
     a->getting_library = a->library_deferred = false;
@@ -580,6 +785,12 @@ static void open_library(struct app *a, const char *route, const char *title, bo
     // albums and tracks never needs a network request.
     if (a->library_kind == ALL_ROWS && (!strcmp(route, "genres") || !strcmp(route, "artists"))) {
         a->browser = (struct library_browser){0};
+        if (loc) {
+            COPY(a->browser.selected, loc->group);
+            COPY(a->browser.filter, loc->filter);
+            a->browser.songs = loc->songs;
+            a->browser.collapsed = loc->collapsed;
+        }
         if (a->offline || a->guest) {
             const struct list *src = a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];
             if (!list_copy(l, src)) { COPY(a->status, "Could not load this list."); return; }
@@ -613,6 +824,57 @@ static void open_library(struct app *a, const char *route, const char *title, bo
 }
 void catalog_open(struct app *a, const char *route, const char *title) {
     open_library(a, route, title, false);
+}
+
+void history_go(struct app *a, int slot) {
+    struct controls *c = a->controls;
+    int step = slot > c->nav ? 1 : -1;
+    if (c->history_epoch != a->snapshot_epoch) {
+        history_forget_library(a);
+        slot = c->nav + step;
+    }
+    // The editable playlist picker belongs to a one-time write operation.
+    // Never reopen it or resurrect the operation from history.
+    while (slot >= 0 && slot <= c->last && c->pages[slot] == LIBRARY && !*c->library_history[slot].route)
+        slot += step;
+    if (slot < 0 || slot > c->last) return;
+    enum page page = c->pages[slot];
+    const struct catalog_location *catalog = &c->catalog_history[slot];
+    const struct library_location *library = &c->library_history[slot];
+    // An artist or album detour leaves the live library untouched. Use it
+    // directly when complete. Revalidate both playlist indices and tracks.
+    bool reuse = page == LIBRARY && library->generation == a->library_generation &&
+                 !strcmp(library->route, library_destination(a)) && a->tabs[LIBRARY].n &&
+                 !a->next_offset && !a->getting_library && !a->library_deferred &&
+                 !playlist_tracks(a) && strcmp(a->library_route, "playlists");
+    if (a->offline && ((page == CATALOG && *catalog->id) ||
+                       (page == LIBRARY && !reuse && strcmp(library->route, "artists") &&
+                        strcmp(library->route, "genres") && strcmp(library->route, "recently-added") &&
+                        strcmp(library->route, "podcasts")))) {
+        COPY(a->status, "Offline mode");
+        a->dirty = true;
+        return;
+    }
+    remember_page(a);
+    if (a->page == LIBRARY && a->library_kind == EDITABLE_ROWS && c->last == c->nav) --c->last;
+    c->restoring_rows = false;
+    c->nav = slot;
+    c->restoring_history = true;
+    if (page == CATALOG && *catalog->id) {
+        catalog_show(a, catalog->id, catalog->how);
+    } else if (reuse) {
+        library_view(a, library);
+        navigate(a, LIBRARY);
+    } else if (page == LIBRARY) {
+        // Restore through the ordinary read-only path. Only a fresh click
+        // in a live playlist index can grant edit rights.
+        catalog_open(a, library->route, library->title);
+        if (!a->getting_library && a->tabs[LIBRARY].n)
+            restore_rows(a, false);
+    } else {
+        navigate(a, page);
+    }
+    c->restoring_history = false;
 }
 // Album and artist pages come from the public catalog lookup, which needs
 // no account: a song's id gives its album and artist ids, and those give
@@ -827,6 +1089,7 @@ bool catalog_expand(struct app *a, int i) {
     if (a->page != LIBRARY || i < 0 || i >= a->tabs[LIBRARY].n) return false;
     const struct song *s = &a->tabs[LIBRARY].songs[i];
     if (!s->collection[0]) return false;
+    a->tabs[LIBRARY].selected = i;
     if (*s->collection == 'r' && song_id(s->artist_id) && !a->offline) {
         catalog_show(a, s->artist_id, CATALOG_ARTIST_ID);
         COPY(a->catalog_title, s->name);

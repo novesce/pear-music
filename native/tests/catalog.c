@@ -25,11 +25,13 @@ static const unsigned char chart[] = "{\"feed\":{\"results\":[{\"id\":\"31\",\"n
 static char dir[PATH_MAX];
 
 void navigate(struct app *app, enum page page) {
-    assert(app == &a && page == CATALOG);
+    assert(app == &a && (unsigned)page < PAGES);
+    if (a.page != page || page == CATALOG) history_push(app, page);
     a.page = page;
 }
 bool fetch(struct app *app, const char *url, int request, unsigned version) {
-    assert(app == &a && request == CATALOG_LOOKUP && version && strstr(url, "lookup?id=123&entity=song"));
+    assert(app == &a && request == CATALOG_LOOKUP && version);
+    assert(strstr(url, a.catalog_mode ? "lookup?id=123&entity=song" : "lookup?id=456&entity=song"));
     return true;
 }
 bool apple_api_fetch(struct app *app, const char *url, int request, unsigned version) {
@@ -121,9 +123,11 @@ static void deliver(const char *route,unsigned offset,const char *data) {
     json_decref(obj);
 }
 static void collections(void) {
+    static struct controls controls;
     lists_close(&a);
     memset(&a,0,sizeof a);
     assert(lists_init(&a));
+    a.controls = &controls;
     browsing=true;
     struct list *l=&a.tabs[LIBRARY];
     catalog_open(&a,"favorites/albums","Favorite albums");
@@ -275,6 +279,190 @@ static const char playlists[] =
     "\"attributes\":{\"name\":\"Read only\",\"canEdit\":false}},"
     "{\"type\":\"library-playlists\",\"id\":\"p.unknown\","
     "\"attributes\":{\"name\":\"Unknown\",\"canEdit\":\"true\"}}]}";
+
+static void navigation(void) {
+    static struct controls c;
+    lists_close(&a);
+    memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
+    a.controls = &c;
+    a.page = SEARCH;
+    browsing = true;
+    direct = false;
+    struct list *l = &a.tabs[LIBRARY];
+    const char *songs = "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"One\"}},"
+                        "{\"type\":\"songs\",\"id\":\"12\",\"attributes\":{\"name\":\"Two\"}},"
+                        "{\"type\":\"songs\",\"id\":\"13\",\"attributes\":{\"name\":\"Three\"}}]}";
+    const char *albums = "{\"data\":[{\"type\":\"library-albums\",\"id\":\"l.1\",\"attributes\":{\"name\":\"A\"}},"
+                         "{\"type\":\"library-albums\",\"id\":\"l.2\",\"attributes\":{\"name\":\"B\"}}]}";
+    const char *first = "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"One\"}}],"
+                        "\"next\":\"?offset=1\"}";
+    catalog_open(&a, "songs", "All songs");
+    deliver("songs", 0, songs);
+    a.cider_view.lib_sort = CIDER_SORT_ARTIST;
+    a.cider_view.lib_desc = a.cider_view.lib_favs_only = true;
+    l->first = 1;
+    l->selected = 2;
+    catalog_open(&a, "albums", "Albums");
+    assert(!a.cider_view.lib_favs_only && c.nav == 2);
+    a.cider_view.lib_sort = CIDER_SORT_NAME;
+    a.cider_view.lib_desc = false;
+    a.cider_view.lib_list_mode = true;
+    deliver("albums", 0, albums);
+    l->first = 1;
+    assert(catalog_expand(&a, 1) && c.nav == 3);
+    deliver("albums/l.2/tracks", 0, songs);
+    history_go(&a, c.nav - 1);
+    deliver("albums", 0, albums);
+    assert(l->first == 1 && l->selected == 1 && c.nav == 2 && c.last == 3);
+    history_go(&a, c.nav - 1);
+    assert(!strcmp(a.library_title, "All songs") && a.cider_view.lib_favs_only &&
+           a.cider_view.lib_desc && !a.cider_view.lib_list_mode && a.cider_view.lib_sort == CIDER_SORT_ARTIST);
+    deliver("songs", 0, first);
+    assert(l->n == 1 && !l->first && !l->selected && c.restoring_rows);
+    deliver("songs", 1, "{\"error\":\"interrupted\"}");
+    assert(a.next_offset == 1 && !a.getting_library && c.restoring_rows);
+    refresh(&a);
+    // A new ordering moves the selected ID. The scroll model remains independent.
+    deliver("songs", 1, "{\"data\":[{\"type\":\"songs\",\"id\":\"13\",\"attributes\":{\"name\":\"Three\"}},"
+                       "{\"type\":\"songs\",\"id\":\"12\",\"attributes\":{\"name\":\"Two\"}}]}");
+    assert(l->first == 1 && l->selected == 1 && !c.restoring_rows && !callback);
+    history_go(&a, c.nav + 1);
+    assert(a.cider_view.lib_list_mode && !a.cider_view.lib_desc && !a.cider_view.lib_favs_only);
+    // Forward before the album index arrives. A late reply must not restore its cursor.
+    struct hub_reply late = {callback, callback_arg};
+    callback = NULL;
+    history_go(&a, c.nav + 1);
+    json_t *old = json_loads(albums, 0, NULL);
+    late.done(late.arg, old);
+    json_decref(old);
+    assert(c.nav == 3 && !l->n && !strcmp(a.library_title, "B"));
+    deliver("albums/l.2/tracks", 0, songs);
+    history_go(&a, c.nav - 1);
+    deliver("albums", 0, albums);
+    assert(l->selected == 1 && l->first == 1);
+    catalog_show(&a, "123", CATALOG_ARTIST_ID);
+    catalog_show(&a, "456", CATALOG_ALBUM_ID);
+    assert(c.nav == 4 && c.last == 4);
+    history_go(&a, c.nav - 1);
+    assert(a.catalog_mode && !strcmp(a.catalog_artist_id, "123") && c.nav == 3);
+    unsigned generation = a.library_generation;
+    history_go(&a, c.nav - 1);
+    assert(a.page == LIBRARY && l->selected == 1 && l->first == 1 && !callback);
+    assert(a.library_generation == generation);
+    history_go(&a, c.nav + 1);
+    assert(a.catalog_mode && c.nav == 3);
+    a.offline = true;
+    history_go(&a, c.nav + 1);
+    assert(c.nav == 3 && a.catalog_mode && !callback);
+    a.offline = false;
+    history_go(&a, c.nav + 1);
+    assert(!a.catalog_mode && c.nav == 4 && c.last == 4);
+    catalog_open(&a, "playlists", "Playlists");
+    deliver("playlists", 0, playlists);
+    assert(catalog_expand(&a, 0) && a.playlist_editable);
+    const char *repeated = "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"First\"}},"
+                           "{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"Again\"}}]}";
+    deliver("playlists/p.mine/tracks", 0, repeated);
+    assert(a.playlist_complete);
+    l->selected = 1;
+    navigate(&a, QUEUE);
+    history_go(&a, c.nav - 1);
+    assert(!a.playlist_editable && !a.playlist_complete);
+    deliver("playlists/p.mine/tracks", 0, repeated);
+    assert(!a.playlist_editable && !a.playlist_complete && l->selected == 1);
+    // The account boundary drops private routes in both directions.
+    history_go(&a, c.nav - 1);
+    deliver("playlists", 0, playlists);
+    ++a.snapshot_epoch;
+    history_forget_library(&a);
+    assert(!*a.library_route && !*a.library_title && c.nav == 3 && c.last == 4);
+    history_go(&a, c.nav - 1);
+    assert(a.page == CATALOG && !a.catalog_mode && c.nav == 2);
+    history_go(&a, c.nav - 1);
+    assert(a.catalog_mode && c.nav == 1);
+    history_go(&a, c.nav - 1);
+    assert(a.page == SEARCH && !c.nav && !callback);
+
+    catalog_open(&a, "favorites/songs", "Favorites");
+    deliver("favorite-playlists", 0, "{\"data\":[{\"type\":\"library-playlists\",\"id\":\"p.system\","
+                                    "\"attributes\":{\"name\":\"Favorite Songs\",\"canEdit\":false}}]}");
+    deliver("playlists/p.system/tracks", 0, songs);
+    l->selected = l->first = 2;
+    catalog_open(&a, "albums", "Albums");
+    deliver("albums", 0, albums);
+    history_go(&a, c.nav - 1);
+    // Resolve the logical favorite collection again instead of replaying p.system.
+    deliver("favorite-playlists", 0, "{\"data\":[{\"type\":\"library-playlists\",\"id\":\"p.new\","
+                                    "\"attributes\":{\"name\":\"Favorite Songs\",\"canEdit\":false}}]}");
+    deliver("playlists/p.new/tracks", 0, "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"One\"}},"
+                                       "{\"type\":\"songs\",\"id\":\"12\",\"attributes\":{\"name\":\"Two\"}}],"
+                                       "\"next\":\"?offset=2\"}");
+    assert(c.restoring_rows && l->n == 2);
+    l->first = l->selected = 1; // Manual navigation wins over a pending restoration.
+    deliver("playlists/p.new/tracks", 2, "{\"data\":[{\"type\":\"songs\",\"id\":\"13\","
+                                       "\"attributes\":{\"name\":\"Three\"}}]}");
+    assert(!c.restoring_rows && l->first == 1 && l->selected == 1);
+    catalog_open(&a, "editable", "Choose a playlist");
+    deliver("editable", 0, playlists);
+    navigate(&a, QUEUE);
+    assert(c.nav == 2 && c.last == 2);
+    ++a.snapshot_epoch; // Also guard a jump before the explicit reset hook.
+    history_go(&a, c.nav - 1);
+    assert(!c.nav && a.page == SEARCH && !callback);
+
+    // An ordinary Songs view need not wait for the tail of a large library.
+    a.cider_view = (struct cider_view_state){0};
+    a.tabs[FAVORITES].n = 0;
+    a.visible = 1;
+    catalog_open(&a, "songs", "Songs");
+    deliver("songs", 0, songs);
+    l->first = l->selected = 1;
+    catalog_open(&a, "podcasts", "Podcasts");
+    history_go(&a, c.nav - 1);
+    const char *two = "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"One\"}},"
+                      "{\"type\":\"songs\",\"id\":\"12\",\"attributes\":{\"name\":\"Two\",\"inFavorites\":true}}],"
+                      "\"next\":\"?offset=2\"}";
+    const char *third = "{\"data\":[{\"type\":\"songs\",\"id\":\"13\","
+                        "\"attributes\":{\"name\":\"Three\",\"inFavorites\":true}}]}";
+    deliver("songs", 0, two);
+    assert(!c.restoring_rows && l->first == 1 && l->selected == 1 && a.getting_library);
+    deliver("songs", 2, third);
+    a.cider_view.lib_favs_only = true;
+    l->selected = 2;
+    catalog_open(&a, "podcasts", "Podcasts");
+    history_go(&a, c.nav - 1);
+    deliver("songs", 0, two);
+    assert(!l->songs[0].favorite && l->songs[1].favorite && c.restoring_rows);
+    l->selected = 1; // Songs automatically skips the non-favorite first row.
+    deliver("songs", 2, third);
+    assert(l->selected == 2 && l->first == 1 && !c.restoring_rows);
+
+    // Keep the most recent 32 locations, including offline browser panes.
+    a.offline = true;
+    a.tabs[FILES].n = 3;
+    for (int i = 0; i < 40; ++i) {
+        catalog_open(&a, i % 2 ? "genres" : "artists", "Browse");
+        snprintf(a.browser.selected, sizeof a.browser.selected, "Group %d", i);
+        COPY(a.browser.filter, "Group");
+        a.browser.songs = a.browser.collapsed = true;
+        a.browser.offset = i * 40;
+        l->first = 1;
+        l->selected = 2;
+    }
+    assert(c.nav == 31 && c.last == 31 && !callback);
+    for (int i = 38; i >= 8; --i) {
+        history_go(&a, c.nav - 1);
+        char expected[32];
+        snprintf(expected, sizeof expected, "Group %d", i);
+        assert(!strcmp(a.browser.selected, expected) && !strcmp(a.browser.filter, "Group"));
+        assert(a.browser.songs && a.browser.collapsed && a.browser.offset == i * 40);
+        assert(l->first == 1 && l->selected == 2 && !callback);
+    }
+    assert(!c.nav);
+    puts("Bounded library and catalog history, pagination, account reset and offline navigation passed.");
+}
+
 static void playlist_access(void) {
     lists_close(&a);
     memset(&a, 0, sizeof a);
@@ -528,12 +716,22 @@ static void snapshots(void) {
     assert(!strcmp(a.tabs[LIBRARY].songs[199].id, "299"));
     printf("200 cached library rows ready in %.3f ms with refresh pending.\n",
            (end.tv_sec-start.tv_sec)*1e3+(end.tv_nsec-start.tv_nsec)*1e-6);
+    // Going back while the first live request is still out can reuse the
+    // disk preview and coalesce the read, without consuming the live restore.
+    static struct controls prefs;
+    a.controls = &prefs;
+    prefs.history_epoch = a.snapshot_epoch;
+    a.tabs[LIBRARY].first = 130;
+    a.tabs[LIBRARY].selected = 185;
+    catalog_open(&a, "podcasts", "Podcasts");
+    history_go(&a, prefs.nav - 1);
+    assert(a.getting_library && prefs.restoring_rows && a.tabs[LIBRARY].n == 200);
+    assert(a.tabs[LIBRARY].first == 130 && a.tabs[LIBRARY].selected == 185);
     deliver("songs",0,"{\"data\":[]}");
-    assert(!disk_event() && !a.tabs[LIBRARY].n);
+    assert(!disk_event() && !a.tabs[LIBRARY].n && !prefs.restoring_rows);
+    assert(!a.tabs[LIBRARY].first && !a.tabs[LIBRARY].selected);
     json_decref(full);
     snapshots_close(&a);
-    static struct controls prefs;
-    a.controls=&prefs;
     prefs.view.no_history=true;
     snapshots_open(&a,dir,"th");
     assert(access("pages-v1/songs.json",F_OK));
@@ -617,6 +815,7 @@ int main(void) {
     received(&a, -2, 1, (const unsigned char *)"{\"results\":[]}", 14);
     assert(!a.play_first && !a.tabs[SEARCH].n);
     collections();
+    navigation();
     playlist_access();
     favorite_flags();
     puts("Live playlist permissions, duplicate positions, incomplete refresh and stale replies passed.");

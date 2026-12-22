@@ -196,6 +196,21 @@ static void timers(struct ring *r)
     close(fd);
 }
 
+// Settings and library saves can open another ring on the pinned UI thread.
+static void nested_ring(int cpu)
+{
+    cpu_set_t before = {0}, after = {0};
+    assert(!sched_getaffinity(0, sizeof before, &before));
+    if (cpu < 0 || CPU_COUNT(&before) != 1) return;
+    struct ring *nested = ring_open(false);
+    assert(nested && ring_ui_cpu(nested) == cpu && ring_sq_cpu(nested) == -1);
+    assert(!ring_pin_worker(nested));
+    assert(!sched_getaffinity(0, sizeof after, &after) && CPU_EQUAL(&before, &after));
+    assert(ring_defer(nested, 0) && event(nested, 0, false) == 0);
+    ring_close(nested);
+    assert(!sched_getaffinity(0, sizeof after, &after) && CPU_EQUAL(&before, &after));
+}
+
 int main(void)
 {
     cpu_set_t original = {0}, after = {0};
@@ -206,7 +221,12 @@ int main(void)
         printf("UI %d, SQ %d\n", ring_ui_cpu(r), ring_sq_cpu(r));
         if (ring_ui_cpu(r) >= 0) assert(CPU_ISSET((unsigned)ring_ui_cpu(r), &original));
         if (ring_sq_cpu(r) >= 0) assert(CPU_ISSET((unsigned)ring_sq_cpu(r), &original));
+        nested_ring(ring_ui_cpu(r));
         assert(!ring_pin_worker(r));
+        assert(!sched_getaffinity(0, sizeof after, &after));
+        cpu_set_t allowed;
+        CPU_AND(&allowed, &after, &original);
+        assert(CPU_COUNT(&after) && CPU_EQUAL(&allowed, &after));
         assert(!ring_pin_ui(r));
         files(r);
         creation(r);

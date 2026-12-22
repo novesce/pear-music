@@ -77,7 +77,7 @@ struct cider_nav_spec {
     enum cider_nav_kind kind;
     int target;
     const char *route;
-    const char *shortcut;
+    int command;
 };
 
 // Per-view UI state embedded directly in struct app (zero heap allocation).
@@ -112,27 +112,27 @@ struct cider_search_sections {
 #if defined(PEAR_CIDER_VIEWS_NAV_TABLE) && !defined(PEAR_CIDER_VIEWS_NAV_TABLE_DONE)
 #define PEAR_CIDER_VIEWS_NAV_TABLE_DONE
 static const struct cider_nav_spec cider_nav_items[CIDER_NAV_ITEM_COUNT] = {
-    {CIDER_NAV_HOME, 0, "Home", ICON_COMPASS, CIDER_NAV_TAB, DISCOVER, "", "Ctrl+H"},
-    {CIDER_NAV_NEW, 0, "New", ICON_CHART, CIDER_NAV_TAB, TOP, "", "Ctrl+N"},
-    {CIDER_NAV_RADIO, 0, "Radio", ICON_RADIO, CIDER_NAV_TAB, RADIO, "", ""},
-    {CIDER_NAV_CONCERTS, 0, "Concerts", ICON_SPARKLE, CIDER_NAV_TAB, CONCERTS, "", ""},
-    {CIDER_NAV_VIDEOS, 0, "Videos", ICON_VIDEO, CIDER_NAV_TAB, VIDEOS, "", ""},
-    {CIDER_NAV_RECENTLY_ADDED, 1, "Recently Added", ICON_HISTORY, CIDER_NAV_LIBRARY, LIBRARY, "recently-added", "Ctrl+1"},
-    {CIDER_NAV_SONGS, 1, "Songs", ICON_MUSIC, CIDER_NAV_LIBRARY, LIBRARY, "songs", "Ctrl+2"},
-    {CIDER_NAV_ALBUMS, 1, "Albums", ICON_LIST, CIDER_NAV_LIBRARY, LIBRARY, "albums", "Ctrl+3"},
-    {CIDER_NAV_ARTISTS, 1, "Artists", ICON_USER, CIDER_NAV_LIBRARY, LIBRARY, "artists", "Ctrl+4"},
-    {CIDER_NAV_GENRES, 1, "Genres", ICON_SOUND, CIDER_NAV_LIBRARY, LIBRARY, "genres", ""},
-    {CIDER_NAV_PODCASTS, 1, "Podcasts", ICON_GLOBE, CIDER_NAV_LIBRARY, LIBRARY, "podcasts", ""},
-    {CIDER_NAV_DOWNLOADS, 1, "Downloads", ICON_DOWNLOAD, CIDER_NAV_TAB, FILES, "", ""},
-    {CIDER_NAV_HISTORY, 1, "History", ICON_TIMER, CIDER_NAV_TAB, HISTORY, "", ""},
-    {CIDER_NAV_CREATE_PL, 2, "Create New", ICON_PLUS, CIDER_NAV_COMMAND, CMD_ADD, "", ""},
-    {CIDER_NAV_ALL_PLAYLISTS, 2, "All Playlists", ICON_QUEUE, CIDER_NAV_LIBRARY, LIBRARY, "playlists", ""},
-    {CIDER_NAV_FAV_SONGS, 2, "Favourite Songs", ICON_STAR, CIDER_NAV_TAB, FAVORITES, "", ""},
+    {CIDER_NAV_HOME, 0, "Home", ICON_COMPASS, CIDER_NAV_TAB, DISCOVER, "", CMD_HOME},
+    {CIDER_NAV_NEW, 0, "New", ICON_CHART, CIDER_NAV_TAB, TOP, "", CMD_CHART},
+    {CIDER_NAV_RADIO, 0, "Radio", ICON_RADIO, CIDER_NAV_TAB, RADIO, "", CMD_RADIO},
+    {CIDER_NAV_CONCERTS, 0, "Concerts", ICON_SPARKLE, CIDER_NAV_TAB, CONCERTS, "", -1},
+    {CIDER_NAV_VIDEOS, 0, "Videos", ICON_VIDEO, CIDER_NAV_TAB, VIDEOS, "", CMD_VIDEOS},
+    {CIDER_NAV_RECENTLY_ADDED, 1, "Recently Added", ICON_HISTORY, CIDER_NAV_LIBRARY, LIBRARY, "recently-added", -1},
+    {CIDER_NAV_SONGS, 1, "Songs", ICON_MUSIC, CIDER_NAV_LIBRARY, LIBRARY, "songs", CMD_WEB},
+    {CIDER_NAV_ALBUMS, 1, "Albums", ICON_LIST, CIDER_NAV_LIBRARY, LIBRARY, "albums", CMD_ALBUMS},
+    {CIDER_NAV_ARTISTS, 1, "Artists", ICON_USER, CIDER_NAV_LIBRARY, LIBRARY, "artists", CMD_ARTISTS},
+    {CIDER_NAV_GENRES, 1, "Genres", ICON_SOUND, CIDER_NAV_LIBRARY, LIBRARY, "genres", -1},
+    {CIDER_NAV_PODCASTS, 1, "Podcasts", ICON_GLOBE, CIDER_NAV_LIBRARY, LIBRARY, "podcasts", -1},
+    {CIDER_NAV_DOWNLOADS, 1, "Downloads", ICON_DOWNLOAD, CIDER_NAV_TAB, FILES, "", CMD_DOWNLOADS},
+    {CIDER_NAV_HISTORY, 1, "History", ICON_TIMER, CIDER_NAV_TAB, HISTORY, "", CMD_HISTORY},
+    {CIDER_NAV_CREATE_PL, 2, "Create New", ICON_PLUS, CIDER_NAV_COMMAND, CMD_ADD, "", CMD_ADD},
+    {CIDER_NAV_ALL_PLAYLISTS, 2, "All Playlists", ICON_QUEUE, CIDER_NAV_LIBRARY, LIBRARY, "playlists", CMD_APPLELISTS},
+    {CIDER_NAV_FAV_SONGS, 2, "Favourite Songs", ICON_STAR, CIDER_NAV_TAB, FAVORITES, "", CMD_FAVORITES},
 };
 #endif // PEAR_CIDER_VIEWS_NAV_TABLE
 
-#if defined(PEAR_CIDER_VIEWS_LOGIC) && !defined(PEAR_CIDER_VIEWS_LOGIC_DONE)
-#define PEAR_CIDER_VIEWS_LOGIC_DONE
+#if (defined(PEAR_CIDER_VIEWS_LOGIC) || defined(PEAR_SONG_ORDER)) && !defined(PEAR_SONG_ORDER_DONE)
+#define PEAR_SONG_ORDER_DONE
 static inline bool cider_is_fav(const struct song *s) {
     return s && (s->favorite || s->local_favorite);
 }
@@ -165,7 +165,7 @@ static int cider_cmp_index(const void *x, const void *y, void *ctx) {
     int d = cider_cmp_songs(&o->list->songs[i], &o->list->songs[j], o->key);
     return d ? (o->desc ? -d : d) : i - j;
 }
-static int cider_filter_sort_list(const struct list *l, bool favs_only, int sort_by,
+static inline int cider_filter_sort_list(const struct list *l, bool favs_only, int sort_by,
                                   bool desc, int *out_idx, int max_out) {
     if (!l || !out_idx || max_out <= 0) return 0;
     int n = 0;
@@ -185,6 +185,10 @@ static int cider_filter_sort_list(const struct list *l, bool favs_only, int sort
     return n;
 }
 
+#endif
+
+#if defined(PEAR_CIDER_VIEWS_LOGIC) && !defined(PEAR_CIDER_VIEWS_LOGIC_DONE)
+#define PEAR_CIDER_VIEWS_LOGIC_DONE
 static inline void cider_copy_str(char *dst, size_t cap, const char *src) {
     if (!dst || !cap) return;
     if (!src) { dst[0] = 0; return; }

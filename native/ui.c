@@ -14,7 +14,10 @@
 #include "scroll.h"
 #include "library.h"
 #include "queue.h"
+#include "song_order.h"
+#include "queue_drawer.h"
 #include "lyrics.h"
+#include "translate.h"
 #include "editorial.h"
 #include "pages.h"
 #include "library_browser.h"
@@ -95,11 +98,7 @@ struct library_layout {
 };
 struct graphics {
     struct library_layout library;
-    struct {
-        unsigned revision;
-        int start, count;
-        double seconds;
-    } queue_eta;
+    struct queue_drawer drawer;
     int clip_top, clip_bottom;
     int hub_offset[HUB_COUNT];
     bool hub_reverse[HUB_COUNT];
@@ -3383,6 +3382,7 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
 static void lay_out(struct app *a, int width, int size, int line, int gap) {
     int n = lyrics_count(a);
     const char *credit = lyrics_credit(a);
+    bool local_translation = translated_current(a);
     const struct preferences *pv = &a->controls->view;
     uint64_t ckey = 1469598103934665603ull ^ (uint64_t)n;
     for (int i = 0; i < n; i++) {
@@ -3395,7 +3395,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         for (const char *p = lyrics_background(a, i); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
         for (const char *p = lyrics_romanized(a, i, false); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
         for (const char *p = lyrics_romanized(a, i, true); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
-        for (const char *p = lyrics_translation(a, i); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
+        for (const char *p = translated_line(a, i); *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
     }
     for (const char *p = credit; *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
 
@@ -3406,7 +3406,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     key = (key ^ (uint64_t)(pv->drop_sung | pv->join_words << 1 | pv->syllable_pace << 4 |
                             pv->lyric_style << 5 | pv->roman_display << 7 | pv->no_bg_pop << 9 |
-                            pv->cider_parens_bg << 10 | pv->cider_lyrics_translate << 11 |
+                            pv->cider_parens_bg << 10 | (pv->cider_lyrics_translate || local_translation) << 11 |
                             pv->cider_lyrics_dual << 12)) * 1099511628211ull;
     if (key == lay.key && lay.count == n) return;
     bool content_changed = (ckey != lay.content_key || n != lay.count);
@@ -3445,7 +3445,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         const char *s = (pv->roman_display == SL_ROMAN_REPLACE && *roman_s) ? roman_s : raw_s;
         // Translations show under each line, or alone in its place when
         // dual-language display is off.
-        const char *trans_s = pv->cider_lyrics_translate ? lyrics_translation(a, i) : "";
+        const char *trans_s = (pv->cider_lyrics_translate || local_translation) ? translated_line(a, i) : "";
         bool translated = *trans_s && !pv->cider_lyrics_dual;
         if (translated) s = trans_s, trans_s = "";
         int lead_idx = lay.verses;
@@ -5328,13 +5328,23 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
     g->clip_bottom = saved_bottom;
     return moving;
 }
+struct queue_drawer *queue_drawer_at(const struct app *a, int x, int y) {
+    return a->ui && queue_drawer_contains(&a->ui->drawer, a, x, y) ? &a->ui->drawer : NULL;
+}
+
 // Cider-inspired right-hand docked Playing Next queue drawer fused with Japanese Editorial + Liquid Glass.
 static void queue_panel(struct app *a, int w, int h) {
     const struct preferences *p = &a->controls->view;
+    struct graphics *g = a->ui;
+    struct queue_drawer *d = &g->drawer;
+    const struct list *q = &a->tabs[QUEUE];
+    bool active = queue_active(a);
     int pw = queue_drawer_width(w);
     int px = w - 12 - pw;
     int py = (!a->decorated && !controls_left(a)) ? 62 : 12;
     int ph = h - side_foot_reserve(a) - py;
+    d->bounds = (struct hit){px, py, pw, ph, PANEL_BLOCK, 0};
+    reg(a, px, py, pw, ph, PANEL_BLOCK, 0);
     if (!cider_stage_mode(a)) {
         int r = cider_glass_only(a) ? matte_panel(a, px, py, pw, ph, 10, SIDE_FILL)
                                     : glass(a, px, py, pw, ph, 16, SIDE_FILL);
@@ -5350,10 +5360,17 @@ static void queue_panel(struct app *a, int w, int h) {
     tool(a, lx + 58, y + 17, ICON_SHUFFLE, a->shuffle ? LIME : GRAY, SHUFFLE, 0);
     tool(a, lx + 94, y + 17, ICON_REPEAT, a->repeat ? LIME : GRAY, REPEAT, 0);
     tool(a, lx + 130, y + 17, ICON_PLAY, p->autoplay ? LIME : GRAY, PREF_ACTION, PR_AUTOPLAY);
-    tool(a, lx + lw - 20, y + 17, ICON_CLOSE, GRAY, CLEAR_QUEUE, 0);
+    bool clear = q->n > (active ? 1 : 0);
+    if (queue_can_undo(a)) {
+        // The narrowest strip is 220 px. Leave the play and clear hits intact.
+        int ux = lx + lw - (clear ? 73 : 38);
+        feedback(a, UNDO_QUEUE, 0, ux, y + 1, 36, 32, 6);
+        text(a, ux + 3, y + 21, 32, 11, LIME, "Undo", true);
+        reg(a, ux, y + 1, 36, 32, UNDO_QUEUE, 0);
+    }
+    if (clear) tool(a, lx + lw - 20, y + 17, ICON_CLOSE, GRAY, CLEAR_QUEUE, 0);
     y += 44;
-    const struct list *q = &a->tabs[QUEUE];
-    int start = queue_active(a) ? a->queue_index + 1 : 0;
+    int start = active ? a->queue_index + 1 : 0;
     int remaining = q->n - start;
     if (a->have_song) {
         art(a, &a->current, lx, y + 4, 48, 0);
@@ -5363,54 +5380,53 @@ static void queue_panel(struct app *a, int w, int h) {
         reg(a, lx, y, lw, 54, COMMAND, CMD_DETAILS);
         y += 66;
     }
-    int foot_y = py + ph - 42;
-    int previous = -1;
-    int i = start;
-    for (; i < q->n; i++) {
-        int kind = a->queued[i];
-        if (y + 46 + (kind == previous ? 0 : 30) > foot_y - 8) break;
-        if (kind != previous) {
+    int foot_y = py + ph - 42, top = y, bottom = foot_y - 8;
+    queue_drawer_index(d, a, start);
+    int offset = queue_drawer_offset(d, a, top, bottom);
+    int first = queue_drawer_first(d, q, offset, &y);
+    // The gap can change underneath a stationary pointer during a glide.
+    bool dropping = a->drop.dragging && a->controls->sheet == HIDDEN &&
+                    a->drop.x >= lx && a->drop.x < lx + lw && a->drop.y >= top && a->drop.y < foot_y;
+    int end = top + d->height - offset;
+    if (dropping) a->drop.before = a->drop.y >= end ? q->n : -1;
+    g->clip_top = top;
+    g->clip_bottom = bottom;
+    for (int i = first; i < q->n && y < bottom; ++i) {
+        if (queue_drawer_heading(a, start, i)) {
+            int kind = a->queued[i];
             const char *section = kind == Q_REQUEST ? "Playing next" : kind == Q_AFTER ? "After this list" :
                                   kind == Q_AUTO ? "Autoplay" : "From this list";
             rule_h(a, lx, y, lw, RULE_SOFT);
             text(a, lx + 2, y + 20, lw - 4, 12, kind == Q_REQUEST ? LIME : GRAY, section, true);
-            y += 30;
-            previous = kind;
+            y += DRAWER_HEADING;
+            if (y >= bottom) break;
         }
         const struct song *s = &q->songs[i];
-        feedback(a, QUEUE_ROW, i, lx, y, lw, 46, 7);
+        feedback(a, QUEUE_ROW, i, lx, y, lw, DRAWER_ROW, 7);
         art(a, s, lx + 3, y + 5, 36, i);
         text(a, lx + 49, y + 20, lw - 68, 13, WHITE, s->name, true);
         text(a, lx + 49, y + 36, lw - 68, 11, GRAY, s->artist, false);
         for (int k = -1; k <= 1; k++)
             rule_h(a, lx + lw - 14, y + 23 + k * 4, 11, RULE_STRONG);
-        reg(a, lx, y, lw, 46, QUEUE_ROW, i);
-        y += 46;
+        reg(a, lx, y, lw, DRAWER_ROW, QUEUE_ROW, i);
+        if (dropping && a->drop.y >= y && a->drop.y < y + DRAWER_ROW && a->drop.y < bottom)
+            a->drop.before = i + (a->drop.y >= y + DRAWER_ROW / 2);
+        y += DRAWER_ROW;
     }
     if (!remaining) {
         text(a, lx + 2, y + 32, lw - 4, 15, WHITE, "Your queue is empty", true);
         text(a, lx + 2, y + 54, lw - 4, 12, GRAY, "Drag a song here to play it next.", false);
-    } else if (i < q->n && y + 20 < foot_y) {
-        char more[48];
-        snprintf(more, sizeof more, "Show all %d tracks", remaining);
-        text(a, lx + 2, y + 16, lw - 4, 12, LIME, more, true);
     }
-    if (y < foot_y) reg(a, lx, y, lw, foot_y - y, QUEUE_END, q->n);
+    g->clip_top = g->clip_bottom = 0;
+    if (d->scroll.limit) {
+        int height = bottom - top;
+        int thumb = clamp((int64_t)height * height / d->height, 24, height);
+        thumb_bar(a, lx + lw + 2, top, height, thumb, offset, d->scroll.limit, 2, EDGE);
+    }
+    if (end < foot_y) reg(a, lx, end, lw, foot_y - end, QUEUE_END, q->n);
     double seconds = a->have_song ? fmax(0, a->duration - a->position) : 0;
-    // A long queue must not trigger a linear scan on every scroll frame.
-    struct graphics *g = a->ui;
-    if (g->queue_eta.revision != q->revision || g->queue_eta.start != start || g->queue_eta.count != q->n) {
-        g->queue_eta.revision = q->revision;
-        g->queue_eta.start = start;
-        g->queue_eta.count = q->n;
-        g->queue_eta.seconds = 0;
-        for (int k = start; k < q->n; k++) {
-            if (q->songs[k].duration <= 0) { g->queue_eta.seconds = -1; break; }
-            g->queue_eta.seconds += q->songs[k].duration;
-        }
-    }
-    bool known = (!a->have_song || a->duration > 0) && g->queue_eta.seconds >= 0;
-    seconds += g->queue_eta.seconds;
+    bool known = (!a->have_song || a->duration > 0) && d->seconds >= 0;
+    seconds += d->seconds;
     rule_h(a, lx, foot_y - 6, lw, RULE_SOFT);
     char eta[80];
     int used = snprintf(eta, sizeof eta, "%d track%s", remaining, remaining == 1 ? "" : "s");
@@ -5448,6 +5464,11 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
 
     if (lyric_column(a, x + pad, y + 50, width - 2 * pad, height - 58, size, false, true) && a->motion)
         a->motion->next = true;
+    if (a->translating || translated_current(a))
+        text(a, x + pad, y + 32, width - pad - 145, 12, GRAY,
+             a->translating ? "Translating…" : a->translated.language, false);
+    tool(a, x + width - 118, y + 27, ICON_GLOBE, a->translating || translated_current(a) ? LIME : GRAY,
+         OPEN_PANEL, LYRIC_TRANSLATE);
     tool(a, x + width - 76, y + 27, ICON_MIC, a->controls->view.cider_vocal_cancel ? LIME : GRAY,
          PREF_ACTION, PR_CO_VOCAL_CANCEL);
     tool(a, x + width - 34, y + 27, ICON_MORE, GRAY, OPEN_PANEL, LYRIC_MENU);
@@ -5579,6 +5600,8 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
             if (keyed[i].page == h.data) cmd = keyed[i].cmd;
         break;
     }
+    case UNDO_QUEUE: name = "Undo queue edit", *keys = "Ctrl+Z"; break;
+    case CLEAR_QUEUE: name = "Clear queue"; break;
     case SHOW_PLAYLIST:
         name = playlist_name(a, h.data);
         break;
@@ -5619,7 +5642,9 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
     case SHUFFLE_PLAY: name = "Shuffle and play"; break;
     case TRACK_MENU: name = "More options"; break;
     case OPEN_PANEL:
-        name = h.data == TIMER ? "Sleep timer" : h.data == BROWSER_OPTIONS ? "More options" : NULL;
+        name = h.data == TIMER ? "Sleep timer" : h.data == BROWSER_OPTIONS ? "More options" :
+               h.data == LYRIC_TRANSLATE ? "Translate lyrics with local Ollama" :
+               h.data == LYRIC_MENU ? "Lyrics options" : NULL;
         break;
     case SONG_ARTIST: name = "Go to artist"; break;
     case SONG_ALBUM: name = "Go to album"; break;
@@ -5637,7 +5662,7 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
     case SIDE_NAV:
         if (h.data >= 0 && h.data < CIDER_NAV_ITEM_COUNT) {
             name = cider_nav_items[h.data].label;
-            *keys = cider_nav_items[h.data].shortcut;
+            cmd = cider_nav_items[h.data].command;
         }
         break;
     case CIDER_VIEW_OP:
@@ -5895,8 +5920,11 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     for (int n = offset / 48; n < length && n * 48 < offset + shown * 48; n++) {
         int top = y + head + 48 * n - offset;
         if (words) {
-            text(a, x + 30, top + 31, panel - 60, n == cue ? 21 : 17,
-                 n == cue ? WHITE : GRAY, lyrics_text(a, n), n == cue);
+            const char *tr = (translated_current(a) || c->view.cider_lyrics_translate) ? translated_line(a, n) : "";
+            bool dual = *tr && c->view.cider_lyrics_dual;
+            text(a, x + 30, top + (dual ? 19 : 31), panel - 60, dual ? 16 : n == cue ? 21 : 17,
+                 n == cue ? WHITE : GRAY, *tr && !dual ? tr : lyrics_text(a, n), n == cue);
+            if (dual) text(a, x + 30, top + 38, panel - 60, 13, GRAY, tr, false);
             reg(a, x + 24, top, panel - 48, 46, LYRICS_LINE, n);
             continue;
         }
@@ -6210,7 +6238,7 @@ static void collection(struct app *a, int x, int end, int h) {
     }
 }
 // Index the model once per change, then draw only visible rows on scroll.
-enum { INDEX_GRID = 1, INDEX_TABLE, INDEX_BROWSER };
+enum { INDEX_GRID = 1, INDEX_BROWSER };
 static bool reindex(struct app *a, int mode) {
     struct library_layout *cache = &a->ui->library;
     const struct list *l = a->tabs + a->page;
@@ -6219,6 +6247,7 @@ static bool reindex(struct app *a, int mode) {
         cache->mode == mode && cache->key == key && !strcmp(cache->route, a->library_route) &&
         !strcmp(cache->filter, a->browser.filter) && !strcmp(cache->selected, a->browser.selected))
         return false;
+    a->song_table.source = NULL; // Grid and browser use the same list workspace.
     cache->source = l;
     cache->revision = l->revision;
     cache->rows = l->n;
@@ -6385,10 +6414,8 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[a->page];
     int w = end - x, bottom = top_lcd_mode(a) ? h - 12 : h - (foot_reserve(a) + 20);
     int *order = l->work;
-    if (reindex(a, INDEX_TABLE))
-        a->ui->library.count = cider_filter_sort_list(l, a->cider_view.lib_favs_only, a->cider_view.lib_sort,
-                                                       a->cider_view.lib_desc, order, l->n);
-    int n = a->ui->library.count;
+    a->ui->library.source = NULL;
+    int n = song_table_rows(a);
     // Column geometry matching Cider's Songs table (responsive to width)
     bool show_rel = w >= 660;
     bool show_gen = w >= 790;
@@ -6457,6 +6484,8 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
             if (active) {
                 box(a, x - 6, ry, w + 12, stride - 1, 2, (LIME & 0xffffffu) | 28u << 24);
                 box(a, x - 6, ry + 5, 2, stride - 11, 0, LIME);
+            } else if (idx == l->selected) {
+                box(a, x - 6, ry, w + 12, stride - 1, 2, PAINT(TEXT_INK, 20));
             } else if (row_i & 1) {
                 box(a, x - 6, ry, w + 12, stride - 1, 0, PAINT(TEXT_INK, 7));
             }
@@ -6666,7 +6695,24 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
     }
 }
 
+static int browser_label_text(struct app *a, int x, int baseline, int width, int px, uint32_t color,
+                              struct browser_label label, bool bold) {
+    if (label.title) {
+        text(a, x, baseline + 8, width, 12, GRAY, label.title, false);
+        baseline -= 10;
+    }
+    return text(a, x, baseline, width, px, color, label.name, bold);
+}
+
+// Only the index passes browser_name to text. Give that label both lines
+// inside the existing hit area and leave ordinary strings on the usual path.
+#define browser_name browser_filter
+#define text(a, x, y, w, px, color, label, bold)                                                         \
+    _Generic((label), struct browser_label: browser_label_text, default: text)(                           \
+        a, x, y, w, px, color, label, bold)
 #include "library_browser_view.h"
+#undef text
+#undef browser_name
 
 static void tracks(struct app *a, int x, int end, int h) {
     if (browser_page(a)) {
@@ -6707,6 +6753,9 @@ static void tracks(struct app *a, int x, int end, int h) {
     if (a->page == PLAYLISTS && playlist_active(a) >= 0) title = playlist_name(a, playlist_active(a));
     int tw = w - 152;
     if (a->page == LIBRARY) tw -= 125;
+    bool undo = a->page == QUEUE && queue_can_undo(a);
+    bool clear = a->page == QUEUE && l->n > (queue_active(a) ? 1 : 0);
+    if (undo && clear) tw -= w < 408 ? 42 : 82;
     accent_bar(a, x, 92, 64);
     text(a, x, 135, tw, a->controls->view.small_titles ? 28 : tw < 320 ? 31 : 43, WHITE, title, true);
     rule_h(a, x - 7, 144, w + 14, RULE_SOFT);
@@ -6731,7 +6780,13 @@ static void tracks(struct app *a, int x, int end, int h) {
         pill(a, end - 119, 102, 119, "Playlists", PLAYLIST_LIST, 0);
         break;
     case QUEUE:
-        pill(a, end - 118, 102, 118, "Clear queue", CLEAR_QUEUE, 0);
+        if (clear) pill(a, end - 118, 102, 118, "Clear queue", CLEAR_QUEUE, 0);
+        if (undo) {
+            if (clear && w < 408)
+                tool(a, end - 145, 119, ICON_LEFT, WHITE, UNDO_QUEUE, 0);
+            else
+                pill(a, end - (clear ? 200 : 74), 102, 74, "Undo", UNDO_QUEUE, 0);
+        }
         break;
     case FILES:
         pill(a, end - 124, 102, 124, "Add music", OPEN_PANEL, FILE_MENU);
@@ -7212,6 +7267,7 @@ static void pick_accent(struct app *a) {
 void compose(struct app *a) {
     frame_clock_ready = false;
     lyrics_col_drawn = false;
+    a->ui->drawer.bounds.w = 0;
     if (moving_menu(a)) {
         a->ui->menu.refresh |= a->dirty || a->progress_dirty;
         a->nhits = 0;

@@ -170,9 +170,11 @@ void raster_rows(raster_fn *fn, void *ctx, int rows, size_t row_bytes) {
         fn(ctx, 0, rows);
         return;
     }
-    // A few chunks per thread even out rows of different cost.
+    // Overlay replay already groups 32 scanlines per row. A shelf of new
+    // covers can make just a few of those bands expensive. Claim large
+    // rows individually, keeping ordinary rows and copy blocks grouped.
     int chunk = rows / (int)((pool.helpers + 1) * 3);
-    if (chunk < 1) chunk = 1;
+    if (chunk < 1 || row_bytes > BLOCK) chunk = 1;
     pool.fn = fn;
     pool.ctx = ctx;
     pool.rows = rows;

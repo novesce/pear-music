@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "firefox.h"
 #include "queue.h"
+#include "song_order.h"
 #include "studio.h"
 #include "download.h"
 #include "spicy_lyrics.h"
@@ -33,6 +34,8 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
         COPY(a->status, "Open this collection to choose a track.");
         return;
     }
+    int row = p == a->page && song_table_shown(a) ? song_table_position(a, i) : i;
+    if (i >= 0 && row < 0) return;
     if (!queue_can_start(a, p)) {
         COPY(a->status, "Queue full. Remove a song first.");
         return;
@@ -83,8 +86,8 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
         struct list *l = a->tabs + p;
         queue_start(a, p, i);
         l->selected = i;
-        if (!(p == LIBRARY && browser_page(a)) && (i < l->first || i >= l->first + a->visible))
-            l->first = i;
+        if (!(p == LIBRARY && browser_page(a)) && (row < l->first || row >= l->first + a->visible))
+            l->first = row;
     }
     a->started = false;
     a->current = *s;
@@ -142,6 +145,7 @@ bool player_flac(struct app *a, const struct song *song, int fd) {
         a->have_song = false;
         return false;
     }
+    queue_forget_undo(a);
     a->current = snapshot;
     a->duration = snapshot.duration;
     a->started = false;
@@ -150,6 +154,7 @@ bool player_flac(struct app *a, const struct song *song, int fd) {
     return true;
 }
 void player_stop(struct app *a) {
+    queue_forget_undo(a);
     cancel_resume(a);
     download_cancel_pending_play(a);
     if (a->studio) pear_transition(a, 0);

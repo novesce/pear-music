@@ -13,10 +13,13 @@
 #include <time.h>
 #include "library.h"
 #include "lyrics.h"
+#include "translate.h"
 #include "lyric_timeline.h"
 #include "spicy_lyrics.h"
 #include "songinfo.h"
 #include "queue.h"
+#include "song_order.h"
+#include "queue_drawer.h"
 #include "shm.h"
 #include "x11.h"
 #include "discord.h"
@@ -88,6 +91,7 @@ struct scroll_input {
     int unit, speed;
     enum page page;
     enum sheet sheet;
+    struct queue_drawer *drawer; // owner of fractional input and the eventual finger lift
     struct scroll_history history; // recent finger motion, for the fling on lift
     bool holding, scrolled;        // fingers rest on the touchpad; they moved since
 };
@@ -244,6 +248,9 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case QUEUE_ROW:
         player_select_from(a, QUEUE, h.data);
         break;
+    case UNDO_QUEUE:
+        if (queue_can_undo(a)) queue_undo(a);
+        break;
     case QUEUE_END:
         navigate(a, QUEUE);
         break;
@@ -255,11 +262,12 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         if (!cloud_pick(a, h.data) && !catalog_expand(a, h.data)) player_select(a, h.data);
         break;
     case SHUFFLE_PLAY: {
-        // Shuffle the whole list, starting anywhere in it.
-        int count = a->tabs[a->page].n;
+        bool table = song_table_shown(a);
+        int count = table ? song_table_rows(a) : a->tabs[a->page].n;
         if (count <= 0) break;
         if (!a->shuffle) player_action(a, SHUFFLE, 0);
         int i = (int)queue_random(a, (unsigned)count);
+        if (table) i = a->tabs[a->page].work[i];
         if (!cloud_pick(a, i) && !catalog_expand(a, i)) player_select(a, i);
         break;
     }
@@ -347,7 +355,6 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
             if (it->kind == CIDER_NAV_TAB) {
                 navigate(a, (enum page)it->target);
             } else if (it->kind == CIDER_NAV_LIBRARY) {
-                a->cider_view.lib_favs_only = false;
                 catalog_open(a, it->route, it->label);
             } else if (it->kind == CIDER_NAV_COMMAND) {
                 command(a, it->target);
@@ -400,6 +407,12 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
                 }
             }
             break;
+        }
+        if (h.data < 20 && song_table_shown(a)) {
+            struct list *table = &a->tabs[a->page];
+            table->selected = song_table_rows(a) ? table->work[0] : 0;
+            table->first = 0;
+            if (a->scroller) *a->scroller = (struct scroll_motion){0};
         }
         break;
     case EDITORIAL_ITEM:
@@ -623,13 +636,21 @@ static void clear_cursor(struct view *v) {
     v->cursor_device = NULL;
     v->cursor_shape = 0;
 }
+static struct queue_drawer *pointer_drawer(const struct view *v) {
+    const struct app *a = v->a;
+    return v->inside ? queue_drawer_at(a, ui_coord(a, v->x), ui_coord(a, v->y)) : NULL;
+}
 static int queue_gap(const struct view *v) {
     const struct app *a = v->a;
     if (!v->inside || a->controls->sheet != HIDDEN ||
         (a->drop.page != QUEUE && a->drop.page != a->page)) return -1;
     struct hit h = hit_at(v);
     int gap;
-    if (h.action == QUEUE_ROW || (a->page == QUEUE && h.action == ROW))
+    if (h.action == QUEUE_ROW) {
+        struct queue_drawer *drawer = pointer_drawer(v);
+        if (!drawer) return -1;
+        gap = queue_drawer_gap(drawer, h, ui_coord(a, v->y));
+    } else if (a->page == QUEUE && h.action == ROW)
         gap = h.data + (ui_coord(a, v->y) >= h.y + h.h / 2);
     else if (h.action == QUEUE_END || (h.action == TAB && h.data == QUEUE))
         gap = a->tabs[QUEUE].n;
@@ -796,7 +817,8 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     }
     // A press while a list coasts only stops it: the row under the pointer
     // is moving and was not the one aimed at.
-    if (scroll_press(v->a, motion_ms())) {
+    struct queue_drawer *drawer = pointer_drawer(v);
+    if (drawer ? scroll_catch(&drawer->scroll, &drawer->model, motion_ms()) : scroll_press(v->a, motion_ms())) {
         v->pressed = (struct hit){0};
         v->a->dirty = true;
         return;
@@ -831,6 +853,24 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     } else
         v->pressed = h;
 }
+static void axis_lift(struct view *v, double velocity) {
+    struct queue_drawer *drawer = v->scroll.drawer;
+    if (drawer)
+        queue_drawer_lift(drawer, v->a, velocity, motion_ms());
+    else
+        scroll_lift(v->a, velocity, motion_ms());
+}
+// Changing columns ends finger tracking without transferring momentum or
+// partial wheel detents between the page and Playing Next.
+static void axis_target(struct view *v) {
+    struct scroll_input *s = &v->scroll;
+    struct queue_drawer *drawer = pointer_drawer(v);
+    if (s->drawer == drawer) return;
+    if (s->history.n || s->holding) axis_lift(v, 0);
+    s->drawer = drawer;
+    s->history.n = 0;
+    s->remainder = 0;
+}
 // One wheel detent may arrive as several high-resolution events. Each also
 // carries a regular axis distance. Resolve the pair once, at wl_pointer.frame.
 static void axis_frame(void *d, struct wl_pointer *p) {
@@ -842,6 +882,7 @@ static void axis_frame(void *d, struct wl_pointer *p) {
     if (v->inside && (f.ticks || f.distance)) {
         struct app *a = v->a;
         struct controls *c = a->controls;
+        axis_target(v);
         // The wheel over the volume slider turns the volume, a key step a notch.
         if ((f.ticks || f.wheel || v->legacy_axis) && c->sheet == HIDDEN && hit_at(v).action == VOLUME) {
             int notches = f.ticks / 120;
@@ -858,7 +899,8 @@ static void axis_frame(void *d, struct wl_pointer *p) {
             // surface units as one notch and retain fractional movements.
             unit = (f.ticks ? 120 : wl_fixed_from_int(10)) * SCROLL_DEFAULT;
             // One notch moves one row of the list under the pointer.
-            int increment = menu ? 48 : a->page == PREFS_PAGE ? 26 : c->view.compact ? 48 : 60;
+            int increment = s->drawer ? DRAWER_ROW : menu ? 48 : a->page == PREFS_PAGE ? 26 :
+                            c->view.compact ? 48 : 60;
             amount = (f.ticks ? f.ticks : f.distance) * speed * increment;
         } else {
             // Touchpad distance is in surface units, already independent of
@@ -887,7 +929,9 @@ static void axis_frame(void *d, struct wl_pointer *p) {
         if (steps) {
             if (v->stats && !v->input_ns) v->input_ns = monotonic_ns();
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
-            if (lyrics_ui_contains(a, ui_coord(a, v->x), ui_coord(a, v->y))) {
+            if (s->drawer)
+                queue_drawer_scroll(s->drawer, a, by, wheel, motion_ms());
+            else if (lyrics_ui_contains(a, ui_coord(a, v->x), ui_coord(a, v->y))) {
                 lyrics_ui_wheel((double)by);
                 a->dirty = true;
             } else if (!menu && browser_page(a) && !a->browser.collapsed &&
@@ -905,7 +949,7 @@ static void axis_frame(void *d, struct wl_pointer *p) {
     if (f.stop) {
         s->remainder = 0;
         // Fingers lifted: their velocity carries the view on.
-        if (v->inside) scroll_lift(v->a, scroll_velocity(&s->history, f.stop_time), motion_ms());
+        if (v->inside) axis_lift(v, scroll_velocity(&s->history, f.stop_time));
         s->history.n = 0;
     }
 }
@@ -941,10 +985,15 @@ static void hold_begin(void *d, struct zwp_pointer_gesture_hold_v1 *g, uint32_t 
     (void)time;
     struct view *v = d;
     if (surface != v->surface || fingers < 2) return;
+    axis_target(v);
     v->scroll.holding = true;
     v->scroll.scrolled = false;
     v->scroll.history.n = 0;
-    scroll_hold(v->a, motion_ms());
+    struct queue_drawer *drawer = v->scroll.drawer;
+    if (!drawer)
+        scroll_hold(v->a, motion_ms());
+    else if (drawer->scroll.phase == SCROLL_FLING)
+        queue_drawer_scroll(drawer, v->a, 0, false, motion_ms());
 }
 static void hold_end(void *d, struct zwp_pointer_gesture_hold_v1 *g, uint32_t serial, uint32_t time,
                      int32_t cancelled) {
@@ -955,7 +1004,7 @@ static void hold_end(void *d, struct zwp_pointer_gesture_hold_v1 *g, uint32_t se
     struct view *v = d;
     if (!v->scroll.holding) return;
     v->scroll.holding = false;
-    if (!v->scroll.scrolled) scroll_lift(v->a, 0, motion_ms());
+    if (!v->scroll.scrolled) axis_lift(v, 0);
 }
 static const struct zwp_pointer_gesture_hold_v1_listener hold_listen = {.begin = hold_begin,
                                                                          .end = hold_end};
@@ -1123,6 +1172,13 @@ static void dispatch_key(struct view *v, xkb_keysym_t sym, unsigned mods, const 
     a->dirty = true;
     if (browser_page(a) && a->controls->sheet == HIDDEN && browser_key(a, sym, mods, utf)) return;
     if (menu_key(a, sym, mods, utf)) return;
+    // Keep text editing and any customized shortcut ahead of queue history.
+    if (mods == 1 && xkb_keysym_to_lower(sym) == XKB_KEY_z && !a->typing &&
+        !a->browser.editing && !a->controls->view.filtering && a->controls->sheet == HIDDEN &&
+        !a->drop.dragging && queue_can_undo(a)) {
+        queue_undo(a);
+        return;
+    }
     if (a->page == CATALOG && !a->typing && pages_key(a, sym)) return;
     if (mods == 3 && xkb_keysym_to_lower(sym) == XKB_KEY_q)
         a->finished = true;
@@ -1143,6 +1199,31 @@ static void dispatch_key(struct view *v, xkb_keysym_t sym, unsigned mods, const 
             if (n + count < sizeof a->query && (unsigned char)utf[0] >= 32)
                 memcpy(a->query + n, utf, count + 1);
         }
+    } else if (song_table_shown(a) &&
+               (sym == XKB_KEY_Up || sym == XKB_KEY_Down || sym == XKB_KEY_Home || sym == XKB_KEY_End ||
+                sym == XKB_KEY_Page_Up || sym == XKB_KEY_Page_Down || sym == XKB_KEY_Return ||
+                sym == XKB_KEY_Menu || (sym == XKB_KEY_F10 && (mods & 2)))) {
+        int n = song_table_rows(a);
+        if (!n) return;
+        int row = song_table_position(a, l->selected);
+        if (row < 0) row = 0;
+        int visible = a->visible > 0 ? a->visible : 1;
+        switch (sym) {
+        case XKB_KEY_Return: player_select(a, l->work[row]); return;
+        case XKB_KEY_Menu: case XKB_KEY_F10: menu_track(a, l->work[row]); return;
+        case XKB_KEY_Home: row = 0; break;
+        case XKB_KEY_End: row = n - 1; break;
+        case XKB_KEY_Page_Up: row -= visible; break;
+        case XKB_KEY_Page_Down: row += visible; break;
+        case XKB_KEY_Up: --row; break;
+        case XKB_KEY_Down: ++row; break;
+        }
+        row = row < 0 ? 0 : row >= n ? n - 1 : row;
+        l->selected = l->work[row];
+        int first = l->first;
+        if (row < first) first = row;
+        if (row >= first + visible) first = row - visible + 1;
+        if (first != l->first && !scroll_glide_to(a, first, motion_ms())) l->first = first;
     } else if (sym == XKB_KEY_Up || sym == XKB_KEY_Down) {
         if (sym == XKB_KEY_Up && l->selected > 0) l->selected--;
         if (sym == XKB_KEY_Down && l->selected + 1 < l->n) l->selected++;
@@ -1851,7 +1932,17 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         }
     } else if (tag == CACHE_CHART || tag == CACHE_HISTORY)
         cache_event(a, tag, res);
-    else if (tag == ART_DONE)
+    else if (tag == TRANSLATION_DONE) {
+        bool applied = translation_event(a, res);
+        if (a->controls->sheet == LYRIC_TRANSLATE) {
+            if (applied)
+                open_menu(a, a->controls->view.lyrics ? HIDDEN : WORDS);
+            else {
+                open_menu(a, LYRIC_TRANSLATE);
+                COPY(a->controls->hint, a->status);
+            }
+        }
+    } else if (tag == ART_DONE)
         art_event(a, res);
     else if (tag == ART_RETRY) {
         a->cover_retry_armed = false;
@@ -1975,10 +2066,13 @@ static bool run(struct view *v) {
             editorial_forget(a);
             a->browser = (struct library_browser){0};
             a->playlist_editable = a->playlist_complete = false;
+            queue_forget_undo(a);
             if (a->pages) a->pages->favorite_known = false;
             a->tabs[LIBRARY].n = a->tabs[LIBRARY].first = a->tabs[LIBRARY].selected = 0;
             a->next_offset = 0;
+            a->song_table.source = NULL;
             if (reset) {
+                history_forget_library(a);
                 ++a->library_generation;
                 a->getting_library = a->library_deferred = false;
             } else {
@@ -2012,6 +2106,7 @@ static bool run(struct view *v) {
                 refresh(a);
             }
         }
+        translation_update(a);
         controls_update(a);
         if (!a->guest) scrobble_update(a);
         if (a->tray) tray_update(a->tray);
@@ -2542,6 +2637,27 @@ static bool offscreen(struct view *v, bool picture) {
             }
             fprintf(stderr, "Lyric file: %d lines\n", lyrics_count(a));
         }
+        // Explicit integration probe for the invented lyrics only. Never send
+        // a supplied lyric file, an account's metadata, or the currently playing track.
+        const char *language = getenv("PEAR_SNAPSHOT_TRANSLATE");
+        if (language && !file && a->offline) {
+            int i = 0;
+            while (translation_language(i) && strcasecmp(language, translation_language(i))) ++i;
+            if (!translation_start(a, i)) return false;
+            uint64_t tag;
+            int res;
+            bool more;
+            while (ring_next(a->ring, &tag, &res, &more, true) == 1) {
+                if (tag != TRANSLATION_DONE) continue;
+                if (!translation_event(a, res)) {
+                    fprintf(stderr, "Translation: %s\n", a->status);
+                    return false;
+                }
+                break;
+            }
+            if (!translated_current(a)) return false;
+            fprintf(stderr, "Local translation: %d lines in %s\n", lyrics_count(a), language);
+        }
         a->guest = true;
         a->position = atof(at);
         a->controls->view.lyrics = true;
@@ -2992,9 +3108,11 @@ int main(int argc, char **argv) {
         if (!strcmp(replay_view, "goal")) replay_action(a, RB_GOAL);
         if (!strcmp(replay_view, "share")) replay_action(a, RB_SHARE);
     }
+    // The optional on-device translator also works for offline LRC files.
+    use_curl = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
+    if (!use_curl) goto out;
     if (!a->offline) {
-        use_curl = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
-        if (!use_curl || !start_net(a)) goto out;
+        if (!start_net(a)) goto out;
         // The public charts and the subscription may be in different
         // countries. The hint is only a starting URL. MusicKit rechecks it.
         const char *region = a->controls->playback_region;
@@ -3106,6 +3224,7 @@ out:
         }
         player_finish(a);
         apple_api_close(a);
+        translation_stop(a);
         art_stop(a);
         end_net(a);
         theme_watch_close(a);
@@ -3123,6 +3242,7 @@ out:
     ui_close(a);
     area_free(&a->cover_area);
     area_free(&a->frame);
+    queue_forget_undo(a);
     lists_close(a);
     area_free(&storage);
     return code;

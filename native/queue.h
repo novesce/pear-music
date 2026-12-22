@@ -14,5 +14,11 @@ bool queue_suggest(struct app *, const struct song *);
 bool queue_batch(struct app *, enum action);
 bool queue_drop(struct app *, int before);
 bool queue_control(struct app *, enum action, double index);
+// One in-memory undo for queue_batch, DEQUEUE or CLEAR_QUEUE. Dispatch
+// UNDO_QUEUE to queue_undo. Forget on profile reset, before lists_close,
+// and on track changes that bypass queue_start and queue_station.
+bool queue_can_undo(const struct app *);
+bool queue_undo(struct app *);
+void queue_forget_undo(struct app *);
 unsigned queue_random(struct app *, unsigned count); // uniform in [0, count)
 #endif
