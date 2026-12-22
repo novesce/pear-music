@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Song-scoped MusicKit operation for the signed-in Apple page. Return only
+// Song- or artist-scoped MusicKit operation for the signed-in Apple page. Return only
 // the confirmed flag or a reason code. Never return an account or a token.
-(async (id, desired, region, checkRating = false) => {
+(async (id, desired, region, checkRating = false, artist = false) => {
     const fail = (status, reason) => ({ok:false, status, reason});
     if (location.origin !== 'https://music.apple.com' || window !== window.top || window.opener ||
         typeof id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(id) ||
+        typeof artist !== 'boolean' || (artist && (checkRating || typeof desired === 'number')) ||
         !(desired === null || typeof desired === 'boolean' || desired === -1 || desired === 0))
         return fail(400, 'input');
     const kit = globalThis.MusicKit?.getInstance?.();
@@ -47,8 +48,9 @@
     // Region is the subscription storefront learned by pearKit, never a
     // public charts preference. Avoid acting on an alternate catalog match.
     const flag = async () => {
-        const rows = await read('/v1/catalog/' + region + '/songs', {ids:id, extend:'inFavorites'});
-        const row = rows?.find(r => r?.type === 'songs' && r.id === id);
+        const type = artist ? 'artists' : 'songs';
+        const rows = await read('/v1/catalog/' + region + '/' + type, {ids:id, extend:'inFavorites'});
+        const row = rows?.find(r => r?.type === type && r.id === id);
         const value = row?.attributes?.inFavorites;
         if (typeof value !== 'boolean') throw {status:row ? 502 : 404};
         return value;
@@ -106,6 +108,15 @@
         }
         if (desired === null || before === desired) return confirmed(before);
         if (!current() || Date.now() - started > 8000) return fail(408, 'stale');
+        // Artist favorites never touch playback controls, song ratings or
+        // library-song IDs, even if their numerical identifiers coincide.
+        if (artist) {
+            sent = true;
+            const result = await music(favorites, {'ids[artists]':id},
+                {method:desired ? 'POST' : 'DELETE', cache:'no-store'});
+            if (!valid(result)) throw result;
+            return await waitFlag([0, 350, 900]) ? confirmed(desired) : fail(409, 'unconfirmed');
+        }
         // Match Cider v4's favorite sync: prefer Apple's modern /v1/me/favorites
         // (POST to add, DELETE to remove) so iOS 17.1+ / Android Favorite Songs
         // stay in sync across devices. Fall back to /v1/me/ratings only when

@@ -7,14 +7,14 @@ static const struct {
     enum page_kind kind;
     bool cards;
 } sections[SEC_COUNT] = {
-    [SEC_TOP_SONGS] = {"topSongs", "Top songs", PAGE_ARTIST, false},
-    [SEC_LATEST] = {"latestRelease", "Latest release", PAGE_ARTIST, false},
+    [SEC_TOP_SONGS] = {"topSongs", "Top Songs", PAGE_ARTIST, false},
+    [SEC_LATEST] = {"latestRelease", "Latest Release", PAGE_ARTIST, false},
     [SEC_ALBUMS] = {"albums", "Albums", PAGE_ARTIST, true},
-    [SEC_SINGLES] = {"singles", "Singles and EPs", PAGE_ARTIST, true},
-    [SEC_VIDEOS] = {"musicVideos", "Music videos", PAGE_ARTIST, true},
+    [SEC_SINGLES] = {"singles", "Singles & EPs", PAGE_ARTIST, true},
+    [SEC_VIDEOS] = {"musicVideos", "Music Videos", PAGE_ARTIST, true},
     [SEC_PLAYLISTS] = {"playlists", "Playlists", PAGE_ARTIST, true},
-    [SEC_APPEARS_ON] = {"appearsOn", "Appears on", PAGE_ARTIST, true},
-    [SEC_SIMILAR] = {"similarArtists", "Similar artists", PAGE_ARTIST, true},
+    [SEC_APPEARS_ON] = {"appearsOn", "Appears On", PAGE_ARTIST, true},
+    [SEC_SIMILAR] = {"similarArtists", "Similar Artists", PAGE_ARTIST, true},
     [SEC_ABOUT] = {"about", "About", PAGE_ARTIST, false},
     [SEC_TRACKS] = {"tracks", "Tracks", PAGE_ALBUM, false},
     [SEC_MORE_BY] = {"moreByArtist", "More by this artist", PAGE_ALBUM, true},
@@ -28,15 +28,14 @@ bool page_section_cards(enum page_section s) { return (unsigned)s < SEC_COUNT &&
 const char *page_section_title(enum page_section s) { return (unsigned)s < SEC_COUNT ? sections[s].title : ""; }
 const char *page_section_key(enum page_section s) { return (unsigned)s < SEC_COUNT ? sections[s].key : ""; }
 
-// Today's pages: an artist shows all their top songs and an album its
-// tracks. The other sections wait, hidden, in Edit page.
+// An artist opens on the complete profile. Album pages start with the track list.
 void page_layout_default(struct page_layout *l, enum page_kind kind) {
-    *l = (struct page_layout){0};
+    *l = (struct page_layout){.top_songs = kind == PAGE_ARTIST ? 5 : 0};
     for (int s = 0; s < SEC_COUNT; s++) {
         if (sections[s].kind != kind) continue;
         l->order[l->count++] = (unsigned char)s;
-        if (s != SEC_TOP_SONGS && s != SEC_TRACKS) l->hidden |= 1u << s;
-        if (sections[s].cards && s != SEC_ALBUMS) l->rows |= 1u << s;
+        if (kind == PAGE_ALBUM && s != SEC_TRACKS) l->hidden |= 1u << s;
+        if (sections[s].cards) l->rows |= 1u << s;
     }
 }
 bool page_layout_is_default(const struct page_layout *l, enum page_kind kind) {

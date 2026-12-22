@@ -93,15 +93,12 @@ static void artist_page(void) {
     assert(p->videos.n == 2 && !strcmp(p->videos.items[0].id, "73") && p->videos.items[1].duration == 201 &&
            p->videos.items[0].video);
 
-    // Apple Music's part is asked for only once a section needs it.
-    pages_fetch(&a, 1000);
-    assert(!page_requests && p->extras == EXTRAS_NONE);
-    page_layout_toggle(pages_layout(&a), SEC_ABOUT);
+    // Artist metadata is part of the default header.
     a.ff = (struct firefox *)&a; // any player
     pages_fetch(&a, 2000);
     assert(page_requests == 1 && p->extras == EXTRAS_WAITING && !strcmp(pages_empty(&a, SEC_ABOUT), "Loading…"));
     json_t *extras = parse(
-        "{\"about\":\"Formed by the sea.\",\"origin\":\"Harbour Town\",\"born\":\"2009\","
+        "{\"about\":\"Formed by the sea.\",\"genre\":\"Soul\",\"portrait\":\"https://is1.mzstatic.com/artist.jpg\",\"origin\":\"Harbour Town\",\"born\":\"2009\","
         "\"playlists\":[{\"id\":\"pl.0123456789abcdef0123456789abcdef\",\"name\":\"Essentials\",\"caption\":\"Apple Music\"},"
         "{\"id\":\"p.private\",\"name\":\"Not catalog\"},{\"id\":\"pl.bad/../\",\"name\":\"Bad\"}],"
         "\"appearsOn\":[{\"id\":\"90\",\"name\":\"Coast Mix\",\"caption\":\"Various · 2020\"}],"
@@ -109,6 +106,7 @@ static void artist_page(void) {
     answer(answer_arg, extras);
     json_decref(extras);
     assert(p->extras == EXTRAS_DONE && !strcmp(p->about, "Formed by the sea.") && pages_count(&a, SEC_ABOUT));
+    assert(!strcmp(p->portrait.art, "https://is1.mzstatic.com/artist.jpg") && !strcmp(p->genre, "Soul"));
     assert(p->playlists.n == 1 && !strcmp(p->playlists.items[0].id, "pl.0123456789abcdef0123456789abcdef") && p->appears_on.n == 1 &&
            p->similar.n == 1 && !strcmp(p->similar.items[0].artist, "Folk"));
     pages_fetch(&a, 9000);
@@ -186,11 +184,12 @@ static void album_page(void) {
 static void editing(void) {
     open_page(true);
     struct pages *p = a.pages;
-    assert(!pages_custom(&a));
+    assert(pages_custom(&a));
     pages_action(&a, PAGE_OP(PA_EDIT, 0));
     assert(p->editing && pages_custom(&a) && !c->changed);
     pages_action(&a, PAGE_OP(PA_SHOW, SEC_ALBUMS));
-    assert(c->changed && page_layout_shown(pages_layout(&a), SEC_ALBUMS));
+    assert(c->changed && !page_layout_shown(pages_layout(&a), SEC_ALBUMS));
+    pages_action(&a, PAGE_OP(PA_SHOW, SEC_ALBUMS));
     c->changed = false;
     pages_action(&a, PAGE_OP(PA_UP, SEC_ALBUMS));
     pages_action(&a, PAGE_OP(PA_DOWN, SEC_TOP_SONGS));
@@ -198,7 +197,7 @@ static void editing(void) {
     assert(c->changed && l->order[0] == SEC_ALBUMS && l->order[1] == SEC_TOP_SONGS && l->order[2] == SEC_LATEST);
     pages_action(&a, PAGE_OP(PA_STYLE, SEC_ALBUMS));
     pages_action(&a, PAGE_OP(PA_COUNT, SEC_TOP_SONGS));
-    assert(page_layout_row(l, SEC_ALBUMS) && l->top_songs == 5);
+    assert(!page_layout_row(l, SEC_ALBUMS) && l->top_songs == 10);
     // Drag the third section to the top, by the middles of the sections.
     for (int i = 0; i < l->count; i++) {
         p->slot_top[i] = 200 + 100 * i;
@@ -217,7 +216,7 @@ static void editing(void) {
     pages_action(&a, PAGE_OP(PA_RESET, 0));
     assert(page_layout_is_default(l, PAGE_ARTIST));
     pages_action(&a, PAGE_OP(PA_EDIT, 0));
-    assert(!p->editing && !pages_custom(&a));
+    assert(!p->editing && pages_custom(&a));
     // Track selection on a customized page follows its measured song section,
     // never the pixel position of the cards above it.
     page_layout_toggle(l, SEC_ALBUMS);

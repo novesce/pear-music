@@ -17,6 +17,7 @@
 #include "lyrics.h"
 #include "editorial.h"
 #include "pages.h"
+#include "library_browser.h"
 #include "download.h"
 #include <stdatomic.h>
 #include <ctype.h>
@@ -1686,6 +1687,7 @@ static void cider_stage_deck(struct app *a, int sx, int sw, int h) {
             text(a, cx + 47, ctop + 19, cw - 60, 13, WHITE, a->current.name, true);
             text(a, cx + 47, ctop + 34, cw - 60, 11, GRAY, a->current.artist, false);
             reg(a, cx, ctop, cw, ch, COMMAND, CMD_DETAILS);
+            if (song_id(a->current.id)) reg(a, cx + 47, ctop + 21, cw - 60, 18, SONG_ARTIST, -1);
         } else {
             box(a, cx + 5, ctop + 5, 34, 34, 2, PAINT(TEXT_INK, 18));
             icon(a, cx + 22, ctop + 22, 16, ICON_MUSIC, GRAY);
@@ -1732,6 +1734,7 @@ static void deck(struct app *a, int w, int h) {
     } else
         text(a, 116, y + 18, max, 15, GRAY, "Not playing", false);
     if (a->have_song) reg(a, 42, y - 16, max + 78, 56, COMMAND, CMD_DETAILS);
+    if (a->have_song && song_id(a->current.id)) reg(a, 116, y + 12, max, 22, SONG_ARTIST, -1);
     struct motion *m = a->motion;
     float down = m && motion_same(m->down, PLAY, 0, x, cy) ? m->pressure : 0;
     float hot = m && motion_same(m->hot, PLAY, 0, x, cy) ? m->hover : 0;
@@ -2259,6 +2262,7 @@ static void mojave_lcd(struct app *a, int x, int y, int w) {
         text(a, info_x, y + 35, info_w - 42, 11, GRAY, a->current.artist, false);
         text_tab(a, lx + lw - 40, y + 22, 36, 11, GRAY, ts, false);
         reg(a, lx + 4, y + 8, lw - 8, 26, COMMAND, CMD_DETAILS);
+        if (song_id(a->current.id)) reg(a, info_x, y + 23, info_w - 42, 14, SONG_ARTIST, -1);
     } else {
         text(a, info_x, y + 28, info_w, 13, GRAY, "Not playing · Mojave LCD", false);
     }
@@ -2326,6 +2330,7 @@ struct hero_job {
     const uint32_t *im;
     int edge, left, top, W, H, R, first;
     float kb_scale, kb_ox, kb_oy;
+    uint32_t artist_tint;
 };
 static void hero_rows(void *ctx, int from, int to) {
     const struct hero_job *job = ctx;
@@ -2353,7 +2358,11 @@ static void hero_rows(void *ctx, int from, int to) {
                     pixel |= (unsigned)lerp(top, low, sy - iy) << k;
                 }
             }
-            if (u < .83f) {
+            if (job->artist_tint) {
+                float t = port_clamp((u - .37f) / .39f, 0, 1);
+                unsigned shade = (unsigned)(255 - 250 * t * t * (3 - 2 * t));
+                over(&pixel, job->artist_tint, shade);
+            } else if (u < .83f) {
                 unsigned q = 1;
                 while (q + 1 < LEN(veil) && u > veil[q].offset)
                     q++;
@@ -2384,7 +2393,7 @@ static void hero(struct app *a, int x, int w, int h, int offset, const struct so
     int H = pixels(a, h), R = pixels(a, 4);
     int start = clamp(pixels(a, a->ui->clip_top) - top, 0, H);
     int end = clamp(pixels(a, a->ui->clip_bottom) - top, 0, H);
-    struct hero_job job = {a, im, edge, left, top, W, H, R, start, kb_scale, kb_ox, kb_oy};
+    struct hero_job job = {a, im, edge, left, top, W, H, R, start, kb_scale, kb_ox, kb_oy, 0};
     record(a, hero_rows, &job, sizeof job, top + start, end - start);
     ring(a, x, 78 - offset, w, h, 4, 1, RULE_STRONG);
     accent_bar(a, x, 78 - offset, clamp(w / 7, 56, 96));
@@ -2443,6 +2452,8 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         text(a, c.artist, y + 27, (c.album ? c.album - 16 : c.time - 7) - c.artist, 13, GRAY, s->artist, false);
         if (c.album) text(a, c.album, y + 27, c.time - 16 - c.album, 13, GRAY, s->album, false);
         reg(a, x - 7, ry, w + 14, rh, ROW, idx);
+        if (song_id(s->id) && *s->artist && !*s->collection && c.time > c.artist)
+            reg(a, c.artist, ry, (c.album ? c.album : c.time) - c.artist, rh, SONG_ARTIST, idx);
         if (s->duration > 0)
             stamp(duration, s->duration);
         else if (!strncmp(s->id, "ra.", 3))
@@ -5476,6 +5487,7 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         int ty = top + s + 40;
         text(a, left, ty, s, 24, imm_white, a->current.name, true);
         text(a, left, ty + 28, s, 17, imm_muted, a->current.artist, false);
+        if (song_id(a->current.id)) reg(a, left, ty + 8, s, 26, SONG_ARTIST, -1);
         int by = ty + 52;
         double shown = lyric_clock(a);
         uint32_t bar_col = a->controls && a->controls->view.cider_progress_accent ? LIME : imm_white;
@@ -5504,6 +5516,7 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
     } else {
         text(a, 64, 52, w - 160, 20, imm_white, a->current.name, true);
         text(a, 64, 74, w - 160, 15, imm_muted, a->current.artist, false);
+        if (song_id(a->current.id)) reg(a, 64, 55, w - 160, 24, SONG_ARTIST, -1);
         ly = 100;
         lh = h - (bg_mode == 3 ? 240 : 140);
     }
@@ -5564,7 +5577,19 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
     case MAXIMIZE: name = "Maximize"; break;
     case CLEAR_SEARCH: name = "Clear search"; break;
     case FOCUS: name = h.data == 1 && a->controls->view.compact_side ? "Search" : NULL, cmd = CMD_FIND; break;
-    case OPEN_PANEL: name = h.data == TIMER ? "Sleep timer" : NULL; break;
+    case OPEN_PANEL:
+        name = h.data == TIMER ? "Sleep timer" : h.data == BROWSER_OPTIONS ? "More options" : NULL;
+        break;
+    case SONG_ARTIST: name = "Go to artist"; break;
+    case SONG_ALBUM: name = "Go to album"; break;
+    case BROWSE_SEARCH: name = h.data ? "Clear filter" : NULL; break;
+    case BROWSE_LIST: name = a->browser.collapsed || a->browser.narrow ? "Show list" : "Hide list"; break;
+    case BROWSE_PLAY: name = h.data ? "Shuffle" : "Play"; break;
+    case ARTIST_STAR: {
+        bool on = a->page == CATALOG && a->pages ? a->pages->favorite : a->browser.favorite;
+        name = on ? "Remove artist from favorites" : "Favorite artist";
+        break;
+    }
     case SIDE_SECTION:
         if (h.data >= 0 && h.data < CIDER_NAV_SECTION_COUNT) name = "Collapse / expand section";
         break;
@@ -5598,6 +5623,8 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
     case PAGE_DRAG: name = "Drag to reorder"; break;
     case PAGE_ACTION:
         switch (h.data >> 8) {
+        case PA_PREV: name = "Previous"; break;
+        case PA_NEXT: name = "Next"; break;
         case PA_UP: name = "Move up"; break;
         case PA_DOWN: name = "Move down"; break;
         case PA_STYLE: name = "Switch between row and grid"; break;
@@ -6014,6 +6041,9 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         }
     } else {
         text_tab(a, tx, by - 16, tw, 13, GRAY, detail, false);
+        if (a->page == CATALOG && !artist && *a->catalog_artist_id)
+            reg(a, tx, by - 33, clamp(measure(a, a->catalog_artist, a->catalog_artist + strlen(a->catalog_artist), 13) + 8,
+                                       32, tw), 22, CATALOG_ARTIST, 0);
     }
     if (corner) {
         int px = end - 92, sx = end - 44;
@@ -6214,8 +6244,10 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
         int ar = card->circular ? sz / 2 : 12;
         art_rounded(a, s, cx, cy, sz, ar, card->song_idx);
         ring(a, cx, cy, sz, sz, ar, 1, RULE_SOFT);
-        feedback(a, ROW, card->song_idx, cx, cy, sz, sz, ar);
-        reg(a, cx, cy, sz, sz + 46, ROW, card->song_idx);
+        enum action open = !*s->collection && song_id(s->id) ?
+                           (card->circular ? SONG_ARTIST : SONG_ALBUM) : ROW;
+        feedback(a, open, card->song_idx, cx, cy, sz, sz, ar);
+        reg(a, cx, cy, sz, sz + 46, open, card->song_idx);
         // Subtle playlist badge on Recently Added so playlists stand out from albums
         if (is_recent && s->collection[0] == 'p') {
             box(a, cx + 8, cy + 8, 62, 18, 9, RGBA(10, 10, 14, 188));
@@ -6355,6 +6387,10 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
             if (s->duration > 0) stamp(dur, s->duration);
             text_tab(a, col_time, cy + 5, 48, 12, GRAY, dur, false);
             reg(a, col_name - 4, ry, col_more - col_name, stride, ROW, idx);
+            if (song_id(s->id) && *s->artist && col_album > col_artist)
+                reg(a, col_artist, ry, col_album - col_artist, stride, SONG_ARTIST, idx);
+            if (song_id(s->id) && *s->album && col_rel > col_album)
+                reg(a, col_album, ry, col_rel - col_album, stride, SONG_ALBUM, idx);
             tool(a, col_more + 10, cy, ICON_MORE, GRAY, TRACK_MENU, idx);
         }
         a->ui->clip_top = a->ui->clip_bottom = 0;
@@ -6423,7 +6459,8 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
             const struct song *s = &l->songs[card->song_idx];
             box(a, cx, cy, cw, top_card_h, 8, PAINT(TEXT_INK, a->glass ? 13 : 18));
             ring(a, cx, cy, cw, top_card_h, 8, 1, RULE_SOFT);
-            feedback(a, ROW, card->song_idx, cx, cy, cw, top_card_h, 8);
+            enum action open = card->circular ? SONG_ARTIST : ROW;
+            feedback(a, open, card->song_idx, cx, cy, cw, top_card_h, 8);
             int asz = 56;
             art_rounded(a, s, cx + 12, cy + 12, asz, card->circular ? asz / 2 : 6, card->song_idx);
             int tx = cx + 12 + asz + 12, tw = cw - (asz + 50);
@@ -6431,8 +6468,11 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
                 text_tab(a, tx, cy + 24, tw, 10, GRAY, card->eyebrow, false);
             text(a, tx, cy + (card->circular ? 45 : 44), tw, 13, WHITE, card->title, true);
             if (*card->subtitle) text(a, tx, cy + 62, tw, 11, GRAY, card->subtitle, false);
-            reg(a, cx, cy, cw - 30, top_card_h, ROW, card->song_idx);
-            tool(a, cx + cw - 16, cy + top_card_h - 18, ICON_MORE, GRAY, TRACK_MENU, card->song_idx);
+            reg(a, cx, cy, cw, top_card_h, open, card->song_idx);
+            if (!card->circular) {
+                if (*card->subtitle && tw > 0) reg(a, tx, cy + 49, tw, 20, SONG_ARTIST, card->song_idx);
+                tool(a, cx + cw - 16, cy + top_card_h - 18, ICON_MORE, GRAY, TRACK_MENU, card->song_idx);
+            }
         }
     }
     y += top_rows * (top_card_h + top_gap) + 12;
@@ -6458,10 +6498,10 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
             int cx = x + i * (art_sz + 18);
             if (y + art_sz + 28 >= top && y <= bottom) {
                 art_rounded(a, &l->songs[card->song_idx], cx, y, art_sz, art_sz / 2, card->song_idx);
-                feedback(a, ROW, card->song_idx, cx, y, art_sz, art_sz, art_sz / 2);
+                feedback(a, SONG_ARTIST, card->song_idx, cx, y, art_sz, art_sz, art_sz / 2);
                 int nw = clamp(measure(a, card->title, card->title + strlen(card->title), 13), 0, art_sz);
                 text(a, cx + (art_sz - nw) / 2, y + art_sz + 18, art_sz, 13, WHITE, card->title, true);
-                reg(a, cx, y, art_sz, art_sz + 26, ROW, card->song_idx);
+                reg(a, cx, y, art_sz, art_sz + 26, SONG_ARTIST, card->song_idx);
             }
         }
         y += art_sz + 36;
@@ -6488,10 +6528,10 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
             int cx = x + i * (alb_sz + 16);
             if (y + alb_sz + 44 >= top && y <= bottom) {
                 art_rounded(a, &l->songs[card->song_idx], cx, y, alb_sz, 10, card->song_idx);
-                feedback(a, ROW, card->song_idx, cx, y, alb_sz, alb_sz, 10);
+                feedback(a, SONG_ALBUM, card->song_idx, cx, y, alb_sz, alb_sz, 10);
                 text(a, cx, y + alb_sz + 18, alb_sz, 13, WHITE, card->title, true);
                 if (*card->subtitle) text(a, cx, y + alb_sz + 34, alb_sz, 11, GRAY, card->subtitle, false);
-                reg(a, cx, y, alb_sz, alb_sz + 42, ROW, card->song_idx);
+                reg(a, cx, y, alb_sz, alb_sz + 42, SONG_ALBUM, card->song_idx);
             }
         }
         y += alb_sz + 52;
@@ -6517,6 +6557,7 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
         if (s->duration > 0) stamp(dur, s->duration);
         text_tab(a, end - 86, ry + 27, 46, 11, GRAY, dur, false);
         reg(a, x - 4, ry, w - 36, 46, ROW, i);
+        if (*s->artist && w > 160) reg(a, x + 50, ry + 24, w - 160, 20, SONG_ARTIST, i);
         tool(a, end - 14, ry + 23, ICON_MORE, GRAY, TRACK_MENU, i);
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
@@ -6527,7 +6568,13 @@ static void cider_search_view(struct app *a, int x, int end, int h) {
     }
 }
 
+#include "library_browser_view.h"
+
 static void tracks(struct app *a, int x, int end, int h) {
+    if (browser_page(a)) {
+        library_browser_view(a, x, end, h);
+        return;
+    }
     if (a->page == SEARCH && a->tabs[SEARCH].n > 0) {
         cider_search_view(a, x, end, h);
         return;
@@ -6535,7 +6582,7 @@ static void tracks(struct app *a, int x, int end, int h) {
     if (a->page == LIBRARY) {
         bool songs_route = !*a->library_route || !strcmp(a->library_route, "songs");
         bool grid_route = !strcmp(a->library_route, "albums") || !strcmp(a->library_route, "artists") ||
-                          !strcmp(a->library_route, "recently-added") || !strcmp(a->library_route, "genres") ||
+                          !strcmp(a->library_route, "recently-added") ||
                           !strcmp(a->library_route, "playlists");
         if (songs_route) {
             cider_songs_table(a, x, end, h);

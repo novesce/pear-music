@@ -21,6 +21,9 @@ struct pages {
     bool editing;
     // Public catalog lookup.
     struct page_cards albums, singles, videos, more_by, versions;
+    struct song portrait;
+    bool favorite_known, favorite;
+    int shelf[SEC_COUNT];
     struct song latest; // album holds its date, artist its kind and length
     bool has_latest, have_albums, have_videos;
     char album_id[25], released[40], genre[64], copyright[256];
@@ -42,7 +45,7 @@ struct pages {
     int scroll, song_top, song_count, viewport;
 };
 // The data of PAGE_ACTION: an operation, and for most a section.
-enum page_op { PA_EDIT, PA_RESET, PA_SHOW, PA_UP, PA_DOWN, PA_STYLE, PA_COUNT, PA_MORE };
+enum page_op { PA_EDIT, PA_RESET, PA_SHOW, PA_UP, PA_DOWN, PA_STYLE, PA_COUNT, PA_MORE, PA_PREV, PA_NEXT };
 #define PAGE_OP(op, section) ((op) << 8 | (section))
 
 struct pages *pages_get(struct app *);
@@ -58,6 +61,7 @@ void pages_videos(struct app *, const json_t *results);
 void pages_extras(struct app *, const json_t *data);
 // Asks the player for Apple Music's part once a section needs it.
 void pages_fetch(struct app *, double now_ms);
+void pages_credit(struct app *);
 // Whether the page draws with sections rather than as today's song list.
 bool pages_custom(struct app *);
 void pages_action(struct app *, int data);

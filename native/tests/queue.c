@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "queue.h"
+#include "library_browser.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -182,5 +183,31 @@ int main(void) {
     a.current = seed;
     a.have_song = true;
     assert(queue_active(&a) && a.tabs[QUEUE].n == 2 && a.queued[1] && !strcmp(a.tabs[QUEUE].songs[1].id, "2"));
+    reset(4);
+    a.page = LIBRARY;
+    a.tabs[LIBRARY] = a.tabs[TOP];
+    struct song *s = a.tabs[LIBRARY].songs;
+    strcpy(a.library_route, "artists");
+    strcpy(s[0].artist, "Harbour"); strcpy(s[2].artist, "Harbour");
+    strcpy(s[1].artist, "Delta"); strcpy(s[3].artist, "Delta");
+    strcpy(s[0].album, "One"); strcpy(s[2].album, "One");
+    strcpy(s[0].genre, "Pop"); strcpy(s[1].genre, "Pop");
+    strcpy(s[2].genre, "Rock"); strcpy(s[3].genre, "Rock");
+    int groups[CAP], rows[CAP], albums[CAP];
+    assert(browser_indices(&a, groups, true) == 2 && groups[0] == 1 && groups[1] == 0);
+    strcpy(a.browser.filter, "arb");
+    assert(browser_indices(&a, groups, true) == 1 && groups[0] == 0);
+    strcpy(a.browser.selected, "Harbour");
+    assert(browser_indices(&a, rows, false) == 2 && rows[0] == 0 && rows[1] == 2);
+    assert(browser_albums(&a.tabs[LIBRARY], rows, 2, albums) == 1);
+    start(LIBRARY, 2);
+    order("13");
+    strcpy(a.library_route, "genres");
+    strcpy(a.browser.selected, "Rock");
+    start(LIBRARY, 2);
+    order("34");
+    strcpy(a.browser.selected, "Pop");
+    assert(queue_batch(&a, PLAY_NEXT));
+    order("3124");
     puts("Queue snapshot, manual requests, reorder, shuffle, repeat and capacity checks passed.");
 }

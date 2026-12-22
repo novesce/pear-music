@@ -42,7 +42,7 @@ test('signed-in MusicKit supplies the subscriber region without returning accoun
 test('only display fields, safe links, playable IDs and a forward offset leave the player', async () => {
     const {send, calls, kit} = fixture();
     kit.reply = {data:{data:[{
-        type:'library-songs', id:'i.abc', attributes:{name:'Song', artistName:'Artist', albumName:'Album',
+        type:'library-songs', id:'i.abc', attributes:{name:'Song', artistName:'Artist', albumName:'Album', genreNames:[null,'','  Rock  ','secret'],
             artwork:{url:'https://is1.mzstatic.com/image/{w}x{h}.jpg?secret'}, durationInMillis:180000,
             playParams:{catalogId:11,private:'secret'},inFavorites:false},
         relationships:{catalog:{data:[{type:'songs',id:'11',attributes:{
@@ -57,6 +57,7 @@ test('only display fields, safe links, playable IDs and a forward offset leave t
     const row = reply.data.data[0];
     assert.equal(row.id,'i.abc');
     assert.equal(row.attributes.inFavorites,false);
+    assert.deepEqual(row.attributes.genreNames,['Rock']);
     assert.equal(row.attributes.playParams.catalogId,'11');
     assert.equal(row.attributes.artwork.url,'https://is1.mzstatic.com/image/320x320.jpg');
     const catalog = row.relationships.catalog.data[0];

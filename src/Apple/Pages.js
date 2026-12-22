@@ -7,7 +7,7 @@
     const fail = status => ({ok:false, status});
     if (location.origin !== 'https://music.apple.com' || window !== window.top) return fail(403);
     if (typeof region !== 'string' || !/^[a-z]{2}$/.test(region) || typeof id !== 'string' ||
-        !/^[1-9][0-9]{0,19}$/.test(id) || (kind !== 'artist' && kind !== 'album')) return fail(400);
+        !/^[1-9][0-9]{0,19}$/.test(id) || (kind !== 'artist' && kind !== 'album' && kind !== 'credit')) return fail(400);
     const number = /^[1-9][0-9]{0,19}$/;
     // Notes come as a little HTML. An inert parsed document gives its text.
     function plain(raw, limit) {
@@ -47,12 +47,22 @@
     try {
         const kit = globalThis.MusicKit?.getInstance?.();
         if (kit?.isAuthorized !== true || kit.storefrontId !== region) return fail(401);
+        if (kind === 'credit') {
+            const result = await kit.api.music('/v1/catalog/' + region + '/songs/' + id + '/artists',
+                                               {extend:'inFavorites'});
+            const rows = result?.data?.data;
+            if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.type !== 'artists' ||
+                !number.test(rows[0]?.id) || !kit.isAuthorized || kit.storefrontId !== region) return fail(404);
+            const a = rows[0].attributes ?? {};
+            return {ok:true, data:{song:id, artist:rows[0].id, name:plain(a.name, 190),
+                portrait:art(a.artwork?.url), favorite:typeof a.inFavorites === 'boolean' ? a.inFavorites : null}};
+        }
         const route = `/v1/catalog/${region}/${kind}s/${id}`;
         if (kind === 'artist') {
             const views = 'playlists,appears-on-albums,similar-artists';
             let result;
             try {
-                result = await kit.api.music(route, {views, extend:'artistBio,bornOrFormed,origin'});
+                result = await kit.api.music(route, {views, extend:'artistBio,bornOrFormed,origin,inFavorites'});
             } catch {
                 result = await kit.api.music(route, {views});
             }
@@ -60,8 +70,11 @@
             if (row?.type !== 'artists' || row.id !== id) return fail(502);
             const a = row.attributes ?? {}, v = row.views ?? {};
             return {ok:true, data:{
+                favorite:typeof a.inFavorites === 'boolean' ? a.inFavorites : null,
                 about:plain(a.artistBio, 2900) || plain(a.editorialNotes?.standard, 2900) ||
                     plain(a.editorialNotes?.short, 2900),
+                portrait:art(a.artwork?.url),
+                genre:plain(Array.isArray(a.genreNames) ? a.genreNames[0] : '', 60),
                 origin:plain(a.origin, 120),
                 born:plain(a.bornOrFormed, 60),
                 playlists:cards(v.playlists, 'playlists', p => p.curatorName),

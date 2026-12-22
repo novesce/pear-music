@@ -29,12 +29,13 @@ static bool check_pages_view(struct app *a) {
     if (!loaded) return false;
     compose(a);
     int edit = PAGE_OP(PA_EDIT, 0);
-    if (pages_custom(a) || !page_hit(a, TRACK_MENU, 0).w || !page_press(&v, edit) ||
+    if (!pages_custom(a) || !page_hit(a, TRACK_MENU, 0).w || !page_press(&v, edit) ||
+        !page_press(&v, PAGE_OP(PA_SHOW, SEC_ALBUMS)) ||
         !page_press(&v, PAGE_OP(PA_SHOW, SEC_ALBUMS)) ||
         !page_press(&v, PAGE_OP(PA_STYLE, SEC_ALBUMS)) ||
         !page_press(&v, PAGE_OP(PA_COUNT, SEC_TOP_SONGS))) return false;
     struct page_layout *layout = pages_layout(a);
-    if (!page_layout_row(layout, SEC_ALBUMS) || layout->top_songs != 5) return false;
+    if (page_layout_row(layout, SEC_ALBUMS) || layout->top_songs != 10) return false;
     for (int commit = 0; commit < 2; commit++) {
         struct hit handle = page_hit(a, PAGE_DRAG, 2);
         if (!handle.w || !acts_on_press(handle.action)) return false;
@@ -55,15 +56,15 @@ static bool check_pages_view(struct app *a) {
     page_layout_default(layout, PAGE_ARTIST);
     preferences_read(a, settings, true);
     json_decref(settings);
-    if (layout->order[0] != SEC_ALBUMS || layout->top_songs != 5 ||
-        !page_layout_shown(layout, SEC_ALBUMS) || !page_layout_row(layout, SEC_ALBUMS)) return false;
+    if (layout->order[0] != SEC_ALBUMS || layout->top_songs != 10 ||
+        !page_layout_shown(layout, SEC_ALBUMS) || page_layout_row(layout, SEC_ALBUMS)) return false;
     a->pages->scroll = 10000;
     compose(a);
     if (!page_hit(a, TRACK_MENU, 0).w || !page_hit(a, FAVORITE, 0).w) return false;
     a->pages->scroll = 0;
     compose(a);
     if (!page_press(&v, edit) || !page_press(&v, PAGE_OP(PA_RESET, 0)) || !page_press(&v, edit) ||
-        pages_custom(a)) return false;
+        !pages_custom(a)) return false;
     fixture = json_loads(
         "{\"kind\":\"album\",\"results\":[{\"collectionId\":99,\"collectionName\":\"High Tide\","
         "\"releaseDate\":\"2023-05-07\",\"artistId\":51,\"artistName\":\"Harbour Trio\"},"
@@ -81,4 +82,89 @@ static bool check_pages_view(struct app *a) {
     return !page_hit(a, ROW, 0).w && !page_hit(a, SHUFFLE_PLAY, 0).w &&
            page_press(&v, edit) && page_press(&v, PAGE_OP(PA_RESET, 0)) && page_press(&v, edit) &&
            page_hit(a, PAGE_ACTION, edit).w;
+}
+
+// Use only the guest chart or an offline fixture to preview a library.
+static void preview_browser(struct app *a, const char *route) {
+    if (strcmp(route, "artists") && strcmp(route, "genres")) return;
+    a->tabs[LIBRARY] = a->tabs[a->page];
+    a->page = LIBRARY;
+    COPY(a->library_route, route);
+    if (getenv("PEAR_SNAPSHOT_PICK")) browser_pick(a, atoi(getenv("PEAR_SNAPSHOT_PICK")));
+    a->browser.songs = getenv("PEAR_SNAPSHOT_SONGS") != NULL;
+}
+
+static bool browser_click(struct view *v, enum action op, int data) {
+    struct hit h = page_hit(v->a, op, data);
+    if (!h.w) return false;
+    v->x = h.x + h.w / 2;
+    v->y = h.y + h.h / 2;
+    h = hit_at(v);
+    if (h.action != op || h.data != data) return false;
+    click(v, NULL, 1, 1, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+    click(v, NULL, 2, 2, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+    compose(v->a);
+    return true;
+}
+
+static bool check_library_browser(struct app *a) {
+    struct view v = {.a = a, .w = 1240, .h = 860, .inside = true};
+    struct list *l = &a->tabs[LIBRARY];
+    a->scroller = NULL;
+    a->have_song = a->mini = a->typing = false;
+    a->controls->view.lyrics = a->controls->view.cider_queue_drawer = false;
+    open_menu(a, HIDDEN);
+    a->library_kind = ALL_ROWS;
+    for (int scale = 1; scale <= 2; scale++) {
+        if (!ui_resize(a, 1240 * scale, 860 * scale, scale)) return false;
+        a->page = LIBRARY;
+        l->n = 3;
+        l->songs[0] = (struct song){.artist="Trio", .album="Tides", .genre="Jazz", .name="One", .id="201"};
+        l->songs[1] = (struct song){.artist="Solo", .album="Sky", .genre="Folk", .name="Two", .id="202"};
+        l->songs[2] = (struct song){.artist="Trio", .album="Tides", .genre="Folk", .name="Three", .id="203"};
+        for (int pass = 0; pass < 2; pass++) {
+            COPY(a->library_route, pass ? "genres" : "artists");
+            a->browser = (struct library_browser){0};
+            compose(a);
+            if (page_hit(a, ROW, 0).w || !browser_click(&v, BROWSE_SEARCH, 0) || !a->browser.editing) return false;
+            browser_key(a, 0, 0, pass ? "jazz" : "trio");
+            compose(a);
+            if (page_hit(a, BROWSE_PICK, 1).w || !browser_click(&v, BROWSE_PICK, 0) ||
+                strcmp(a->browser.selected, pass ? "Jazz" : "Trio") || a->have_song) return false;
+            if (!browser_click(&v, BROWSE_MODE, 1) || !a->browser.songs || !page_hit(a, ROW, 0).w ||
+                page_hit(a, ROW, 1).w || !!page_hit(a, ROW, 2).w == !!pass) return false;
+            if (!browser_click(&v, OPEN_PANEL, BROWSER_OPTIONS) || a->controls->sheet != BROWSER_OPTIONS ||
+                a->controls->count < 2) return false;
+            open_menu(a, HIDDEN);
+            compose(a);
+            if (!browser_click(&v, BROWSE_LIST, 0) || !a->browser.collapsed ||
+                !browser_click(&v, BROWSE_LIST, 0) || a->browser.collapsed) return false;
+        }
+        // Exercise catalog navigation with the network detached. No HTTP
+        // request is made, including when restoring a history entry.
+        struct network *net = a->net;
+        bool offline = a->offline;
+        a->net = NULL;
+        a->offline = false;
+        a->tabs[SEARCH] = *l;
+        COPY(a->tabs[SEARCH].songs[0].artist_id, "901");
+        a->page = SEARCH;
+        compose(a);
+        if (!browser_click(&v, SONG_ARTIST, 0) || a->have_song || a->page != CATALOG ||
+            !a->catalog_mode || strcmp(a->catalog_artist_id, "901")) return false;
+        a->pages->has_latest = true;
+        a->pages->latest = (struct song){.name="Tides", .id="71"};
+        compose(a);
+        if (!browser_click(&v, PAGE_ITEM, SEC_LATEST << 8) || a->catalog_mode) return false;
+        command(a, CMD_BACKPAGE);
+        if (a->page != CATALOG || !a->catalog_mode || strcmp(a->catalog_artist_id, "901")) return false;
+        command(a, CMD_NEXTPAGE);
+        if (a->page != CATALOG || a->catalog_mode) return false;
+        command(a, CMD_BACKPAGE);
+        command(a, CMD_BACKPAGE);
+        if (a->page != SEARCH) return false;
+        a->net = net;
+        a->offline = offline;
+    }
+    return true;
 }

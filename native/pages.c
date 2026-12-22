@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "pages.h"
+#include "library_browser.h"
 #include "controls.h"
 #include "firefox.h"
 #include "scroll.h"
@@ -220,6 +221,10 @@ void pages_extras(struct app *a, const json_t *d) {
     }
     p->extras = EXTRAS_DONE;
     COPY(p->about, str(d, "about"));
+    p->favorite_known = json_is_boolean(get(d, "favorite"));
+    p->favorite = json_is_true(get(d, "favorite"));
+    if (*str(d, "portrait")) COPY(p->portrait.art, str(d, "portrait"));
+    if (*str(d, "genre")) COPY(p->genre, str(d, "genre"));
     COPY(p->origin, str(d, "origin"));
     COPY(p->born, str(d, "born"));
     COPY(p->notes, str(d, "notes"));
@@ -247,13 +252,40 @@ static bool needs_extras(const struct page_layout *l, enum page_kind kind) {
         if (page_layout_shown(l, list[i])) return true;
     return false;
 }
+// Resolve the credited artist only for the current selection. Ignore late
+// replies after a switch, sign-out, or library refresh.
+static void credit_done(void *arg, json_t *data) {
+    struct app *a = arg;
+    struct library_browser *b = &a->browser;
+    if (!browser_page(a) || strcmp(a->library_route, "artists") || !*b->credit_song ||
+        strcmp(b->credit_song, str(data, "song")) || !song_id(str(data, "artist")) ||
+        strcasecmp(b->selected, str(data, "name"))) return;
+    COPY(b->artist_id, str(data, "artist"));
+    COPY(b->portrait.art, str(data, "portrait"));
+    b->favorite_known = json_is_boolean(get(data, "favorite"));
+    b->favorite = json_is_true(get(data, "favorite"));
+    a->dirty = true;
+}
+void pages_credit(struct app *a) {
+    struct library_browser *b = &a->browser;
+    if (*b->credit_song || !*b->selected || !a->ff || a->guest || a->offline ||
+        strcmp(a->library_route, "artists")) return;
+    const struct list *l = &a->tabs[LIBRARY];
+    for (int i = 0; i < l->n; i++) {
+        const struct song *s = &l->songs[i];
+        if (!song_id(s->id) || !browser_matches(a, s)) continue;
+        COPY(b->credit_song, s->id);
+        if (!firefox_page(a->ff, "credit", s->id, credit_done, a)) b->credit_song[0] = 0;
+        break;
+    }
+}
 void pages_fetch(struct app *a, double now) {
     struct pages *p = current(a);
     if (!p || a->page != CATALOG || p->extras != EXTRAS_NONE) return;
     bool artist = p->kind == PAGE_ARTIST;
     const char *id = artist ? a->catalog_artist_id : p->album_id;
-    if (!needs_extras(pages_layout(a), p->kind)) return;
-    if (!song_id(id) && !*a->catalog_title) return;
+    if (!artist && !needs_extras(pages_layout(a), p->kind)) return;
+    if (!song_id(id) && (a->catalog_pending || !*a->catalog_title)) return;
     if (!song_id(id) || !a->ff || a->offline || a->guest) {
         p->extras = EXTRAS_FAILED;
         return;
@@ -276,7 +308,7 @@ void pages_fetch(struct app *a, double now) {
 bool pages_custom(struct app *a) {
     struct pages *p = current(a);
     return a->page == CATALOG && p &&
-           (p->editing || (!a->tabs[CATALOG].n && *a->catalog_title) ||
+           (p->kind == PAGE_ARTIST || p->editing || (!a->tabs[CATALOG].n && *a->catalog_title) ||
             !page_layout_is_default(pages_layout(a), p->kind));
 }
 static void changed(struct app *a) {
@@ -319,6 +351,12 @@ void pages_action(struct app *a, int data) {
         l->top_songs = page_layout_next_count(l->top_songs);
         p->expanded &= ~(1u << SEC_TOP_SONGS);
         changed(a);
+        break;
+    case PA_PREV:
+        if (s < SEC_COUNT && p->shelf[s] > 0) --p->shelf[s];
+        break;
+    case PA_NEXT:
+        if (s < SEC_COUNT && p->shelf[s] < PAGE_CARDS - 1) ++p->shelf[s];
         break;
     case PA_MORE:
         if (s < SEC_COUNT) p->expanded ^= 1u << s;
@@ -394,9 +432,15 @@ void pages_item(struct app *a, int data) {
     if (!c || i < 0 || i >= c->n) return;
     char id[sizeof c->items[i].id];
     COPY(id, c->items[i].id);
-    if (s == SEC_SIMILAR)
+    if (s == SEC_SIMILAR) {
+        struct song artist = c->items[i];
+        unsigned ticket = a->catalog_ticket;
         catalog_show(a, id, CATALOG_ARTIST_ID);
-    else if (s == SEC_VIDEOS)
+        if (a->catalog_ticket != ticket && a->pages) {
+            COPY(a->catalog_title, artist.name);
+            COPY(a->pages->portrait.art, artist.art);
+        }
+    } else if (s == SEC_VIDEOS)
         play_video(a, p, i);
     else if (s == SEC_PLAYLISTS) {
         char route[sizeof a->library_route], name[128];

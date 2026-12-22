@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define PEAR_CONTROL_TABLE
 #include "controls.h"
+#include "library_browser.h"
 #include "replay_panel.h"
 #include "library.h"
 #include "lyrics.h"
@@ -80,16 +81,35 @@ static void go(struct app *a, enum page page) {
 void navigate(struct app *a, enum page page) {
     if ((unsigned)page >= PAGES) return;
     struct controls *c = a->controls;
-    if (a->page != page) {
+    if (!c->restoring_catalog && (a->page != page || page == CATALOG)) {
         c->pages[c->nav] = a->page;
         if (c->nav == (int)LEN(c->pages) - 1) {
             memmove(c->pages, c->pages + 1, (LEN(c->pages) - 1) * sizeof(*c->pages));
+            memmove(c->catalog_history, c->catalog_history + 1,
+                    (LEN(c->catalog_history) - 1) * sizeof *c->catalog_history);
             c->nav--;
         }
         c->last = ++c->nav;
         c->pages[c->nav] = page;
+        c->catalog_history[c->nav] = (struct catalog_location){0};
     }
     go(a, page);
+}
+// Artist, release and related artist all use CATALOG. History needs the
+// concrete object to reopen, not just the shared page number.
+static void history_go(struct app *a, int slot) {
+    struct controls *c = a->controls;
+    struct catalog_location loc = c->catalog_history[slot];
+    if (c->pages[slot] == CATALOG && *loc.id) {
+        if (a->offline) { show(a, "Offline mode"); return; }
+        c->nav = slot;
+        c->restoring_catalog = true;
+        catalog_show(a, loc.id, loc.how);
+        c->restoring_catalog = false;
+    } else {
+        c->nav = slot;
+        go(a, c->pages[slot]);
+    }
 }
 static bool current_song(struct app *a, struct song *out) {
     if (!a->have_song) {
@@ -272,10 +292,10 @@ void command(struct app *a, int id) {
         a->mini = !a->mini;
         break;
     case CMD_BACKPAGE:
-        if (c->nav > 0) go(a, c->pages[--c->nav]);
+        if (c->nav > 0) history_go(a, c->nav - 1);
         break;
     case CMD_NEXTPAGE:
-        if (c->nav < c->last) go(a, c->pages[++c->nav]);
+        if (c->nav < c->last) history_go(a, c->nav + 1);
         break;
     case CMD_ALBUMS:
         collection(a, 1);
@@ -1042,6 +1062,20 @@ void open_menu(struct app *a, enum sheet type) {
                    c->view.hidden_places >> i & 1 ? "Hidden" : "Shown", APPLY_PREF, PR_PLACE + i);
         break;
     }
+    case BROWSER_OPTIONS: {
+        COPY(c->title, a->browser.selected);
+        int songs[CAP];
+        int n = browser_indices(a, songs, false);
+        if (!browser_page(a) || !n) break;
+        c->row = songs[0];
+        c->target = a->tabs[LIBRARY].songs[c->row];
+        if (!strcmp(a->library_route, "artists") && !a->offline && song_id(c->target.id))
+            button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
+        snprintf(detail, sizeof detail, "%d %s", n, n == 1 ? "song" : "songs");
+        option(a, ICON_NEXT, "Play next", detail, QUEUE_BATCH, n);
+        option(a, ICON_QUEUE, "Play after this list", detail, QUEUE_BATCH, -n);
+        break;
+    }
     case ARTIST_ALBUMS:
         COPY(c->title, *a->catalog_artist ? a->catalog_artist : "Albums");
         for (int i = 0; i < a->catalog_albums_n; i++)
@@ -1559,7 +1593,9 @@ void choose(struct app *a, int i) {
             break;
         }
         if (item.op == QUEUE_BATCH) {
-            if (l->n != abs(x)) show(a, "Track list changed. Choose the list again.");
+            int rows[CAP];
+            int n = origin == BROWSER_OPTIONS ? browser_indices(a, rows, false) : l->n;
+            if (n != abs(x)) show(a, "Track list changed. Choose the list again.");
             else if (!queue_batch(a, x > 0 ? PLAY_NEXT : PLAY_AFTER))
                 show(a, "The list did not fit. The queue is unchanged.");
         } else if (item.op == QUEUE_OP)

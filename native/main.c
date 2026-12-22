@@ -33,6 +33,7 @@
 #include "editorial.h"
 #include "page_cache.h"
 #include "pages.h"
+#include "library_browser.h"
 #include "scrobble.h"
 #include "deeplink.h"
 #include "desktop.h"
@@ -193,6 +194,7 @@ static void adjust_fader(struct view *v) {
 static void action(struct view *v, struct hit h, uint32_t serial) {
     struct app *a = v->a;
     a->typing = false;
+    a->browser.editing = false;
     a->controls->paste_page = PAGES;
     a->dirty = true;
     a->controls->view.filtering = false;
@@ -421,6 +423,65 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         if (a->page == CATALOG && a->catalog_mode)
             player_station(a, a->catalog_artist_id, a->catalog_title);
         break;
+    case BROWSE_MODE:
+        a->browser.songs = h.data != 0;
+        a->tabs[LIBRARY].first = 0;
+        if (a->scroller) a->scroller->page = PAGES;
+        break;
+    case BROWSE_LIST:
+        if (a->browser.narrow) {
+            a->browser.selected[0] = 0;
+            a->browser.collapsed = false;
+        } else a->browser.collapsed = !a->browser.collapsed;
+        break;
+    case BROWSE_PICK:
+        browser_pick(a, h.data);
+        if (a->scroller) a->scroller->page = PAGES;
+        break;
+    case BROWSE_SEARCH:
+        if (h.data) a->browser.filter[0] = 0;
+        a->browser.editing = true;
+        break;
+    case BROWSE_PLAY: {
+        int rows[CAP];
+        int n = browser_indices(a, rows, false);
+        if (!browser_page(a) || !n) break;
+        if (a->shuffle != !!h.data) player_action(a, SHUFFLE, 0);
+        player_select(a, rows[h.data ? queue_random(a, (unsigned)n) : 0]);
+        break;
+    }
+    case ARTIST_STAR: {
+        bool profile = a->page == CATALOG && a->catalog_mode && a->pages;
+        if (profile ? !a->pages->favorite_known : !browser_page(a) || !a->browser.favorite_known) break;
+        const char *id = profile ? a->catalog_artist_id : a->browser.artist_id;
+        bool on = profile ? a->pages->favorite : a->browser.favorite;
+        bool sent = firefox_artist_favorite(a->ff, id, !on);
+        COPY(a->status, sent ? "Updating artist favorite…" : "Could not start artist favorite. Try again.");
+        break;
+    }
+    case SONG_ARTIST:
+    case SONG_ALBUM: {
+        const struct list *list = &a->tabs[a->page];
+        const struct song *song = h.data == -1 && a->have_song ? &a->current :
+                                  (unsigned)h.data < (unsigned)list->n ? list->songs + h.data : NULL;
+        if (!song) break;
+        char artist[sizeof song->artist];
+        COPY(artist, song->artist);
+        unsigned ticket = a->catalog_ticket;
+        if (h.action == SONG_ARTIST && browser_page(a) && !strcmp(a->library_route, "artists") &&
+            browser_matches(a, song) && song_id(a->browser.artist_id))
+            catalog_show(a, a->browser.artist_id, CATALOG_ARTIST_ID);
+        else if (h.action == SONG_ARTIST && song_id(song->artist_id))
+            catalog_show(a, song->artist_id, CATALOG_ARTIST_ID);
+        else
+            catalog_show(a, song->id, h.action == SONG_ARTIST ? CATALOG_ARTIST_OF : CATALOG_ALBUM_OF);
+        if (ticket != a->catalog_ticket && a->catalog_mode) {
+            COPY(a->catalog_title, artist);
+            if (a->pages && !strcmp(a->catalog_artist_id, a->browser.artist_id) && *a->catalog_artist_id)
+                COPY(a->pages->portrait.art, a->browser.portrait.art);
+        }
+        break;
+    }
     case CATALOG_ARTIST:
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
         break;
@@ -737,7 +798,11 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     }
     struct hit h = hit_at(v);
     if (button == BTN_RIGHT) {
-        if (h.action == ROW || h.action == SAVE_COPY || h.action == TRACK_MENU || h.action == FAVORITE)
+        if (h.action == BROWSE_PICK) {
+            browser_pick(v->a, h.data);
+            open_menu(v->a, BROWSER_OPTIONS);
+        } else if (h.action == ROW || h.action == SAVE_COPY || h.action == TRACK_MENU || h.action == FAVORITE ||
+                   ((h.action == SONG_ALBUM || h.action == SONG_ARTIST) && h.data >= 0))
             menu_track(v->a, h.data);
         return;
     }
@@ -819,6 +884,12 @@ static void axis_frame(void *d, struct wl_pointer *p) {
             int by = steps < -8192 ? -8192 : steps > 8192 ? 8192 : (int)steps;
             if (lyrics_ui_contains(a, ui_coord(a, v->x), ui_coord(a, v->y))) {
                 lyrics_ui_wheel((double)by);
+                a->dirty = true;
+            } else if (!menu && browser_page(a) && !a->browser.collapsed &&
+                       ui_coord(a, v->x) < a->browser.list_end && ui_coord(a, v->y) >= 78) {
+                int offset = a->browser.offset + by;
+                a->browser.offset = offset < 0 ? 0 : offset > a->browser.limit ? a->browser.limit : offset;
+                s->history.n = 0;
                 a->dirty = true;
             } else if (menu)
                 sheet_scroll(a, by, wheel, motion_ms());
@@ -957,6 +1028,56 @@ static void modifiers(void *d, struct wl_keyboard *k, uint32_t s, uint32_t dep, 
     struct view *v = d;
     if (v->state) xkb_state_update_mask(v->state, dep, latch, lock, 0, 0, group);
 }
+static bool browser_key(struct app *a, unsigned sym, unsigned mods, const char *utf) {
+    struct library_browser *g = &a->browser;
+    int rows[CAP], step = sym == XKB_KEY_Down ? 1 : sym == XKB_KEY_Up ? -1 : 0;
+    if (g->editing) {
+        size_t n = strlen(g->filter), bytes = strlen(utf);
+        if (sym == XKB_KEY_Escape) {
+            g->editing = false;
+            g->filter[0] = 0;
+        } else if (sym == XKB_KEY_Return || step) {
+            int count = browser_indices(a, rows, true);
+            if (count) browser_pick(a, rows[step < 0 ? count - 1 : 0]);
+        } else if (sym == XKB_KEY_BackSpace && n) {
+            while (n && ((unsigned char)g->filter[--n] & 192) == 128) {}
+            g->filter[n] = 0;
+        } else if (!(mods & ~2u) && bytes && (unsigned char)*utf >= 32 && n + bytes < sizeof g->filter)
+            memcpy(g->filter + n, utf, bytes + 1);
+        g->offset = 0;
+        return true;
+    }
+    if (mods || (!step && sym != XKB_KEY_Return)) return false;
+    if (!g->songs && step) {
+        int count = browser_indices(a, rows, true);
+        int i = 0;
+        while (i < count && !browser_matches(a, &a->tabs[LIBRARY].songs[rows[i]])) i++;
+        if (i == count) i = step < 0 ? count - 1 : 0;
+        else if (i + step >= 0 && i + step < count) i += step;
+        if (count) {
+            browser_pick(a, rows[i]);
+            int stride = !strcmp(a->library_route, "artists") ? 56 : 40;
+            int visible = count * stride - g->limit;
+            if (g->offset > i * stride) g->offset = i * stride;
+            if ((i + 1) * stride - visible > g->offset) g->offset = (i + 1) * stride - visible;
+        }
+        return true;
+    }
+    struct list *l = &a->tabs[LIBRARY];
+    int n = browser_indices(a, rows, false);
+    if (!n) return true;
+    int at = 0;
+    while (at < n && rows[at] != l->selected) at++;
+    if (at == n) at = 0;
+    if (!step) player_select(a, rows[at]);
+    else {
+        if (at + step >= 0 && at + step < n) at += step;
+        l->selected = rows[at];
+        if (at < l->first) scroll_glide_to(a, at, motion_ms());
+        if (at >= l->first + a->visible) scroll_glide_to(a, at - a->visible + 1, motion_ms());
+    }
+    return true;
+}
 static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, uint32_t code,
                 uint32_t state) {
     (void)k;
@@ -988,6 +1109,7 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     char utf[16] = {0};
     int nbytes = xkb_state_key_get_utf8(v->state, code, utf, sizeof utf);
     if (nbytes < 0 || (size_t)nbytes >= sizeof utf) utf[0] = 0;
+    if (browser_page(a) && a->controls->sheet == HIDDEN && browser_key(a, sym, mods, utf)) return;
     if (menu_key(a, sym, mods, utf)) return;
     if (a->page == CATALOG && !a->typing && pages_key(a, sym)) return;
     if (mods == 3 && xkb_keysym_to_lower(sym) == XKB_KEY_q)
@@ -1760,6 +1882,8 @@ static bool run(struct view *v) {
         snapshots_region(a, firefox_region(a->ff));
         if (epoch != a->snapshot_epoch) {
             editorial_forget(a);
+            a->browser = (struct library_browser){0};
+            if (a->pages) a->pages->favorite_known = false;
             a->tabs[LIBRARY].n = a->tabs[LIBRARY].first = a->tabs[LIBRARY].selected = 0;
             a->next_offset = 0;
             if (reset) {
@@ -1794,6 +1918,7 @@ static bool run(struct view *v) {
         if (a->fm && a->dirty) fm_update_presence(a);
         if (a->editorial) editorial_tick(a);
         if (a->page == CATALOG) pages_fetch(a, motion_ms());
+        if (browser_page(a)) pages_credit(a);
         if (a->cast) cast_update_metadata(a);
         if (a->airplay2) airplay2_update_playback(a);
 #ifdef PEAR_DBUS
@@ -2239,14 +2364,16 @@ static bool offscreen(struct view *v, bool picture) {
         json_decref(j);
     }
     if (picture && getenv("PEAR_SNAPSHOT_PREFS_AT")) a->controls->view.scroll = atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
+    const char *browse = picture ? getenv("PEAR_SNAPSHOT_LIBRARY") : NULL;
     // PEAR_SNAPSHOT_CATALOG=0 opens the first song's album, 1 its artist.
     const char *open = picture ? getenv("PEAR_SNAPSHOT_CATALOG") : NULL;
-    if (open && a->tabs[a->page].n) {
+    if ((open || browse) && a->tabs[a->page].n && !a->offline) {
         ring_timeout(a->ring, 19000, TEST_END, false);
-        catalog_show(a, a->tabs[a->page].songs[0].id, atoi(open) ? CATALOG_ARTIST_OF : CATALOG_ALBUM_OF);
+        if (browse) preview_browser(a, browse);
+        else catalog_show(a, a->tabs[a->page].songs[0].id, atoi(open) ? CATALOG_ARTIST_OF : CATALOG_ALBUM_OF);
         for (;;) {
             compose(a);
-            bool waiting = a->catalog_pending;
+            bool waiting = a->catalog_pending || a->poster.pending;
             for (int i = 0; i < ART; i++)
                 waiting |= a->covers[i].pending;
             if (!waiting) break;
@@ -2256,7 +2383,8 @@ static bool offscreen(struct view *v, bool picture) {
             if (ring_next(a->ring, &tag, &res, &more, true) != 1 || tag == TEST_END) break;
             event(a, tag, res, more);
         }
-        fprintf(stderr, "Catalog page: %d songs, %d albums. %s\n", a->tabs[CATALOG].n, a->catalog_albums_n, a->status);
+        if (!browse)
+            fprintf(stderr, "Catalog page: %d songs, %d albums. %s\n", a->tabs[CATALOG].n, a->catalog_albums_n, a->status);
         if (getenv("PEAR_SNAPSHOT_ALBUMS")) open_menu(a, ARTIST_ALBUMS);
     }
     // PEAR_SNAPSHOT_SCRIPTS=1 shows invented titles and word-timed lyrics in
@@ -2268,6 +2396,7 @@ static bool offscreen(struct view *v, bool picture) {
         a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;
         a->page = FAVORITES;
     }
+    if (browse && a->offline) preview_browser(a, browse);
     if (picture && getenv("PEAR_SNAPSHOT_WELCOME")) open_menu(a, WELCOME);
     // PEAR_SNAPSHOT_REMOTE=1 opens Remote control; =on shows it serving.
     const char *remote = picture ? getenv("PEAR_SNAPSHOT_REMOTE") : NULL;
@@ -2567,6 +2696,10 @@ static bool offscreen(struct view *v, bool picture) {
     }
     if (!check_parallel(a)) {
         fprintf(stderr, "Raster helpers drew different pixels from one thread\n");
+        return false;
+    }
+    if (!check_library_browser(a)) {
+        fprintf(stderr, "Artist and genre navigation failed\n");
         return false;
     }
     if (!check_queue_drag(a)) {

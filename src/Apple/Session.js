@@ -138,6 +138,10 @@
             if (typeof a?.[k] === 'string') attrs[k] = a[k].slice(0,512);
         for (const k of ['canEdit','isLive'])
             if (typeof a?.[k] === 'boolean') attrs[k] = a[k];
+        if (Array.isArray(a?.genreNames)) {
+            const genre = a.genreNames.find(v => typeof v === 'string' && v.trim());
+            if (genre) attrs.genreNames = [genre.trim().slice(0, 96)];
+        }
         if (typeof a?.editorialNotes?.tagline === 'string') attrs.editorialNotes = {tagline:a.editorialNotes.tagline.slice(0,512)};
         if (Number.isFinite(a?.durationInMillis)) attrs.durationInMillis = a.durationInMillis;
         const catalogId = String(a?.playParams?.catalogId);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "queue.h"
+#include "library_browser.h"
 #include <math.h>
 #include <string.h>
 #include <time.h>
@@ -98,6 +99,8 @@ static void start_source(struct app *a, const struct song *source, int count, in
         int tracks[CAP] = {0}, total = 0, cursor = 0;
         for (int i = 0; i < count; ++i) {
             if (source[i].collection[0]) continue;
+            if (source == a->tabs[LIBRARY].songs && browser_page(a) && browser_matches(a, source + index) &&
+                !browser_matches(a, source + i)) continue;
             if (i == index) cursor = total;
             tracks[total++] = i;
         }
@@ -227,13 +230,16 @@ static void insert(struct app *a, struct song song, enum action action) {
 bool queue_batch(struct app *a, enum action action) {
     if (a->page == QUEUE || (action != PLAY_NEXT && action != PLAY_AFTER)) return false;
     const struct list *source = &a->tabs[a->page];
-    int count = source->n;
+    int rows[CAP];
+    bool grouped = browser_page(a);
+    int count = grouped ? browser_indices(a, rows, false) : source->n;
     if (!count || count > CAP - a->tabs[QUEUE].n) return false;
     for (int j = 0; j < count; j++)
-        if (*source->songs[j].collection) return false;
+        if (*source->songs[grouped ? rows[j] : j].collection) return false;
     int index = insertion_index(a, action);
     insert_gap(a, index, count, action == PLAY_AFTER ? Q_AFTER : Q_REQUEST);
-    memcpy(a->tabs[QUEUE].songs + index, source->songs, (size_t)count * sizeof(*source->songs));
+    for (int j = 0; j < count; j++)
+        a->tabs[QUEUE].songs[index + j] = source->songs[grouped ? rows[j] : j];
     COPY(a->status, action == PLAY_NEXT ? "Playing the selection next" : "Queued after this list");
     return true;
 }

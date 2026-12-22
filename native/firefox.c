@@ -88,7 +88,7 @@ struct firefox {
     bool draining;
     struct ff_read reads[MAX_READS], *reading;
     char heart_id[21];
-    bool heart_recheck;
+    bool heart_recheck, heart_artist;
     int heart_wanted; // -1 reads the flag, 0 removes, 1 adds, -2 suggest less, -3 clear rating
     char region[3];
     int64_t store_by;
@@ -167,6 +167,7 @@ static void heart_done(struct firefox *f, json_t *value) {
         json_is_boolean(json_object_get(value, "on")) && match) {
         strcpy(s->favorite_id, f->heart_id);
         s->favorite_on = on;
+        s->favorite_artist = f->heart_artist;
         s->favorite_rating = rating;
         s->favorite_neutral = f->heart_wanted == -1 && yes(value, "neutral");
         s->favorite_seq++;
@@ -183,7 +184,8 @@ static void heart_done(struct firefox *f, json_t *value) {
     else if (status == 429)
         message(f, "Apple Music is busy. Try again later.");
     else
-        message(f, "Apple Music couldn't confirm the favorite. Check Favorite Songs.");
+        message(f, f->heart_artist ? "Apple Music couldn't confirm the artist favorite." :
+                                     "Apple Music couldn't confirm the favorite. Check Favorite Songs.");
     f->heart_id[0] = 0;
 }
 static struct ff_read *read_by_id(struct firefox *f, json_int_t id) {
@@ -892,8 +894,9 @@ static bool send_heart(struct firefox *f) {
                             : f->heart_wanted == -3                   ? "0"
                             : f->heart_wanted                         ? "true"
                                                                       : "false";
-    int n = snprintf(code, sizeof code, "%s('%s',%s,'%s',%s)", js_Favorite, f->heart_id, operation,
-                     country(f->region) ? f->region : "", f->heart_wanted == -1 ? "true" : "false");
+    int n = snprintf(code, sizeof code, "%s('%s',%s,'%s',%s,%s)", js_Favorite, f->heart_id, operation,
+                     country(f->region) ? f->region : "", f->heart_wanted == -1 ? "true" : "false",
+                     f->heart_artist ? "true" : "false");
     return n > 0 && (size_t)n < sizeof code && eval(f, HEART, code, false) && yield_read(f);
 }
 static bool tick(struct firefox *f) {
@@ -1718,7 +1721,7 @@ bool firefox_editorial(struct firefox *f, const char *hub, void (*done)(void *, 
 }
 bool firefox_page(struct firefox *f, const char *kind, const char *id, void (*done)(void *, json_t *),
                   void *opaque) {
-    return kind && (!strcmp(kind, "artist") || !strcmp(kind, "album")) && numeric(id) &&
+    return kind && (!strcmp(kind, "artist") || !strcmp(kind, "album") || !strcmp(kind, "credit")) && numeric(id) &&
            enqueue_read(f, PAGE, kind, id, 0, done, opaque);
 }
 bool firefox_save(struct firefox *f, const char *id, bool video) {
@@ -1852,14 +1855,21 @@ bool firefox_playlist_reorder(struct firefox *f, const char *playlist_id, json_t
     return ensure(f, false);
 }
 
-static bool heart_start(struct firefox *f, const char *id, int desired) {
+static bool heart_submit(struct firefox *f, const char *id, int desired, bool artist) {
     if (!f || !numeric(id) || f->heart_id[0] || (f->login && f->state.pending)) return false;
     strcpy(f->heart_id, id);
+    f->heart_artist = artist;
     f->heart_wanted = desired;
     f->heart_recheck = false;
     if (ensure(f, false)) return true;
     heart_done(f, NULL);
     return false;
+}
+static bool heart_start(struct firefox *f, const char *id, int desired) {
+    return heart_submit(f, id, desired, false);
+}
+bool firefox_artist_favorite(struct firefox *f, const char *id, bool on) {
+    return f && f->state.authorized && heart_submit(f, id, on ? 1 : 0, true);
 }
 bool firefox_favorite(struct firefox *f, const char *id, bool on) { return heart_start(f, id, on ? 1 : 0); }
 bool firefox_rate(struct firefox *f, const char *id, int rating) {

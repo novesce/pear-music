@@ -199,15 +199,26 @@ Use Apple Library's Favorite Songs collection for an online refresh.
 
 ### Artist and album pages
 
+In **Library → Artists** or **Genres**, filter the list on the left, select
+a name and switch between **Albums** and **Songs**. Both views group the
+loaded library tracks (up to 200). Play, shuffle and queue actions apply to
+that selection. At narrow widths, use the list button to return to the index.
+
+Click an artist’s name in the player or search results, or the chevron by
+their library heading, to open their catalog profile. It includes Top Songs,
+Latest Release, albums, singles and videos where available. Apple Music can
+also supply portraits, playlists, similar artists and a biography. The star
+appears when Apple reports the artist’s favorite state.
+
 Open a track’s menu and choose **Song details** for credits, tempo and key
 where Apple supplies them. **Start station from song** uses that track as
-the seed. Artist pages also offer **Start station**.
+the seed. Choose **Radio** on an artist profile to start their station.
 
 On an artist or album, choose **Edit page**. Drag the handles or use the
 arrows to reorder sections. Switch on the sections you want, choose a row
 or grid for releases and set how many top songs to show. **Done** keeps
 one layout for all artists and a separate one for albums. **Reset** restores
-the original track list layout.
+the full artist profile or the album track list.
 
 ### Queue and playback order
 

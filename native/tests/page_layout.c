@@ -17,10 +17,10 @@ static void defaults(void) {
     static const int artist[] = {SEC_TOP_SONGS, SEC_LATEST,     SEC_ALBUMS,  SEC_SINGLES, SEC_VIDEOS,
                                  SEC_PLAYLISTS, SEC_APPEARS_ON, SEC_SIMILAR, SEC_ABOUT};
     order_is(&l, artist, 9);
-    // Today's artist page: every top song and nothing else.
-    assert(page_layout_shown(&l, SEC_TOP_SONGS) && l.top_songs == 0);
-    for (int i = 1; i < 9; i++) assert(!page_layout_shown(&l, artist[i]));
-    assert(!page_layout_row(&l, SEC_ALBUMS) && page_layout_row(&l, SEC_SINGLES));
+    // A profile starts with a top-five preview and all available shelves.
+    assert(page_layout_shown(&l, SEC_TOP_SONGS) && l.top_songs == 5);
+    for (int i = 1; i < 9; i++) assert(page_layout_shown(&l, artist[i]));
+    assert(page_layout_row(&l, SEC_ALBUMS) && page_layout_row(&l, SEC_SINGLES));
     assert(!page_layout_row(&l, SEC_ABOUT) && !page_layout_row(&l, SEC_TOP_SONGS));
     assert(page_layout_slot(&l, SEC_TRACKS) == -1 && !page_layout_shown(&l, SEC_TRACKS));
     assert(page_layout_is_default(&l, PAGE_ARTIST) && !page_layout_is_default(&l, PAGE_ALBUM));
@@ -58,7 +58,7 @@ static void hiding(void) {
     page_layout_default(&l, PAGE_ARTIST);
     page_layout_toggle(&l, SEC_ALBUMS);
     page_layout_toggle(&l, SEC_TOP_SONGS);
-    assert(page_layout_shown(&l, SEC_ALBUMS) && !page_layout_shown(&l, SEC_TOP_SONGS));
+    assert(!page_layout_shown(&l, SEC_ALBUMS) && !page_layout_shown(&l, SEC_TOP_SONGS));
     page_layout_toggle(&l, SEC_TRACKS); // not on this page
     assert(!page_layout_shown(&l, SEC_TRACKS));
     page_layout_toggle(&l, SEC_ALBUMS);
@@ -100,7 +100,7 @@ static void saving(void) {
            !memcmp(back[PAGE_ARTIST].order, artist->order, artist->count) &&
            back[PAGE_ARTIST].hidden == artist->hidden && back[PAGE_ARTIST].rows == artist->rows &&
            back[PAGE_ARTIST].top_songs == 10 && page_layout_is_default(&back[PAGE_ALBUM], PAGE_ALBUM));
-    assert(page_layout_shown(&back[PAGE_ARTIST], SEC_ABOUT) && back[PAGE_ARTIST].order[0] == SEC_ABOUT);
+    assert(!page_layout_shown(&back[PAGE_ARTIST], SEC_ABOUT) && back[PAGE_ARTIST].order[0] == SEC_ABOUT);
     json_decref(reread);
 
     // Back to the defaults removes the key again.
@@ -113,7 +113,7 @@ static void loading(void) {
     struct page_layout l;
     // Unknown, repeated and other-page names are skipped, sections missing
     // from an older file keep their default place and visibility, and a
-    // count Pear does not offer falls back to all.
+    // count Pear does not offer falls back to five.
     json_t *saved = json_loads("{\"sections\":[{\"id\":\"releaseInfo\",\"show\":true},"
                                "{\"id\":\"lyrics\",\"show\":true},{\"id\":\"albums\",\"show\":true},"
                                "{\"id\":\"tracks\",\"show\":false},{\"id\":\"releaseInfo\",\"show\":false},"
@@ -128,8 +128,8 @@ static void loading(void) {
     assert(l.top_songs == 0);
     page_layout_load(&l, PAGE_ARTIST, saved);
     assert(l.count == 9 && l.order[2] == SEC_ALBUMS && page_layout_shown(&l, SEC_ALBUMS));
-    assert(l.order[0] == SEC_TOP_SONGS && page_layout_shown(&l, SEC_TOP_SONGS) && l.top_songs == 0);
-    assert(l.order[1] == SEC_LATEST && l.order[8] == SEC_ABOUT && !page_layout_shown(&l, SEC_ABOUT));
+    assert(l.order[0] == SEC_TOP_SONGS && page_layout_shown(&l, SEC_TOP_SONGS) && l.top_songs == 5);
+    assert(l.order[1] == SEC_LATEST && l.order[8] == SEC_ABOUT && page_layout_shown(&l, SEC_ABOUT));
     json_decref(saved);
     // Garbage reads as the defaults.
     json_t *junk = json_loads("{\"sections\":\"albums\",\"topSongs\":\"ten\"}", 0, NULL);

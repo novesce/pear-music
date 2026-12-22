@@ -24,12 +24,12 @@ function setup(opts = {}) {
                 if (path === '/v1/catalog/jp/songs/123/library') {
                     return {data:{data:opts.libraryId ? [{type:'library-songs', id:opts.libraryId}] : []}};
                 }
-                assert.equal(path,'/v1/catalog/jp/songs');
+                assert.equal(path,opts.artist ? '/v1/catalog/jp/artists' : '/v1/catalog/jp/songs');
                 assert.equal(query.extend,'inFavorites');
                 assert.equal(query.ids,'123');
                 if (opts.logout) kit.isAuthorized = false;
                 const flag = delay-- > 0 ? !on : on;
-                return {data:{data:[{id:opts.other ? '999':'123', type:'songs',
+                return {data:{data:[{id:opts.other ? '999':'123', type:opts.artist ? 'artists' : 'songs',
                     attributes:{inFavorites:opts.noFlag ? undefined : flag}}]}};
             }
             writes.push({path, query, ...request});
@@ -49,6 +49,15 @@ function setup(opts = {}) {
         setTimeout:fn=>fn()});
     return {op,writes,toggles};
 }
+test('artist star is verified independently of the song and its rating', async () => {
+    const {op,writes,toggles} = setup({artist:true, current:'123'});
+    assert.equal((await op('123', true, 'jp', false, true)).on, true);
+    assert.equal((await op('123', false, 'jp', false, true)).on, false);
+    assert.equal((await op('123', -1, 'jp', false, true)).ok, false);
+    assert.equal(toggles.length, 0);
+    assert.deepEqual(writes.map(w => [w.path, w.query['ids[artists]'], w.method]),
+        [['/v1/me/favorites','123','POST'],['/v1/me/favorites','123','DELETE']]);
+});
 test('use only a matching now-playing button', async () => {
     const {op,writes,toggles} = setup({current:'123'});
     assert.equal((await op('123',true,'jp')).on,true);

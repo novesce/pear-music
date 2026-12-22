@@ -112,6 +112,7 @@ enum action {
     SAVE_COPY,
     SHUFFLE_PLAY,
     CATALOG_ARTIST,
+    SONG_ARTIST, SONG_ALBUM, BROWSE_PICK, BROWSE_SEARCH, BROWSE_LIST, BROWSE_PLAY, BROWSE_MODE, ARTIST_STAR,
     CLEAR_SEARCH,
     SIDE_SECTION,
     SIDE_NAV,
@@ -142,7 +143,7 @@ struct hit {
 enum library_view { ALL_ROWS, FAVORITE_ROWS, LOCATE_FAVORITES, FAVORITE_TRACKS, EDITABLE_ROWS };
 struct song {
     char id[96], name[240], artist[192], album[192], art[768], collection[130];
-    char year[12], genre[40];
+    char year[12], genre[40], artist_id[24];
     const char *path;
     int duration;
     bool favorite, video, local_favorite, explicit_flag;
@@ -174,7 +175,16 @@ struct library_fetch {
     bool cacheable;
     char route[176];
 };
+struct library_browser {
+    char selected[192], filter[192];
+    int list_end, offset, limit;
+    bool editing, collapsed, songs, narrow;
+    char credit_song[96], artist_id[24];
+    bool favorite_known, favorite;
+    struct song portrait;
+};
 struct app {
+    struct library_browser browser;
     struct ring *ring;
     struct folder *folder;
     struct firefox *ff;

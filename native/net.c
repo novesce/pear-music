@@ -19,7 +19,8 @@
 // libcurl handles TLS and HTTP. Only the ring decides when to wake the UI.
 // Two reserved catalog tasks and a dedicated panorama surround the
 // thumbnail pool. HTTP/2 can fill three five-column shelves on one socket.
-enum { MAX_JOBS = 2 + COVER_STREAMS + 1 };
+// A screen full of thumbnail requests must not block opening a catalog page.
+enum { COVER_END = 2 + COVER_STREAMS, MAX_JOBS = COVER_END + 2 + 1 };
 struct task {
     CURL *easy;
     size_t used, capacity;
@@ -150,7 +151,7 @@ bool start_net(struct app *a) {
         struct task *t = n->tasks + i;
         // The panorama has one reserved slot. Full 1200 px covers can
         // exceed the thumbnail limit and should not block any catalog job.
-        t->capacity = i < 2 || i == MAX_JOBS - 1 ? 2 * MIB : MIB / 2;
+        t->capacity = i < 2 || i >= COVER_END ? 2 * MIB : MIB / 2;
         if (!(t->data = take(&a->storage, t->capacity))) return false;
     }
     return true;
@@ -177,9 +178,10 @@ static bool begin(struct app *a, const char *url, int request, unsigned version,
         i = MAX_JOBS - 1;
         if (n->tasks[i].easy || n->tasks[i].held) return false;
     } else if (request >= 0) {
-        while (i < MAX_JOBS - 1 && (n->tasks[i].easy || n->tasks[i].held))
+        unsigned limit = request < ART ? COVER_END : MAX_JOBS - 1;
+        while (i < limit && (n->tasks[i].easy || n->tasks[i].held))
             i++;
-        if (i == MAX_JOBS - 1) return false;
+        if (i == limit) return false;
     }
     struct task *t = request == APPLE_LIBRARY ? &n->library : n->tasks + i;
     if (t == &n->library) {

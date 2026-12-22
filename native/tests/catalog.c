@@ -24,6 +24,14 @@ static void (*callback)(void *, json_t *);
 static const unsigned char chart[] = "{\"feed\":{\"results\":[{\"id\":\"31\",\"name\":\"Test\"}]}}";
 static char dir[PATH_MAX];
 
+void navigate(struct app *app, enum page page) {
+    assert(app == &a && page == CATALOG);
+    a.page = page;
+}
+bool fetch(struct app *app, const char *url, int request, unsigned version) {
+    assert(app == &a && request == CATALOG_LOOKUP && version && strstr(url, "lookup?id=123&entity=song"));
+    return true;
+}
 bool apple_api_fetch(struct app *app, const char *url, int request, unsigned version) {
     assert(app == &a && request == -1 && version && strstr(url, "/us/music/"));
     requests++;
@@ -130,8 +138,10 @@ static void collections(void) {
     assert(l->n==1 && !strcmp(l->songs[0].album,"One"));
     catalog_open(&a,"favorites/artists","Favorite artists");
     deliver("artists",0,"{\"data\":[{\"type\":\"library-artists\",\"id\":\"r.artist\","
-        "\"attributes\":{\"name\":\"Artist\",\"inFavorites\":true}}]}");
+        "\"attributes\":{\"name\":\"Artist\",\"playParams\":{\"catalogId\":\"123\"},\"inFavorites\":true}}]}");
     assert(l->n==1 && !strcmp(l->songs[0].collection,"r.artist"));
+    assert(catalog_expand(&a, 0) && a.page == CATALOG && a.catalog_mode && !strcmp(a.catalog_artist_id, "123"));
+    a.catalog_pending = false;
     catalog_open(&a,"favorites/playlists","Favorite playlists");
     deliver("playlists",0,"{\"data\":[{\"type\":\"library-playlists\",\"id\":\"p.good\","
         "\"attributes\":{\"name\":\"Good\",\"inFavorites\":true}}]}");

@@ -132,7 +132,7 @@ $(BUILD)/lyrics-test: tests/lyrics.c $(BASE_TEST) $(BUILD)/lyrics.o $(BUILD)/lyr
 $(BUILD)/songinfo-test: tests/songinfo.c $(BASE_TEST) $(BUILD)/songinfo.o $(CATALOG_TEST)
 $(BUILD)/spicy_lyrics-test: tests/spicy_lyrics.c $(BUILD)/spicy_lyrics.o
 $(BUILD)/apple_api-test: LDFLAGS += -Wl,--wrap=execv
-$(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(CATALOG_TEST) $(BUILD)/editorial.o
+$(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(CATALOG_TEST) $(BUILD)/editorial.o $(BUILD)/pages.o
 $(BUILD)/covers-test: tests/covers.c $(BASE_TEST) $(CATALOG_TEST)
 $(BUILD)/page_layout-test: tests/page_layout.c $(BUILD)/page_layout.o
 $(BUILD)/pages-test: tests/pages.c $(BASE_TEST) $(BUILD)/pages.o $(BUILD)/page_layout.o

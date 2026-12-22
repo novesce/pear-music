@@ -139,7 +139,8 @@ enum sheet {
     REPLAY_SAVE_PATH,
     REMOTE_PANEL,
     REMOTE_ADDRESS,
-    WIDGET_EDIT
+    WIDGET_EDIT,
+    BROWSER_OPTIONS
 };
 struct choice {
     char title[132], detail[128];
@@ -158,6 +159,8 @@ struct controls {
 
     int row, cue;
     enum page pages[32];
+    struct catalog_location { char id[24]; int how; } catalog_history[32];
+    bool restoring_catalog;
     int nav, last;
     int sleep;
     double mark, until, resume_volume;

@@ -17,7 +17,7 @@ struct ff_state {
     double sampled;         // page performance clock ms the page read position, 0 if unknown
     double sampled_wall_ms; // CLOCK_REALTIME ms NTP midpoint of the MEDIA read, 0 if unknown
     char message[160], favorite_id[24];
-    bool favorite_on, favorite_neutral;
+    bool favorite_on, favorite_neutral, favorite_artist;
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
     char radio_album[192];
     bool seeded; // A station with a skippable MusicKit queue of songs.
@@ -72,6 +72,7 @@ void firefox_control(struct firefox *, const char *command, double value);
 // Session.js projects a 50-song page with data and optional next fields.
 // The result is borrowed for the callback only. NULL indicates failure.
 bool firefox_library(struct firefox *, unsigned offset, void (*done)(void *, json_t *page), void *opaque);
+bool firefox_artist_favorite(struct firefox *, const char *id, bool on);
 bool firefox_favorite(struct firefox *, const char *id, bool on);
 // Rate an Apple Music catalog song: 1 = Favorite/Love, -1 = Suggest Less, 0 = Clear rating.
 bool firefox_rate(struct firefox *, const char *id, int rating);

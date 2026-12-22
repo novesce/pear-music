@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
+#include "library_browser.h"
+#include "pages.h"
 #include "controls.h"
 #include "firefox.h"
 #include "queue.h"
@@ -81,7 +83,8 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
         struct list *l = a->tabs + p;
         queue_start(a, p, i);
         l->selected = i;
-        if (i < l->first || i >= l->first + a->visible) l->first = i;
+        if (!(p == LIBRARY && browser_page(a)) && (i < l->first || i >= l->first + a->visible))
+            l->first = i;
     }
     a->started = false;
     a->current = *s;
@@ -394,8 +397,13 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
         struct ff_state old = *firefox_state(a->ff);
         firefox_event(a->ff, tag, res, more);
         const struct ff_state *s = firefox_state(a->ff);
-        if (s->favorite_seq != old.favorite_seq)
-            player_favorite(a, s->favorite_id, s->favorite_on);
+        if (s->favorite_seq != old.favorite_seq) {
+            if (s->favorite_artist) {
+                if (a->pages && a->catalog_mode && !strcmp(a->catalog_artist_id, s->favorite_id))
+                    a->pages->favorite = s->favorite_on;
+                if (!strcmp(a->browser.artist_id, s->favorite_id)) a->browser.favorite = s->favorite_on;
+            } else player_favorite(a, s->favorite_id, s->favorite_on);
+        }
         if (s->favorite_result != old.favorite_result) a->favorite_target = (struct song){0};
         if (s->favorite_result != old.favorite_result || strcmp(old.message, s->message)) {
             COPY(a->status, s->message);

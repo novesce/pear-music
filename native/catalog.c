@@ -238,7 +238,9 @@ static bool favorite_list(json_t *item) {
 }
 static void library_page(void *, json_t *);
 static const char *library_key(struct app *a) {
-    return !*a->library_route || !strcmp(a->library_route,"genres") ? "songs" : a->library_route;
+    if (!*a->library_route || !strcmp(a->library_route, "genres") ||
+        (a->library_kind == ALL_ROWS && !strcmp(a->library_route, "artists"))) return "songs";
+    return a->library_route;
 }
 void catalog_cached(struct app *a, const char *key);
 
@@ -378,6 +380,7 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
             struct song *entry=&l->songs[l->n++];
             *entry=(struct song){.favorite=fav};
             COPY(entry->collection,cid);
+            if (*prefix == 'r' && song_id(id)) COPY(entry->artist_id, id);
             COPY(entry->name,name);
             COPY(entry->artist,*artist?artist:label(d,related,"curatorName"));
             COPY(entry->art,art);
@@ -399,7 +402,9 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
     a->next_offset=l->n<CAP?next:0;
     // Empty filtered pages are common. A bounded scan prevents an endless
     // loop on changing or malformed server pagination. More can resume it.
-    if (a->next_offset && l->n==previous && a->library_scan<6 && a->page==LIBRARY) {
+    bool grouping = a->library_kind == ALL_ROWS && (!strcmp(a->library_route, "genres") ||
+                                                    !strcmp(a->library_route, "artists"));
+    if (a->next_offset && (l->n == previous || grouping) && a->library_scan < 6 && a->page == LIBRARY) {
         fetch_library(a);
         return;
     }
@@ -466,8 +471,10 @@ void catalog_open(struct app *a, const char *route, const char *title) {
     struct list *l = &a->tabs[LIBRARY];
     l->n = l->first = l->selected = 0;
     a->page = LIBRARY;
-    // Genres groups Library Songs (or Top 50 fallback if unsigned/offline); Podcasts searches iTunes podcasts.
-    if (!strcmp(route, "genres")) {
+    // Both panes browse the same library songs, so switching between
+    // albums and tracks never needs a network request.
+    if (a->library_kind == ALL_ROWS && (!strcmp(route, "genres") || !strcmp(route, "artists"))) {
+        a->browser = (struct library_browser){0};
         if (a->offline || a->guest) {
             const struct list *src = a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];
             l->n = src->n;
@@ -482,7 +489,7 @@ void catalog_open(struct app *a, const char *route, const char *title) {
             const struct list *src = a->tabs[TOP].n ? &a->tabs[TOP] : &a->tabs[FAVORITES];
             l->n = src->n;
             memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
-            COPY(a->status, l->n ? "Showing catalog genres (sign in for Library genres)" : "Sign in to load your library");
+            COPY(a->status, l->n ? "Showing catalog music (sign in for your library)" : "Sign in to load your library");
         }
         return;
     }
@@ -574,6 +581,11 @@ void catalog_show(struct app *a, const char *id, int how) {
     COPY(copy, id);
     a->catalog_ticket++;
     navigate(a, CATALOG);
+    if (a->controls) {
+        struct catalog_location *loc = &a->controls->catalog_history[a->controls->nav];
+        COPY(loc->id, copy);
+        loc->how = how;
+    }
     struct list *l = &a->tabs[CATALOG];
     l->n = l->first = l->selected = 0;
     a->catalog_albums_n = 0;
@@ -640,6 +652,8 @@ static void lookup_results(struct app *a, int step, json_t *items) {
         snprintf(a->catalog_year, sizeof a->catalog_year, "%.4s", str(first, "releaseDate"));
         id_of(id, first, "artistId");
         if (*id) COPY(a->catalog_artist_id, id);
+        if (step == STEP_ARTIST_SONGS && a->pages && !*a->pages->genre)
+            COPY(a->pages->genre, str(first, "primaryGenreName"));
         json_array_foreach(items, i, v) {
             if (strcmp(str(v, "wrapperType"), "track") || strcmp(str(v, "kind"), "song")) continue;
             id_of(id, v, "trackId");
@@ -648,6 +662,7 @@ static void lookup_results(struct app *a, int step, json_t *items) {
             if (s) {
                 COPY(s->album, str(v, "collectionName"));
                 fill_meta(s, v, NULL);
+                id_of(s->artist_id, v, "artistId");
             }
         }
         a->status[0] = 0;
@@ -707,6 +722,12 @@ bool catalog_expand(struct app *a, int i) {
     if (a->page != LIBRARY || i < 0 || i >= a->tabs[LIBRARY].n) return false;
     const struct song *s = &a->tabs[LIBRARY].songs[i];
     if (!s->collection[0]) return false;
+    if (*s->collection == 'r' && song_id(s->artist_id) && !a->offline) {
+        catalog_show(a, s->artist_id, CATALOG_ARTIST_ID);
+        COPY(a->catalog_title, s->name);
+        if (a->pages) COPY(a->pages->portrait.art, s->art);
+        return true;
+    }
     char route[176];
     if (s->collection[0] == 'r')
         snprintf(route, sizeof route, "artists/%s/albums", s->collection);
@@ -1141,6 +1162,10 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
         if (l->n > count) {
             COPY(l->songs[count].album, str(v, "collectionName"));
             fill_meta(&l->songs[count], v, NULL);
+            id_of(l->songs[count].artist_id, v, "artistId");
+            if (!search && song_id(str(v, "artistId"))) COPY(l->songs[count].artist_id, str(v, "artistId"));
+            if (!*l->songs[count].genre)
+                COPY(l->songs[count].genre, str(json_array_get(get(v, "genres"), 0), "name"));
         }
     }
     if (request == -3)
