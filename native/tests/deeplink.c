@@ -5,7 +5,19 @@
 #include <stdio.h>
 #include <string.h>
 
-// Stubs required by deeplink_open (not exercised in pure parse tests).
+// Keep networking and playback isolated while exercising the entire lookup.
+static unsigned requested, plays;
+bool fetch(struct app *a, const char *url, int request, unsigned version) {
+    assert(request == RESUME_LOOKUP && !strcmp(a->market, "de"));
+    assert(!strcmp(url, "https://itunes.apple.com/lookup?id=42&country=de"));
+    requested = version;
+    return true;
+}
+void player_resume(struct app *a, const struct song *song, unsigned seconds) {
+    assert(!strcmp(song->id, "42") && !strcmp(song->name, "Track") && seconds == 28);
+    a->current = *song;
+    ++plays;
+}
 void catalog_show(struct app *a, const char *id, int how) { (void)a; (void)id; (void)how; }
 void catalog_open(struct app *a, const char *route, const char *title) { (void)a; (void)route; (void)title; }
 void navigate(struct app *a, enum page page) { a->page = page; }
@@ -89,8 +101,31 @@ int main(void) {
     assert(!deeplink_parse("https://evil.example.com/us/song/123", &dl));
     assert(!deeplink_parse("pear://song/not-a-number", &dl));
 
-    struct app a = {0};
+    assert(deeplink_parse("pear://resume/42?at=28", &dl) && dl.kind == DL_RESUME && dl.seconds == 28);
+    assert(!deeplink_parse("pear://resume/42?at=86400", &dl));
+    assert(!deeplink_parse("pear://resume/0?at=2", &dl));
+    assert(!deeplink_parse("pear://resume/42?at=12&at=14", &dl));
+    assert(!deeplink_parse("pear://resume/42?at=-1", &dl));
+    assert(!deeplink_parse("pear://resume/42?at=", &dl));
+    assert(!deeplink_parse("pear://resume/ra.42?at=20", &dl));
+    assert(!deeplink_parse("cider://resume/42?at=28", &dl));
+    static struct app a;
     COPY(a.market, "de");
+    a.ff = (struct firefox *)&a;
+    const unsigned char ok[] = "{\"resultCount\":1,\"results\":[{\"trackId\":42,\"wrapperType\":\"track\","
+                               "\"kind\":\"song\",\"trackName\":\"Track\",\"artistName\":\"Artist\"}]}";
+    assert(deeplink_open(&a, "pear://resume/42?at=28"));
+    unsigned first = requested;
+    assert(deeplink_open(&a, "pear://resume/42?at=28"));
+    deeplink_received(&a, first, ok, sizeof ok - 1);
+    assert(!plays);
+    COPY(a.resume.id, "43");
+    deeplink_received(&a, requested, ok, sizeof ok - 1);
+    assert(!plays);
+    assert(deeplink_open(&a, "pear://resume/42?at=28"));
+    deeplink_received(&a, requested, ok, sizeof ok - 1);
+    deeplink_received(&a, requested, ok, sizeof ok - 1);
+    assert(plays == 1);
     char out[128];
     assert(deeplink_format_apple_url(&a, "12345", false, out, sizeof out));
     assert(!strcmp(out, "https://music.apple.com/de/song/12345"));

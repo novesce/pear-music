@@ -23,6 +23,7 @@ static char paths[3][64];
 static struct ff_state browser;
 static char selected[96], command_sent[24];
 static int transition = -1;
+static double command_value;
 void download_cancel_pending_play(struct app *app) { (void)app; }
 bool song_id(const char *s) { return s && *s && strspn(s, "0123456789") == strlen(s); }
 void catalog_autoplay(struct app *app) { (void)app; }
@@ -49,7 +50,7 @@ bool firefox_login(struct firefox *f) {
 void firefox_control(struct firefox *f, const char *cmd, double v) {
     (void)f;
     COPY(command_sent, cmd);
-    (void)v;
+    command_value = v;
 }
 void firefox_free(struct firefox *f) { (void)f; }
 void firefox_event(struct firefox *f, uint64_t tag, int r, bool more) {
@@ -232,6 +233,9 @@ static void transport(void) {
     player_action(&a, SEEK, .5);
     while (a.pending || !a.local.loaded || !a.local.paused) step();
     assert(!a.playing && a.position >= 6 && a.position < 6.3);
+    player_action(&a, PREV, 0);
+    while (a.pending || !a.local.loaded || !a.local.paused) step();
+    assert(!a.playing && a.position < .3 && a.queue_index == 0);
     player_action(&a, PLAY, 0);
     while (!a.playing) step();
     pid_t current = a.local.pid;
@@ -345,6 +349,21 @@ static void stations(void) {
     assert(a.tabs[QUEUE].n == 2 && a.queued[1] && !strcmp(a.tabs[QUEUE].songs[1].id, "456"));
     player_action(&a, NEXT, 0);
     assert(!strcmp(selected, "456") && !a.queued[1]);
+    const struct song track = {.id = "500", .name = "Continue"};
+    browser = (struct ff_state){.pending = true};
+    player_resume(&a, &track, 28);
+    assert(a.resume.seeking && !strcmp(selected, track.id));
+    player_event(&a, FF_START, 0, false);
+    assert(a.resume.seeking);
+    browser = (struct ff_state){.playing = true, .duration = 100};
+    player_event(&a, FF_START, 0, false);
+    assert(!a.resume.seeking && !strcmp(command_sent, "seek") && fabs(command_value - 28) < .001);
+    command_sent[0] = 0;
+    player_event(&a, FF_START, 0, false);
+    assert(!*command_sent);
+    player_resume(&a, &track, 42);
+    player_select_from(&a, SEARCH, 1);
+    assert(!a.resume.seeking && !strcmp(selected, "456"));
     a.ff = NULL;
 }
 int main(void) {

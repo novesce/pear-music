@@ -143,7 +143,7 @@ struct view {
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
     unsigned probe_frames;
-    bool scroll_probe, bench, fling_bench, boost;
+    bool scroll_probe, screen_probe, bench, fling_bench, boost;
     struct frame_stats *stats;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
@@ -232,6 +232,12 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         break;
     case MINIMIZE:
         xdg_toplevel_set_minimized(v->top);
+        break;
+    case QUEUE_ROW:
+        player_select_from(a, QUEUE, h.data);
+        break;
+    case QUEUE_END:
+        navigate(a, QUEUE);
         break;
     case WIDGET_PLAY:
         if (a->page == WIDGET_BOARD && (unsigned)h.data < W_COUNT * CAP)
@@ -469,15 +475,17 @@ static struct hit hit_at(const struct view *v) {
     }
     return (struct hit){.action = a->controls->sheet == HIDDEN ? TITLEBAR : PANEL_BLOCK};
 }
-static unsigned resize_edge(const struct view *v) {
-    if (v->a->decorated || v->maximized || v->mini || v->x < 0 || v->y < 0) return 0;
-    unsigned horizontal = v->x < 6                ? XDG_TOPLEVEL_RESIZE_EDGE_LEFT
-                          : v->x + 6 >= (int)v->w ? XDG_TOPLEVEL_RESIZE_EDGE_RIGHT
-                                                  : 0;
-    unsigned vertical = v->y < 6                ? XDG_TOPLEVEL_RESIZE_EDGE_TOP
-                        : v->y + 6 >= (int)v->h ? XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM
-                                                : 0;
+static unsigned window_edge(int x, int y, int w, int h) {
+    if (x < 0 || y < 0) return 0;
+    unsigned horizontal = x < 6 ? XDG_TOPLEVEL_RESIZE_EDGE_LEFT
+                          : x + 6 >= w ? XDG_TOPLEVEL_RESIZE_EDGE_RIGHT : 0;
+    unsigned vertical = y < 6 ? XDG_TOPLEVEL_RESIZE_EDGE_TOP
+                        : y + 6 >= h ? XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM : 0;
     return horizontal | vertical;
+}
+static unsigned resize_edge(const struct view *v) {
+    if (v->a->decorated || v->maximized || v->mini) return 0;
+    return window_edge(v->x, v->y, v->w, v->h);
 }
 // Input and animation share CLOCK_MONOTONIC in fractional milliseconds.
 static double motion_ms(void) { return scroll_clock(); }
@@ -548,6 +556,21 @@ static void clear_cursor(struct view *v) {
     v->cursor_device = NULL;
     v->cursor_shape = 0;
 }
+static int queue_gap(const struct view *v) {
+    const struct app *a = v->a;
+    if (!v->inside || a->controls->sheet != HIDDEN ||
+        (a->drop.page != QUEUE && a->drop.page != a->page)) return -1;
+    struct hit h = hit_at(v);
+    int gap;
+    if (h.action == QUEUE_ROW || (a->page == QUEUE && h.action == ROW))
+        gap = h.data + (ui_coord(a, v->y) >= h.y + h.h / 2);
+    else if (h.action == QUEUE_END || (h.action == TAB && h.data == QUEUE))
+        gap = a->tabs[QUEUE].n;
+    else
+        return -1;
+    return queue_active(a) && gap <= a->queue_index ? -1 : gap;
+}
+
 static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)p;
     (void)t;
@@ -566,6 +589,19 @@ static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fi
     v->x = wl_fixed_to_int(x);
     v->y = wl_fixed_to_int(y);
     adjust_fader(v);
+    struct app *a = v->a;
+    if ((v->pressed.action == ROW || v->pressed.action == QUEUE_ROW) &&
+        a->drop.source >= 0 && (a->drop.page == QUEUE || a->drop.page == a->page)) {
+        int x = ui_coord(a, v->x), y = ui_coord(a, v->y);
+        if (!a->drop.dragging && (abs(x - a->drop.x) >= 9 || abs(y - a->drop.y) >= 9))
+            a->drop.dragging = true;
+        if (a->drop.dragging) {
+            a->drop.before = queue_gap(v);
+            a->drop.x = x;
+            a->drop.y = y;
+            a->dirty = true;
+        }
+    }
     hover(v);
     update_pointer(v);
 }
@@ -625,6 +661,8 @@ static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
     }
     v->inside = false;
     v->scroll = (struct scroll_input){0};
+    if (v->a->drop.dragging) v->a->dirty = true;
+    v->a->drop.dragging = false;
     v->pressed = (struct hit){0};
     release_fader(v, false);
     v->x = v->y = -1;
@@ -642,8 +680,20 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     (void)time;
     struct view *v = d;
     if (v->screen.window.pointer) {
-        if (button == BTN_LEFT && !v->screen.window.touching)
-            screen_button(v->a, state == WL_POINTER_BUTTON_STATE_PRESSED);
+        struct screen_window *win = &v->screen.window;
+        if (button != BTN_LEFT || win->touching) return;
+        if (!win->fullscreen && state == WL_POINTER_BUTTON_STATE_PRESSED) {
+            unsigned edge = window_edge(win->x, win->y, win->w, win->h);
+            if (edge) {
+                xdg_toplevel_resize(win->top, v->seat, serial, edge);
+                return;
+            }
+            if (!player_target(&win->layout, win->x, win->y).action) {
+                xdg_toplevel_move(win->top, v->seat, serial);
+                return;
+            }
+        }
+        screen_button(v->a, state == WL_POINTER_BUTTON_STATE_PRESSED);
         return;
     }
     if (v->pointer_in_popover) {
@@ -655,6 +705,15 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
         struct hit pressed = v->pressed;
         v->pressed = (struct hit){0};
+        if (v->a->drop.dragging) {
+            struct app *a = v->a;
+            a->drop.dragging = false;
+            // A wheel gesture or track change may have moved the gap.
+            if (a->drop.before >= 0 && (queue_gap(v) != a->drop.before || !queue_drop(a, a->drop.before)))
+                COPY(a->status, "Queue changed or full. Try again.");
+            a->dirty = true;
+            return;
+        }
         if (pressed.action && v->inside) {
             struct hit h = hit_at(v);
             if (h.action == pressed.action && h.data == pressed.data) action(v, h, serial);
@@ -680,6 +739,19 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
         if (h.action == ROW || h.action == SAVE_COPY || h.action == TRACK_MENU || h.action == FAVORITE)
             menu_track(v->a, h.data);
         return;
+    }
+    if (h.action == ROW || h.action == QUEUE_ROW) {
+        struct app *a = v->a;
+        a->drop.x = ui_coord(a, v->x);
+        a->drop.y = ui_coord(a, v->y);
+        a->drop.page = h.action == QUEUE_ROW ? QUEUE : a->page;
+        a->drop.source = -1;
+        if (h.data >= 0 && h.data < a->tabs[a->drop.page].n) {
+            a->drop.song = a->tabs[a->drop.page].songs[h.data];
+            if (!*a->drop.song.collection &&
+                (a->drop.page != QUEUE || !queue_active(a) || h.data > a->queue_index))
+                a->drop.source = h.data;
+        }
     }
     motion_button(v->a->motion, h, true, motion_ms());
     if (acts_on_press(h.action)) {
@@ -1002,6 +1074,8 @@ static void capabilities(void *d, struct wl_seat *seat, uint32_t caps) {
         v->inside = v->screen.window.pointer = false;
         v->scroll = (struct scroll_input){0};
         v->pressed = (struct hit){0};
+        if (v->a->drop.dragging) v->a->dirty = true;
+        v->a->drop.dragging = false;
         release_fader(v, false);
         motion_button(v->a->motion, (struct hit){0}, false, motion_ms());
         hover(v);
@@ -1320,7 +1394,8 @@ static bool present(struct view *v) {
         struct scroll_motion *s = scroll_active(a, &model);
         if (!v->inside || !s || s->phase != SCROLL_TRACK) raster_motion(false);
     }
-    firefox_fast_poll(a->ff, a->remote && a->playing && lyrics_ui_visible(a));
+    firefox_fast_poll(a->ff, a->remote && a->playing &&
+                      (lyrics_ui_visible(a) || (v->screen.window.lyrics && lyrics_count(a))));
     if ((!a->dirty && !a->progress_dirty && !animate) || !v->configured || v->frame ||
         v->sync_file >= 0 || v->retry)
         return true;
@@ -1688,6 +1763,10 @@ static bool run(struct view *v) {
 #ifdef PEAR_DBUS
         if (v->media && a->dirty) media_publish(v->media);
 #endif
+        if (v->screen_probe && v->configured && !v->screen.window.surface) {
+            screen_select(a, SCREEN_LYRICS);
+            if (!v->screen.window.surface) return false;
+        }
         screen_present(a);
         if (!present(v)) return false;
         if (wl_display_prepare_read(v->display) != 0) continue;
@@ -2239,6 +2318,22 @@ static bool offscreen(struct view *v, bool picture) {
             }
         }
     }
+    if (picture && a->offline && getenv("PEAR_SNAPSHOT_QUEUE")) {
+        struct list *q = &a->tabs[QUEUE];
+        a->controls->view.lyrics = false;
+        a->controls->view.cider_queue_drawer = true;
+        const struct song songs[] = {
+            {.id="1", .name="Tail lights", .artist="Carrie Lee", .duration=251},
+            {.id="2", .name="Slow orbit", .artist="The Night Ferries", .duration=218},
+            {.id="3", .name="Weekend", .artist="Night bus", .duration=306},
+            {.id="4", .name="Only the moon", .artist="Rosa", .duration=304},
+            {.id="5", .name="Skyline", .artist="Goldleaf", .duration=192}};
+        memcpy(q->songs, songs, sizeof songs);
+        q->n = LEN(songs);
+        a->queued[0] = Q_REQUEST;
+        a->queued[3] = Q_AFTER;
+        a->queued[4] = Q_AUTO;
+    }
     if (picture && getenv("PEAR_SNAPSHOT_SCREEN")) {
         if (a->offline && !strcmp(getenv("PEAR_SNAPSHOT_SCREEN"), "playing")) {
             COPY(a->current.name, "Slow orbit");
@@ -2436,6 +2531,10 @@ static bool offscreen(struct view *v, bool picture) {
     }
     if (!check_parallel(a)) {
         fprintf(stderr, "Raster helpers drew different pixels from one thread\n");
+        return false;
+    }
+    if (!check_queue_drag(a)) {
+        fprintf(stderr, "Queue drag did not match the rendered drop target\n");
         return false;
     }
     fprintf(stderr, "Native checks passed. CPU packing, catalog validation, native views and command "
@@ -2665,7 +2764,13 @@ int main(int argc, char **argv) {
     int linger = smoke_ms ? atoi(smoke_ms) : 0;
     if (smoke && !ring_timeout(a->ring, linger > 0 && linger <= 60000 ? linger : 3000, AUTOCLOSE, false))
         goto out;
+    v.screen_probe = smoke && getenv("PEAR_TEST_SCREEN");
     code = run(&v) ? 0 : 1;
+    if (v.screen_probe) {
+        struct screen_window *win = &v.screen.window;
+        if (!win->configured || !win->layout.zoom || win->fullscreen || !win->lyrics) code = 1;
+        fprintf(stderr, "Second player window %d x %d with scale %d\n", win->w, win->h, win->scale);
+    }
     if (v.scroll_probe) {
         fprintf(stderr, "Scroll test drew %u intermediate frames, stopped at %.1f px\n",
                 v.probe_frames, v.scroller.position);

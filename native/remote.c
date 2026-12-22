@@ -39,6 +39,7 @@ static const char css[] =
     "header{align-self:stretch;color:#dafa67;font-weight:700;letter-spacing:2px;font-size:13px;"
     "text-align:left;margin-bottom:20px}"
     "section{width:100%;display:flex;flex-direction:column;align-items:center}[hidden]{display:none!important}"
+    "#resume{padding:14px;color:#dafa67;font-weight:600;text-underline-offset:4px}"
     ".cover{width:min(78vw,340px);aspect-ratio:1;border-radius:18px;background:#ffffff12;overflow:hidden;"
     "box-shadow:0 18px 50px #0008}.cover img{width:100%;height:100%;object-fit:cover;display:block}"
     "h1{font-size:24px;line-height:1.2;margin:22px 0 6px;letter-spacing:-.3px;overflow-wrap:anywhere}"
@@ -88,6 +89,7 @@ static const char remote_html[] =
     "<path d='M16 5h2v14h-2zM14.5 12 5 19V5z'/></svg></button></div>"
     "<label class=volume><svg viewBox='0 0 24 24' aria-hidden=true><path d='M4 9v6h4l5 5V4L8 9z'/></svg>"
     "<input type=range id=volume min=0 max=100 step=1 aria-label=Volume></label>"
+    "<a id=resume hidden rel=noreferrer>Continue in Pear on this device</a>"
     "<p id=msg class=status role=status></p></section></main>"
     "<script src=/remote.js></script></html>";
 
@@ -107,6 +109,9 @@ static const char remote_js[] =
     "const art=$('art');if(s.art){if(art.getAttribute('src')!==s.art)art.src=s.art;art.hidden=false}"
     "else art.hidden=true;$('toggle').setAttribute('aria-label',s.playing?'Pause':'Play');"
     "$('glyph').setAttribute('d',s.playing?'M7 5h4v14H7zm6 0h4v14h-4z':'M8 5v14l11-7z');"
+    "const resume=$('resume');resume.hidden=!s.resume;"
+    "if(s.resume){resume.href=s.resume;resume.textContent='Continue in Pear here at '+time(s.position)}"
+    "else resume.removeAttribute('href');"
     "const seek=$('seek');seek.disabled=!s.duration;if(!seeking){seek.max=Math.floor(s.duration||0);"
     "seek.value=Math.floor(s.position||0);$('pos').textContent=time(s.position)}"
     "$('dur').textContent=time(s.duration);"
@@ -313,6 +318,18 @@ static json_t *song_json(const struct app *a, bool control) {
     if (o && control)
         json_object_update_new(o, json_pack("{s:f,s:b,s:i}", "volume", a ? a->volume : 0.0, "shuffle",
                                             a && a->shuffle, "repeat", a ? (int)a->repeat : 0));
+    // Only a paired controller sees a resume link. Pausing first makes
+    // the position stable and prevents a failed transfer from stopping audio.
+    if (o && control && on && a->remote && !a->playing && !a->pending &&
+        !a->current.path && !a->current.video && a->duration > 0 &&
+        a->position >= 0 && a->position < a->duration && a->position < 86400) {
+        const char *id = a->current.id;
+        if (*id && *id != '0' && strlen(id) <= 19 && strspn(id, "0123456789") == strlen(id)) {
+            char uri[64];
+            snprintf(uri, sizeof uri, "pear://resume/%.19s?at=%u", id, (unsigned)a->position);
+            json_object_set_new(o, "resume", json_string(uri));
+        }
+    }
     return o;
 }
 

@@ -161,7 +161,8 @@ static void restore_queue(struct app *a) {
     if (q->n) return;
     for (size_t i = 0; i < json_array_size(stored) && q->n < CAP; ++i) {
         if (!restore_song(a, json_array_get(stored, i), q->songs + q->n)) continue;
-        a->queued[q->n] = true;
+        a->queued[q->n] = json_is_true(json_object_get(json_array_get(stored, i), "afterList"))
+                              ? Q_AFTER : Q_REQUEST;
         a->queue_order[q->n] = (uint16_t)q->n;
         ++q->n;
     }
@@ -179,11 +180,14 @@ static void snapshot(struct app *a, enum page page) {
     if (!updated) return;
     for (int i = 0; i < l->n; ++i) {
         const struct song *s = l->songs + i;
-        if (page == QUEUE && !a->queued[i]) continue;
+        if (page == QUEUE && (a->queued[i] == Q_SOURCE || a->queued[i] == Q_AUTO)) continue;
         if (page == FAVORITES && (s->path || s->video || (s->local_favorite && !s->favorite)))
             continue;
         if (!playable(s)) continue;
-        if (json_array_append_new(updated, encode(s))) {
+        json_t *entry = encode(s);
+        if (entry && page == QUEUE && a->queued[i] == Q_AFTER)
+            json_object_set_new(entry, "afterList", json_true());
+        if (json_array_append_new(updated, entry)) {
             json_decref(updated);
             return;
         }

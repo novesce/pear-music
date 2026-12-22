@@ -46,7 +46,11 @@ int main(void)
     pump(LIBRARY_READ);
     assert(app.tabs[QUEUE].n == 2 && app.queued[0] && app.queued[1]);
     assert(app.queue_order[1] == 1 && !strcmp(app.tabs[QUEUE].songs[1].id, "8"));
-    app.queued[0] = false;
+    app.queued[0] = Q_SOURCE;
+    app.queued[1] = Q_AFTER;
+    app.tabs[QUEUE].songs[2] = (struct song){.id = "42", .name = "Suggestion"};
+    app.tabs[QUEUE].n = 3;
+    app.queued[2] = Q_AUTO;
     assert(playlist_count(&app) == 1 && playlist_active(&app) == 0);
     assert(app.tabs[PLAYLISTS].n == 1 && app.tabs[PLAYLISTS].songs[0].duration == 183);
     assert(!playlist_create(&app, "old") && !playlist_create(&app, "\n"));
@@ -87,7 +91,7 @@ int main(void)
     start();
     pump(LIBRARY_READ);
     library_import(&app, db);
-    assert(app.tabs[QUEUE].n == 1 && app.queued[0]);
+    assert(app.tabs[QUEUE].n == 1 && app.queued[0] == Q_AFTER);
     // Offline titles survive, while the next account must confirm its own flags.
     assert(app.tabs[FAVORITES].n == 1 && !strcmp(app.tabs[FAVORITES].songs[0].id, "8"));
     assert(!app.tabs[FAVORITES].songs[0].favorite && !app.tabs[QUEUE].songs[0].favorite);

@@ -163,5 +163,6 @@ enum menu_op {
     OPEN_ALBUM,
     PICK_SCREEN,
     REPLAY_CHOICE,
-    WIDGET_TOGGLE
+    WIDGET_TOGGLE,
+    QUEUE_BATCH
 };

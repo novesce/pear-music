@@ -491,7 +491,7 @@ static void autoplay_songs(struct app *a, json_t *items) {
     int added = 0;
     while (n && added < 10) {
         int k = (int)queue_random(a, (unsigned)n);
-        if (queue_request(a, &pool[k])) added++;
+        if (queue_suggest(a, &pool[k])) added++;
         pool[k] = pool[--n];
     }
     if (!added) {

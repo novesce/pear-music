@@ -3,6 +3,7 @@
 #include "controls.h"
 #include "lyrics.h"
 #include "room.h"
+#include "deeplink.h"
 #include "apple_api.h"
 #include <curl/curl.h>
 #include <string.h>
@@ -308,6 +309,8 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
             room_received(a, t->version, t->data, ok ? t->used : 0);
         else if (t->request == LRC_LOOKUP)
             lyrics_received(a, t->version, t->data, ok ? t->used : 0);
+        else if (t->request == RESUME_LOOKUP)
+            deeplink_received(a, t->version, t->data, ok ? t->used : 0);
         else if (t->request == CATALOG_LOOKUP)
             catalog_lookup(a, t->version, t->data, ok ? t->used : 0);
         else if (t->apple)

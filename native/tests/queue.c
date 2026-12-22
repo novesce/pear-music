@@ -40,6 +40,43 @@ static void action(enum action kind, double value) {
 
 int main(void) {
     reset(5);
+    start(TOP, 1);
+    action(PLAY_AFTER, 0);
+    action(ENQUEUE, 3);
+    action(PLAY_NEXT, 4);
+    order("12543451");
+    assert(a.queued[2] == Q_REQUEST && a.queued[7] == Q_AFTER);
+    struct song suggestion = {.name = "Suggestion", .id = "8"};
+    assert(queue_suggest(&a, &suggestion));
+    action(PLAY_AFTER, 1);
+    order("1254345128");
+    assert(a.queued[9] == Q_AUTO);
+    start(TOP, 0);
+    order("154234512");
+    assert(a.queued[7] == Q_AFTER && a.queued[8] == Q_AFTER);
+    a.drop.page = QUEUE;
+    a.drop.source = 3;
+    a.drop.song = a.tabs[QUEUE].songs[3];
+    assert(!queue_drop(&a, 0) && queue_drop(&a, 1));
+    order("125434512");
+    assert(!queue_drop(&a, 4)); // the old row changed
+    a.drop.page = TOP;
+    a.drop.source = 2;
+    a.drop.song = a.tabs[TOP].songs[2];
+    assert(queue_drop(&a, 2));
+    order("1235434512");
+    reset(3);
+    start(TOP, 0);
+    assert(queue_suggest(&a, &suggestion));
+    assert(queue_batch(&a, PLAY_AFTER));
+    order("1231238");
+    assert(queue_batch(&a, PLAY_NEXT));
+    order("1123231238");
+    assert(a.queued[1] == Q_REQUEST && a.queued[6] == Q_AFTER && a.queued[9] == Q_AUTO);
+    a.tabs[TOP].n = CAP;
+    assert(!queue_batch(&a, PLAY_NEXT));
+    order("1123231238");
+    reset(5);
     action(ENQUEUE, 2);
     action(ENQUEUE, 3);
     action(PLAY_NEXT, 4);

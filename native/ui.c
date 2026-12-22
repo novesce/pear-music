@@ -13,6 +13,7 @@
 #include "spicy_lyrics.h"
 #include "scroll.h"
 #include "library.h"
+#include "queue.h"
 #include "lyrics.h"
 #include "editorial.h"
 #include "pages.h"
@@ -5314,70 +5315,63 @@ static void queue_panel(struct app *a, int w, int h) {
     tool(a, lx + 130, y + 17, ICON_PLAY, p->autoplay ? LIME : GRAY, PREF_ACTION, PR_AUTOPLAY);
     tool(a, lx + lw - 20, y + 17, ICON_CLOSE, GRAY, CLEAR_QUEUE, 0);
     y += 44;
-    // Upcoming queue list (falls back to Discover chart tracks when queue is empty for instant browse)
-    struct list *q = &a->tabs[QUEUE];
-    bool using_q = q->n > 0;
-    struct list *src = using_q ? q : &a->tabs[DISCOVER];
-    int start_idx = using_q ? clamp(a->queue_index + 1, 0, src->n) : (a->have_song ? 1 : 0);
-    int rem_count = src->n > start_idx ? src->n - start_idx : 0;
-    // Item count badge pill
-    char count_buf[32];
-    snprintf(count_buf, sizeof count_buf, "%d items", rem_count);
-    int cbadge_w = 78;
-    box(a, lx + (lw - cbadge_w) / 2, y, cbadge_w, 24, 3, PAINT(TEXT_INK, 16));
-    ring(a, lx + (lw - cbadge_w) / 2, y, cbadge_w, 24, 3, 1, RULE_SOFT);
-    text_tab(a, lx + (lw - cbadge_w) / 2 + 12, y + 16, cbadge_w - 16, 11, GRAY, count_buf, true);
-    y += 38;
-    // 04 · Now Playing card
-    text_tab(a, lx, y + 10, lw, 10, LIME, "04 · NOW PLAYING", true);
-    y += 18;
-    box(a, lx, y, lw, 54, 4, PAINT(TEXT_INK, 16));
-    ring(a, lx, y, lw, 54, 4, 1, RULE_SOFT);
-    const struct song *now_song = a->have_song ? &a->current : (src->n > 0 ? &src->songs[0] : NULL);
-    if (now_song) {
-        art(a, now_song, lx + 7, y + 7, 40, 0);
-        text(a, lx + 55, y + 24, lw - 62, 13, WHITE, now_song->name, true);
-        text(a, lx + 55, y + 41, lw - 62, 11, GRAY, now_song->artist, false);
-        if (a->have_song) reg(a, lx, y, lw, 54, COMMAND, CMD_DETAILS);
-    } else {
-        text(a, lx + 12, y + 31, lw - 24, 12, GRAY, "Nothing playing", false);
+    const struct list *q = &a->tabs[QUEUE];
+    int start = queue_active(a) ? a->queue_index + 1 : 0;
+    int remaining = q->n - start;
+    if (a->have_song) {
+        art(a, &a->current, lx, y + 4, 48, 0);
+        text(a, lx + 59, y + 15, lw - 62, 11, LIME, a->playing ? "Now playing" : "Paused", true);
+        text(a, lx + 59, y + 33, lw - 62, 14, WHITE, a->current.name, true);
+        text(a, lx + 59, y + 49, lw - 62, 12, GRAY, a->current.artist, false);
+        reg(a, lx, y, lw, 54, COMMAND, CMD_DETAILS);
+        y += 66;
     }
-    y += 68;
-    // 05 · Playing Next header + counter
-    rule_h(a, lx, y - 4, lw, RULE_SOFT);
-    text_tab(a, lx, y + 12, lw - 54, 10, LIME, "05 · PLAYING NEXT", true);
-    char pos_buf[24];
-    snprintf(pos_buf, sizeof pos_buf, "%d of %d", rem_count > 0 ? 1 : 0, rem_count);
-    text_tab(a, lx + lw - 52, y + 12, 52, 10, GRAY, pos_buf, false);
-    y += 22;
-    int foot_y = py + ph - 48;
-    int row_h = 46;
-    double rem_sec = (a->have_song && a->duration > a->position) ? (a->duration - a->position) : 0.0;
-    for (int i = start_idx; i < src->n; i++) {
-        rem_sec += 210.0; // ~3.5 min average track length for queue finish estimate
+    int foot_y = py + ph - 42;
+    int previous = -1;
+    int i = start;
+    for (; i < q->n; i++) {
+        int kind = a->queued[i];
+        if (y + 46 + (kind == previous ? 0 : 30) > foot_y - 8) break;
+        if (kind != previous) {
+            const char *section = kind == Q_REQUEST ? "Playing next" : kind == Q_AFTER ? "After this list" :
+                                  kind == Q_AUTO ? "Autoplay" : "From this list";
+            rule_h(a, lx, y, lw, RULE_SOFT);
+            text(a, lx + 2, y + 20, lw - 4, 12, kind == Q_REQUEST ? LIME : GRAY, section, true);
+            y += 30;
+            previous = kind;
+        }
+        const struct song *s = &q->songs[i];
+        feedback(a, QUEUE_ROW, i, lx, y, lw, 46, 7);
+        art(a, s, lx + 3, y + 5, 36, i);
+        text(a, lx + 49, y + 20, lw - 68, 13, WHITE, s->name, true);
+        text(a, lx + 49, y + 36, lw - 68, 11, GRAY, s->artist, false);
+        for (int k = -1; k <= 1; k++)
+            rule_h(a, lx + lw - 14, y + 23 + k * 4, 11, RULE_STRONG);
+        reg(a, lx, y, lw, 46, QUEUE_ROW, i);
+        y += 46;
     }
-    for (int i = start_idx, shown = 0; i < src->n && y + row_h <= foot_y - 6; i++, shown++) {
-        const struct song *s = &src->songs[i];
-        char idx[8];
-        snprintf(idx, sizeof idx, "%02d", shown + 1);
-        text_tab(a, lx, y + 27, 20, 10, GRAY, idx, false);
-        art(a, s, lx + 22, y + 5, 36, i);
-        text(a, lx + 66, y + 21, lw - 70, 12, WHITE, s->name, true);
-        text(a, lx + 66, y + 36, lw - 70, 11, GRAY, s->artist, false);
-        reg(a, lx, y, lw, row_h, using_q ? TAB : ROW, using_q ? QUEUE : i);
-        y += row_h;
+    if (!remaining) {
+        text(a, lx + 2, y + 32, lw - 4, 15, WHITE, "Your queue is empty", true);
+        text(a, lx + 2, y + 54, lw - 4, 12, GRAY, "Drag a song here to play it next.", false);
+    } else if (i < q->n && y + 20 < foot_y) {
+        char more[48];
+        snprintf(more, sizeof more, "Show all %d tracks", remaining);
+        text(a, lx + 2, y + 16, lw - 4, 12, LIME, more, true);
     }
-    // Bottom finish-time footer pill: "20 min → 12:07" + Sleep timer
+    if (y < foot_y) reg(a, lx, y, lw, foot_y - y, QUEUE_END, q->n);
+    double seconds = a->have_song ? fmax(0, a->duration - a->position) : 0;
+    bool known = !a->have_song || a->duration > 0;
+    for (int k = start; k < q->n; k++) {
+        if (q->songs[k].duration > 0) seconds += q->songs[k].duration;
+        else known = false;
+    }
     rule_h(a, lx, foot_y - 6, lw, RULE_SOFT);
-    box(a, lx, foot_y, lw, 34, 4, PAINT(TEXT_INK, 14));
-    ring(a, lx, foot_y, lw, 34, 4, 1, RULE_SOFT);
-    int mins = clamp((int)lround(rem_sec / 60.0), 0, 999);
-    time_t fin = time(NULL) + (time_t)rem_sec;
-    struct tm tm_fin;
-    localtime_r(&fin, &tm_fin);
-    char eta[40];
-    snprintf(eta, sizeof eta, "%d min · %02d:%02d", mins, tm_fin.tm_hour, tm_fin.tm_min);
-    text_tab(a, lx + 12, foot_y + 21, lw - 46, 11, GRAY, eta, false);
+    char eta[80];
+    int used = snprintf(eta, sizeof eta, "%d track%s", remaining, remaining == 1 ? "" : "s");
+    if (known && seconds > 0 && a->speed > 0)
+        snprintf(eta + used, sizeof eta - used, " · %.0f min left", ceil(seconds / (60 * a->speed)));
+    text_tab(a, lx + 2, foot_y + 21, lw - 46, 12, GRAY, eta, false);
+    reg(a, lx, foot_y, lw - 40, 34, TAB, QUEUE);
     tool(a, lx + lw - 18, foot_y + 17, ICON_TIMER, a->controls->sleep ? LIME : GRAY, OPEN_PANEL, TIMER);
 }
 static void words_panel(struct app *a, int w, int h, bool docked) {
@@ -5725,7 +5719,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     if (c->sheet == SCREEN_HERE) {
         struct player_layout layout = player_layout(w, h);
         a->nhits = a->count = 0;
-        screen_draw(a, &layout);
+        screen_draw(a, &layout, c->view.lyrics);
         for (unsigned i = 0; i < LEN(layout.buttons); i++) a->hits[a->nhits++] = layout.buttons[i];
         return;
     }
@@ -7118,7 +7112,27 @@ void compose(struct app *a) {
             deck(a, w, h);
     }
     sheet(a, w, h, false);
-    bool tipped = tooltip(a, w, h);
+    bool tipped = !a->drop.dragging && tooltip(a, w, h);
+    if (a->drop.dragging && c->sheet == HIDDEN) {
+        int before = a->drop.before;
+        int dx = clamp(a->drop.x + 14, 6, w - 222), dy = clamp(a->drop.y + 14, 6, h - 63);
+        for (int i = a->nhits - 1; i >= 0 && before >= 0; --i) {
+            struct hit b = a->hits[i];
+            if (b.action != QUEUE_ROW && (a->page != QUEUE || b.action != ROW)) continue;
+            if (before != b.data && before != b.data + 1) continue;
+            if (a->drop.x < b.x || a->drop.x >= b.x + b.w ||
+                a->drop.y < b.y || a->drop.y >= b.y + b.h) continue;
+            box(a, b.x, b.y + (before == b.data ? 0 : b.h) - 1, b.w, 2, 1, LIME);
+            break;
+        }
+        box(a, dx, dy, 216, 55, 12, PAINT(PANEL_FILL, 252));
+        ring(a, dx, dy, 216, 55, 12, 1, RULE_STRONG);
+        text(a, dx + 12, dy + 21, 191, 13, WHITE, a->drop.song.name, true);
+        const char *label = before < 0 ? "Drop on the queue" :
+            before == a->tabs[QUEUE].n ? "End of queue" : a->drop.page == QUEUE ? "Move here" : "Insert here";
+        text(a, dx + 12, dy + 40, 191, 12, before < 0 ? GRAY : LIME, label, false);
+        a->ui->spot.height = 0;
+    }
     ops_flush(a);
     // A tooltip may lie over the banner, whose pixels are kept between
     // frames: draw it afresh while one shows and once it goes.

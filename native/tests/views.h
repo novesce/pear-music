@@ -36,3 +36,43 @@ static bool check_views(struct app *a, uint32_t *pixels) {
     choose(a, W_COUNT);
     return c->sheet == HIDDEN && !c->view.hidden_widgets && a->page == WIDGET_BOARD;
 }
+
+// Last offscreen test. Feed the real pointer handlers the drawer's hit map
+// at both scales, including a tiny movement before the drag threshold.
+static bool check_queue_drag(struct app *a) {
+    a->page = QUEUE;
+    a->have_song = a->mini = false;
+    a->scroller = NULL;
+    a->controls->view.lyrics = false;
+    a->controls->view.cider_queue_drawer = true;
+    open_menu(a, HIDDEN);
+    for (int scale = 1; scale <= 2; scale++) {
+        if (!ui_resize(a, 1240 * scale, 860 * scale, scale)) return false;
+        struct list *q = &a->tabs[QUEUE];
+        q->first = q->selected = 0;
+        q->n = 2;
+        q->songs[0] = (struct song){.id="41", .name="First"};
+        q->songs[1] = (struct song){.id="42", .name="Second"};
+        a->queued[0] = a->queued[1] = Q_REQUEST;
+        compose(a);
+        struct hit from = {0}, to = {0};
+        for (int i = 0; i < a->nhits; i++) {
+            struct hit h = a->hits[i];
+            if (h.action != QUEUE_ROW) continue;
+            if (h.data == 0) to = h;
+            if (h.data == 1) from = h;
+        }
+        if (!from.w || !to.w) return false;
+        struct view v = {.a = a, .w = 1240, .h = 860, .inside = true,
+                         .x = from.x + 12, .y = from.y + 12};
+        click(&v, NULL, 1, 1, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+        point(&v, NULL, 2, wl_fixed_from_int(v.x + 3), wl_fixed_from_int(v.y));
+        if (a->drop.dragging) return false;
+        point(&v, NULL, 3, wl_fixed_from_int(to.x + 12), wl_fixed_from_int(to.y + 8));
+        if (!a->drop.dragging || a->drop.before != 0) return false;
+        compose(a);
+        click(&v, NULL, 4, 4, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+        if (a->drop.dragging || a->have_song || q->n != 2 || strcmp(q->songs[0].id, "42")) return false;
+    }
+    return true;
+}

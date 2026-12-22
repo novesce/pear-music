@@ -3,6 +3,7 @@
 // Its own shm buffers keep presentation independent of the main swapchain.
 #include "player_screen.h"
 #include "panels.h"
+#include "lyrics.h"
 #include "shm.h"
 #include "xdg-shell-client-protocol.h"
 #include "spicy_lyrics.h"
@@ -84,10 +85,12 @@ void screen_dispose(struct app *a) {
 void screen_menu(struct app *a) {
     struct controls *c = a->controls;
     struct player_screen *s = a->screen;
-    COPY(c->title, "Full-screen player");
-    COPY(c->hint, "Choose a display. Press Esc in the player to close it.");
+    COPY(c->title, "Player window");
+    COPY(c->hint, "L for lyrics, F for full screen, Esc to close. Choose a display for full screen.");
     if (s && s->shm) {
         if (s->window.surface) button(a, ICON_CLOSE, "Close player window", PICK_SCREEN, -1);
+        button(a, ICON_VIDEO, "Open in a separate window", PICK_SCREEN, SCREEN_WINDOW);
+        button(a, ICON_MUSIC, "Open lyrics window", PICK_SCREEN, SCREEN_LYRICS);
         int n = 0;
         // Offer the other displays before those occupied by the library.
         for (int here = 0; here <= 1; here++)
@@ -153,7 +156,9 @@ void screen_select(struct app *a, int id) {
     struct screen_window *p = &s->window;
     for (unsigned i = 0; i < LEN(s->outputs); i++)
         if (s->outputs[i].object && s->outputs[i].id == (uint32_t)id) p->target = &s->outputs[i];
-    if (id && !p->target) {
+    p->fullscreen = id != SCREEN_WINDOW && id != SCREEN_LYRICS;
+    p->lyrics = id == SCREEN_LYRICS;
+    if (p->fullscreen && id && !p->target) {
         open_menu(a, SCREEN_PICK);
         return;
     }
@@ -175,7 +180,7 @@ void screen_select(struct app *a, int id) {
     xdg_toplevel_set_app_id(p->top, "pear-music");
     xdg_toplevel_set_title(p->top, "Pear Music — Now playing");
     xdg_toplevel_set_min_size(p->top, 320, 280);
-    xdg_toplevel_set_fullscreen(p->top, p->target ? p->target->object : NULL);
+    if (p->fullscreen) xdg_toplevel_set_fullscreen(p->top, p->target ? p->target->object : NULL);
     wl_surface_commit(p->surface);
 }
 void screen_present(struct app *a) {
@@ -196,12 +201,16 @@ void screen_present(struct app *a) {
     int duration = (int)fmin(86400, fmax(0, a->duration));
     const struct art *art = a->have_song && *a->current.art ? cover(a, &a->current) : NULL;
     const uint32_t *image = art ? art->pixels : NULL;
-    if (!p->resize && p->second == second && p->duration == duration && p->playing == a->playing &&
+    int lines = p->lyrics && a->have_song ? lyrics_count(a) : 0;
+    int cue = lines ? lyrics_current(a) : -1;
+    if (!p->resize && p->cue == cue && p->lines == lines && p->second == second && p->duration == duration && p->playing == a->playing &&
         p->have_song == a->have_song && p->image == image && !memcmp(&p->song, &a->current, sizeof p->song))
         return;
     uint32_t *pixels = soft_next(p->soft);
     if (!pixels) return;
     p->resize = false;
+    p->cue = cue;
+    p->lines = lines;
     p->second = second;
     p->duration = duration;
     p->playing = a->playing;
@@ -232,6 +241,23 @@ void screen_key(struct app *a, uint32_t sym) {
             open_menu(a, HIDDEN);
         else screen_select(a, -1);
         break;
+    case XKB_KEY_l:
+    case XKB_KEY_L:
+    case XKB_KEY_f:
+    case XKB_KEY_F:
+    case XKB_KEY_F11: {
+        if (!a->screen || !a->screen->window.keyboard) break;
+        struct screen_window *p = &a->screen->window;
+        if (sym == XKB_KEY_l || sym == XKB_KEY_L) {
+            p->lyrics = !p->lyrics;
+            p->second = -1;
+        } else if ((p->fullscreen = !p->fullscreen)) {
+            xdg_toplevel_set_fullscreen(p->top, p->target ? p->target->object : NULL);
+        } else {
+            xdg_toplevel_unset_fullscreen(p->top);
+        }
+        break;
+    }
     case XKB_KEY_space: player_action(a, PLAY, 0); break;
     case XKB_KEY_Left: player_action(a, PREV, 0); break;
     case XKB_KEY_Right: player_action(a, NEXT, 0); break;

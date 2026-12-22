@@ -174,12 +174,34 @@ or grid for releases and set how many top songs to show. **Done** keeps
 one layout for all artists and a separate one for albums. **Reset** restores
 the original track list layout.
 
-### Widget board and full-screen player
+### Queue and playback order
+
+Right-click a song and choose **Play next** to put it directly after the
+current song. **Play later** puts it at the end of your requests.
+**Play after this list** puts it after the rest of the source album or
+playlist, before Autoplay. On an album or playlist, **Play all next**
+and **Play all after this list** queue the displayed number of loaded
+tracks in order. If the batch would exceed 200 tracks, nothing changes.
+
+Drag a track to the gap between two upcoming songs in the queue drawer.
+Drop it on the Queue tab to append it. Open the full queue with **Ctrl+Q**
+to rearrange tracks beyond the visible rows. The drawer shows a remaining
+time only when every duration is known. Pear remembers requests between
+sessions and leaves out Autoplay suggestions.
+
+**Previous** rewinds a seekable track after three seconds. Press again
+near the beginning to go back one track.
+
+### Widget board and player window
 
 In **Music tools**, choose **Widget board → Edit widgets** to show or hide
-Up next, Quick controls, Recently played and Favorites. Choose **Full-screen
-player** in Music tools to use the current window or a connected display.
-The full-screen view shares playback and the queue with the main window.
+Up next, Quick controls, Recently played and Favorites. Choose **Player
+window and full screen** in Music tools. Open a separate window for artwork
+or synced lyrics, or select a display for full screen. The player shares
+playback and the queue with the library. Drag the background to move it
+and its edges to resize it. Press **L** to switch between artwork and
+timed lyrics, **F** or **F11** to switch full screen, and **Esc** to close.
+Artwork stays visible when timed lyrics are unavailable.
 
 ### Replay
 
@@ -384,6 +406,15 @@ and API switch.
    after 30 minutes of inactivity. The browser keeps its key in tab session
    storage when available. **Forget paired phones** or switching off
    **Phone remote** revokes all phone sessions.
+
+To continue on another Linux computer, pair its browser using the same
+steps. Pause an Apple Music song and choose **Continue in Pear here** on
+the paired page. The browser opens a link such as
+`pear://resume/12345?at=28` in the receiving computer's installed Pear.
+Only the catalog ID and position in whole seconds travel in the link.
+The receiver needs its own Apple Music session and access to that song in
+its region. The link is unavailable for radio, videos and local files.
+The public now-listening page has no resume links.
 
 **Share now listening** makes the current title, artist, album, artwork
 and progress visible at `/now` to anyone on the selected network without

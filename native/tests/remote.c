@@ -91,6 +91,9 @@ int main(void) {
     remote_reset(&rm, ip, REMOTE_PORT);
     assert(!rm.control && !rm.listening && !rm.code[0]);
     assert(request("GET", "/", "", "") == 404);
+    COPY(a.current.id, "12345");
+    a.remote = true;
+    a.position = 28.9;
     COPY(a.current.name, "Example track");
     COPY(a.current.artist, "Example artist");
     COPY(a.current.art, "https://example.org/private");
@@ -99,6 +102,7 @@ int main(void) {
     a.controls = &controls;
     rm.listening = true;
     assert(request("GET", "/now.json", "", "") == 200);
+    assert(!strstr(buf, "resume") && !strstr(buf, "12345"));
     assert(strstr(buf, "Example track") && !strstr(buf, "volume") && !strstr(buf, "private"));
     assert(request("POST", "/toggle", "{}", "") == 404 && !a.playing);
     assert(request("POST", "/pair", "{}", "") == 404);
@@ -133,7 +137,15 @@ int main(void) {
     assert(request("POST", "/pair", body, "") == 403);
     assert(!remote_key_ok(&rm, key, 2, 1000));
     assert(request("GET", "/state", "", key) == 200 && !strstr(buf, key));
+    assert(strstr(buf, "pear://resume/12345?at=28"));
+    a.current.path = "/private/song";
+    assert(request("GET", "/state", "", key) == 200 && !strstr(buf, "resume") && !strstr(buf, "private"));
+    a.current.path = NULL;
+    COPY(a.current.id, "ra.123");
+    assert(request("GET", "/state", "", key) == 200 && !strstr(buf, "resume"));
+    COPY(a.current.id, "12345");
     assert(request("POST", "/toggle", "{}", key) == 200 && a.playing);
+    assert(request("GET", "/state", "", key) == 200 && !strstr(buf, "resume"));
     assert(request("POST", "/volume", "{\"volume\":2}", key) == 400);
     assert(request("POST", "/volume", "{\"volume\":0.7}", key) == 200 && a.volume == 0.7);
     assert(request("POST", "/seek", "{\"position\":30}", key) == 200 && a.position == 30);

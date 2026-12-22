@@ -3,7 +3,51 @@
 // use the same drawing, including the empty state and all five hit targets.
 #include "player_screen.h"
 
-static void screen_draw(struct app *a, const struct player_layout *l) {
+// The secondary surface shares text shaping but never mutates the library's
+// lyric layout or scroll position. Only the active cue needs multiline layout.
+static void screen_verse(struct app *a, const struct player_layout *l, uint32_t ink, uint32_t muted) {
+    int cue = lyrics_current(a);
+    int x = l->ax, width = l->art, mid = l->ay + width / 2;
+    int size = clamp(width / 12, 14, 54), step = size * 5 / 4;
+    int small = clamp(size * 2 / 3, 12, 34);
+    const char *line = lyrics_text(a, cue);
+    unsigned char breaks[LINE_BREAKS];
+    size_t n = strlen(line), start[4] = {0};
+    int rows = 0;
+    if (n < sizeof breaks) {
+        text_breaks(a->ui->te, line, n, breaks);
+        while (rows < 3 && start[rows] < n) {
+            size_t off = start[rows];
+            size_t len = text_fit(a->ui->te, line + off, n - off, breaks + off, width, size, true);
+            if (!len) break;
+            start[++rows] = off + len;
+            while (start[rows] < n && line[start[rows]] == ' ') start[rows]++;
+        }
+    }
+    if (!rows) rows = 1;
+    int y = mid + size / 3 - (rows - 1) * step / 2;
+    text(a, x, y - step - small / 2, width, small, muted, lyrics_text(a, cue - 1), false);
+    for (int i = 0; i < rows; i++, y += step) {
+        char buf[LINE_BREAKS];
+        const char *part = line + start[i];
+        if (i + 1 < rows) {
+            size_t len = start[i + 1] - start[i];
+            while (len && part[len - 1] == ' ') len--;
+            memcpy(buf, part, len);
+            buf[len] = 0;
+            part = buf;
+        }
+        text(a, x, y, width, size, ink, part, true);
+    }
+    const char *translation = lyrics_translation(a, cue);
+    if (translation && *translation && width >= 8 * step) {
+        text(a, x, y, width, small, ink, translation, false);
+        y += step;
+    }
+    text(a, x, y + small / 2, width, small, muted, lyrics_text(a, cue + 1), false);
+}
+
+static void screen_draw(struct app *a, const struct player_layout *l, bool lyrics) {
     const uint32_t ink = 0xffffffff, muted = RGBA(255, 255, 255, 178);
     int x = l->x, w = l->w, u = l->unit, y = l->bar;
     const struct art *im = a->have_song ? cover(a, &a->current) : NULL;
@@ -16,7 +60,9 @@ static void screen_draw(struct app *a, const struct player_layout *l) {
                            16 + (accent >> 16 & 255) * k / 256, 255);
         fill_rect(a, 0, row, a->width, row + 1, bg);
     }
-    if (l->art) {
+    if (lyrics && a->have_song && l->art >= 150 && lyrics_count(a) && lyrics_mode(a) != LYRIC_STATIC) {
+        screen_verse(a, l, ink, muted);
+    } else if (l->art) {
         tile(a, l->ax, l->ay, l->art, l->art, u / 3, 0, im ? im->pixels : a->ui->logo, im ? COVER : 256, 0);
         if (im) ring(a, l->ax, l->ay, l->art, l->art, u / 3, 1, RGBA(255, 255, 255, 35));
     }
@@ -64,7 +110,7 @@ void screen_render(struct app *a, struct player_layout *l, uint32_t *dst, int w,
     a->overlay = dst;
     *l = player_layout(ui_coord(a, w), ui_coord(a, h));
     l->zoom = zoom(a);
-    screen_draw(a, l);
+    screen_draw(a, l, a->screen && a->screen->window.lyrics);
     ops_flush(a);
     // Pear paints RGBA. wl_shm guarantees XRGB8888.
     for (size_t i = 0; i < (size_t)a->width * a->height; i++) {

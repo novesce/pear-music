@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "deeplink.h"
 #include "app.h"
+#include "catalog_song.h"
 #include "cider.h"
 #include "controls.h"
 #include "theme.h"
@@ -303,6 +304,18 @@ bool deeplink_parse(const char *url, struct deeplink *out) {
         return true;
     }
 
+    if (!strncmp(body, "resume/", 7)) {
+        const char *id = body + 7;
+        if (strcmp(scheme, "pear") || hash || !valid_id(id, true) || *id == '0' || strlen(id) > 19 ||
+            strncmp(query, "at=", 3) || !query[3] || strlen(query + 3) > 5 ||
+            strspn(query + 3, "0123456789") != strlen(query + 3)) return false;
+        out->seconds = (unsigned)strtoul(query + 3, NULL, 10);
+        if (out->seconds >= 86400) return false;
+        COPY(out->id, id);
+        out->kind = DL_RESUME;
+        return true;
+    }
+
     const char *path = body;
     if (!strcmp(scheme, "https") || !strcmp(scheme, "http")) {
         char *slash = strchr(body, '/');
@@ -328,6 +341,21 @@ bool deeplink_parse(const char *url, struct deeplink *out) {
     return out->kind != DL_NONE;
 }
 
+void deeplink_received(struct app *a, unsigned version, const unsigned char *data, size_t size) {
+    if (version != a->resume.ticket || !*a->resume.id || a->resume.seeking) return;
+    json_t *root = data && size && size <= 256 * 1024
+                       ? json_loadb((const char *)data, size, JSON_REJECT_DUPLICATES, NULL)
+                       : NULL;
+    struct song song;
+    bool ok = !strcmp(a->resume.market, a->market) &&
+              catalog_lookup_song(a->resume.id, root, &song);
+    json_decref(root);
+    a->resume.id[0] = 0;
+    if (ok) player_resume(a, &song, a->resume.seconds);
+    else COPY(a->status, "This song is unavailable in your Apple Music region.");
+    a->dirty = true;
+}
+
 bool deeplink_open(struct app *a, const char *url) {
     if (!a || !url) return false;
     struct deeplink dl;
@@ -341,6 +369,28 @@ bool deeplink_open(struct app *a, const char *url) {
     }
     switch (dl.kind) {
     case DL_SONG:
+    case DL_RESUME: {
+        // Use a public lookup, never a search for the first similar result.
+        a->dirty = true;
+        if (a->offline || !a->ff || strlen(dl.id) > 19 || *dl.id == '0') {
+            COPY(a->status, "Open a valid song link in an online Pear session.");
+            return false;
+        }
+        char lookup[160];
+        snprintf(lookup, sizeof lookup, "https://itunes.apple.com/lookup?id=%.19s&country=%.2s",
+                 dl.id, a->market);
+        a->resume.seeking = false;
+        a->resume.seconds = dl.seconds;
+        COPY(a->resume.id, dl.id);
+        COPY(a->resume.market, a->market);
+        if (!fetch(a, lookup, RESUME_LOOKUP, ++a->resume.ticket)) {
+            a->resume.id[0] = 0;
+            COPY(a->status, "Could not look up that song. Try again.");
+            return false;
+        }
+        COPY(a->status, "Looking up the song…");
+        return true;
+    }
     case DL_VIDEO: {
         COPY(a->query, dl.id);
         a->play_first = true;

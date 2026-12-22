@@ -65,13 +65,15 @@ struct screen_output {
     int scale;
     bool here;
 };
+enum { SCREEN_WINDOW = -2, SCREEN_LYRICS = -3 };
 struct screen_window {
     struct wl_surface *surface;
     struct xdg_surface *xdg;
     struct xdg_toplevel *top;
     struct shm_out *soft;
     struct screen_output *target;
-    int w, h, scale, second, duration;
+    int w, h, scale, second, duration, cue, lines;
+    bool fullscreen, lyrics;
     bool configured, resize, pointer, keyboard, touching, playing, have_song;
     int32_t finger;
     int x, y;

@@ -442,7 +442,7 @@ void open_menu(struct app *a, enum sheet type) {
         break;
     case ACTIONS:
         COPY(c->title, "Music tools");
-        button(a, ICON_VIDEO, "Full-screen player", OPEN, SCREEN_PICK);
+        button(a, ICON_VIDEO, "Player window and full screen", OPEN, SCREEN_PICK);
         button(a, ICON_COMMAND, "Widget board", GO, WIDGET_BOARD);
         cmd(a, ICON_MUSIC, CMD_LYRICS);
         cmd(a, ICON_SOUND, CMD_MIX);
@@ -485,7 +485,16 @@ void open_menu(struct app *a, enum sheet type) {
             button(a, ICON_CLOSE, "Remove from queue", QUEUE_OP, DEQUEUE);
         } else {
             button(a, ICON_NEXT, "Play next", QUEUE_OP, PLAY_NEXT);
-            button(a, ICON_QUEUE, "Add to queue", QUEUE_OP, ENQUEUE);
+            button(a, ICON_QUEUE, "Play later", QUEUE_OP, ENQUEUE);
+            button(a, ICON_LIST, "Play after this list", QUEUE_OP, PLAY_AFTER);
+            int count = a->tabs[a->page].n;
+            if (count > 1 && ((a->page == CATALOG && !a->catalog_mode) || a->page == PLAYLISTS ||
+                              (a->page == LIBRARY && !strncmp(a->library_route, "playlists/", 10)))) {
+                char note[64];
+                snprintf(note, sizeof note, "All %d loaded tracks in order", count);
+                option(a, ICON_NEXT, "Play all next", note, QUEUE_BATCH, count);
+                option(a, ICON_QUEUE, "Play all after this list", note, QUEUE_BATCH, -count);
+            }
         }
         if (song_id(c->target.id) && !c->target.video && !c->target.path) {
             button(a, ICON_MUSIC, "Song details", OPEN, SONG_DETAILS);
@@ -1532,6 +1541,7 @@ void choose(struct app *a, int i) {
     case PICK_LIST:
         collection(a, x);
         break;
+    case QUEUE_BATCH:
     case QUEUE_OP:
     case REMOVE_TRACK: {
         struct list *l = &a->tabs[a->page];
@@ -1539,7 +1549,11 @@ void choose(struct app *a, int i) {
             show(a, "Track list changed. Choose the song again.");
             break;
         }
-        if (item.op == QUEUE_OP)
+        if (item.op == QUEUE_BATCH) {
+            if (l->n != abs(x)) show(a, "Track list changed. Choose the list again.");
+            else if (!queue_batch(a, x > 0 ? PLAY_NEXT : PLAY_AFTER))
+                show(a, "The list did not fit. The queue is unchanged.");
+        } else if (item.op == QUEUE_OP)
             player_action(a, x, c->row);
         else
             playlist_remove(a, c->row);

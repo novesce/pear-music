@@ -57,6 +57,7 @@ enum page {
     WIDGET_BOARD,
     PAGES
 };
+enum queue_kind { Q_SOURCE, Q_REQUEST, Q_AFTER, Q_AUTO };
 enum repeat_mode { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
 enum action {
     NO_ACTION,
@@ -126,7 +127,7 @@ enum action {
     PAGE_DRAG,   // a section's handle in Edit page, by slot
     REPLAY_ACTION,
     ARTIST_STATION,
-    WIDGET_PLAY
+    WIDGET_PLAY, PLAY_AFTER, QUEUE_ROW, QUEUE_END
 };
 // Mouse and touch must capture the same controls until release or cancel.
 static inline bool action_drags(enum action action) {
@@ -226,7 +227,13 @@ struct app {
     enum repeat_mode repeat;
     unsigned play_count;
     uint16_t queue_order[CAP];
-    bool queued[CAP];
+    enum queue_kind queued[CAP];
+    struct {
+        bool dragging;
+        int x, y, before, source;
+        enum page page;
+        struct song song;
+    } drop;
     uint64_t random_state;
     unsigned next_offset;
     bool getting_library;
@@ -250,6 +257,11 @@ struct app {
     unsigned autoplay_ticket;
     bool legacy; // drawing on the CPU without the GPU's glass
     unsigned catalog_ticket;
+    struct {
+        unsigned ticket, seconds;
+        char id[24], market[3];
+        bool seeking;
+    } resume;
     struct song catalog_albums[40];
     unsigned library_kind;
     unsigned library_scan;
@@ -315,7 +327,7 @@ void cache_event(struct app *, uint64_t, int);
 void refresh(struct app *);
 void catalog_open(struct app *, const char *, const char *);
 enum { CATALOG_ALBUM_OF, CATALOG_ARTIST_OF, CATALOG_ALBUM_ID, CATALOG_ARTIST_ID };
-enum { CATALOG_LOOKUP = ART + 3 };
+enum { CATALOG_LOOKUP = ART + 3, RESUME_LOOKUP };
 void catalog_show(struct app *, const char *id, int how);
 void catalog_lookup(struct app *, unsigned version, const unsigned char *data, size_t len);
 bool catalog_expand(struct app *, int);
@@ -332,6 +344,7 @@ void player_finish(struct app *);
 void player_select(struct app *, int);
 void player_station(struct app *, const char *seed, const char *name);
 void player_select_from(struct app *, enum page, int);
+void player_resume(struct app *, const struct song *, unsigned seconds);
 void player_action(struct app *, enum action, double);
 double player_gain(const struct app *, double volume);
 void ui_flatten(struct app *, uint32_t *dst, bool bgr);

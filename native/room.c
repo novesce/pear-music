@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "room.h"
+#include "catalog_song.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -950,44 +951,6 @@ bool room_verify(struct app *a, int ticket, bool (*get)(struct app *, const char
     return true;
 }
 
-static const char *metadata(json_t *item, const char *field) {
-    const char *s = json_string_value(json_object_get(item, field));
-    if (!s) return "";
-    for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
-        if (*p < 32 || *p == 127) return "";
-    return s;
-}
-
-static bool parse_song(struct room_request *q, json_t *data) {
-    json_t *items = json_object_get(data, "results");
-    if (json_integer_value(json_object_get(data, "resultCount")) != 1 || json_array_size(items) != 1)
-        return false;
-    json_t *item = json_array_get(items, 0);
-    char id[24];
-    snprintf(id, sizeof id, "%lld", (long long)json_integer_value(json_object_get(item, "trackId")));
-    const char *name = metadata(item, "trackName"), *artist = metadata(item, "artistName");
-    if (strcmp(id, q->id) || strcmp(metadata(item, "wrapperType"), "track") ||
-        strcmp(metadata(item, "kind"), "song") || !*name || !*artist)
-        return false;
-    struct song track = {0};
-    COPY(track.id, id);
-    COPY(track.name, name);
-    COPY(track.artist, artist);
-    COPY(track.album, metadata(item, "collectionName"));
-    const char *art = metadata(item, "artworkUrl100");
-    if (!strncmp(art, "https://", 8) && strlen(art) < sizeof track.art) {
-        const char *host = art + 8, *path = strchr(host, '/');
-        if (path && path - host > 13 && !strncmp(path - 13, ".mzstatic.com", 13) &&
-            strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") ==
-                (size_t)(path - host))
-            COPY(track.art, art);
-    }
-    json_int_t ms = json_integer_value(json_object_get(item, "trackTimeMillis"));
-    if (ms >= 1000 && ms <= 86400000) track.duration = (int)(ms / 1000);
-    q->track = track;
-    return true;
-}
-
 void room_received(struct app *a, unsigned version, const unsigned char *data, size_t size) {
     if (version > INT_MAX) return;
     struct room_request *q = find_ticket(a, (int)version);
@@ -996,7 +959,7 @@ void room_received(struct app *a, unsigned version, const unsigned char *data, s
     json_t *root = data && size && size <= 256 * 1024
                        ? json_loadb((const char *)data, size, JSON_REJECT_DUPLICATES, NULL)
                        : NULL;
-    q->verified = !a->guest && !strcmp(a->market, q->market) && parse_song(q, root);
+    q->verified = !a->guest && !strcmp(a->market, q->market) && catalog_lookup_song(q->id, root, &q->track);
     q->failed = !q->verified;
     json_decref(root);
     changed(a);

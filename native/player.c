@@ -18,7 +18,13 @@ static bool overlap(const struct app *a, const struct song *next, bool automatic
            strcmp(next->path, a->current.path) &&
            mix_allows(a->local.automix, automatic, a->local.mix_playlist, a->current.album, next->album);
 }
+static void cancel_resume(struct app *a) {
+    a->resume.id[0] = 0;
+    a->resume.seeking = false;
+}
+
 static void play_item(struct app *a, enum page p, int i, bool automatic, const struct song *s) {
+    cancel_resume(a);
     a->dirty = true;
     a->auto_advance = false;
     if (s->collection[0]) {
@@ -68,7 +74,7 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
     }
     a->local.mix_playlist = list;
     if (i < 0) {
-        // The station is its own source. Keep manual requests and leave the browsed list alone.
+        // A single linked track or station leaves the browsed list alone.
         queue_station(a, s);
         a->autoplay_ticket++;
     } else {
@@ -91,6 +97,22 @@ static void play(struct app *a, enum page p, int i, bool automatic) {
     struct list *l = a->tabs + p;
     if (i >= 0 && i < l->n) play_item(a, p, i, automatic, l->songs + i);
 }
+void player_resume(struct app *a, const struct song *song, unsigned seconds) {
+    // The linked song is its own source. The browser reports its actual
+    // duration asynchronously, often after several pending events.
+    if (!song || !song_id(song->id) || song->path || song->video || *song->collection ||
+        !a->ff || a->offline || !queue_can_start(a, RADIO)) {
+        COPY(a->status, "Cannot open that song. Check the queue and connection.");
+        return;
+    }
+    play_item(a, RADIO, -1, false, song);
+    if (a->have_song && a->remote && seconds && !strcmp(a->current.id, song->id)) {
+        COPY(a->resume.id, song->id);
+        a->resume.seconds = seconds;
+        a->resume.seeking = true;
+    }
+}
+
 void player_station(struct app *a, const char *seed, const char *name) {
     if (!song_id(seed)) {
         COPY(a->status, "This station needs a catalog song or artist.");
@@ -108,6 +130,7 @@ void player_select_from(struct app *a, enum page p, int i) {
 }
 void player_select(struct app *a, int i) { player_select_from(a, a->page, i); }
 bool player_flac(struct app *a, const struct song *song, int fd) {
+    cancel_resume(a);
     struct song snapshot = *song;
     if (a->remote) firefox_control(a->ff, "stop", 0);
     if (a->studio) pear_transition(a, 0, false, 0, 0, false);
@@ -124,6 +147,7 @@ bool player_flac(struct app *a, const struct song *song, int fd) {
     return true;
 }
 void player_stop(struct app *a) {
+    cancel_resume(a);
     download_cancel_pending_play(a);
     if (a->studio) pear_transition(a, 0, false, 0, 0, false);
     local_stop(a);
@@ -151,6 +175,7 @@ bool player_seekable(const struct app *a) {
 void player_action(struct app *a, enum action action, double value) {
     a->dirty = true;
     if (queue_control(a, action, value)) return;
+    if (action == NEXT || action == PREV || action == SEEK || action == LOGIN) cancel_resume(a);
     if (action == STOP) {
         player_stop(a);
         return;
@@ -160,6 +185,17 @@ void player_action(struct app *a, enum action action, double value) {
         if (a->have_song && a->remote) player_stop(a);
         bool ok = firefox_login(a->ff);
         COPY(a->status, ok ? "Opening Apple sign-in…" : "Close the other Pear session and try again");
+        return;
+    }
+    if (action == PREV && a->position >= 3 && a->duration > 0 && player_seekable(a)) {
+        // Reflect the rewind before the player acknowledges it, so two
+        // quick presses still go back to the previous song.
+        a->position = 0;
+        a->position_ns = monotonic_now_ns();
+        a->position_wall_ms = sl_now_ms();
+        a->seekbar = (struct seekbar){0};
+        seekbar_release(&a->seekbar, a->duration, seekbar_now());
+        player_action(a, SEEK, 0);
         return;
     }
     if (action == NEXT || action == PREV) {
@@ -389,6 +425,12 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
                 a->position_ns = page_sample_ns(s->sampled);
             }
             if (station || duration > 0) a->duration = duration;
+            if (a->resume.seeking && !s->pending && s->playing && duration > 0 && !s->ended &&
+                !strcmp(a->resume.id, a->current.id)) {
+                double at = fmin(a->resume.seconds, fmax(0, duration - .5));
+                cancel_resume(a);
+                player_action(a, SEEK, at / duration);
+            }
             if (!old.ended && s->ended) a->auto_advance = true;
         }
     } else

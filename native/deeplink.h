@@ -10,6 +10,7 @@ struct app;
 enum deeplink_kind {
     DL_NONE,
     DL_SONG,
+    DL_RESUME,
     DL_ALBUM,
     DL_ARTIST,
     DL_PLAYLIST,
@@ -30,6 +31,7 @@ enum deeplink_kind {
 
 struct deeplink {
     enum deeplink_kind kind;
+    unsigned seconds;
     char market[3];
     char id[128];
     char query[256];
@@ -39,6 +41,7 @@ struct deeplink {
 bool deeplink_scheme_supported(const char *url);
 bool deeplink_parse(const char *url, struct deeplink *out);
 bool deeplink_open(struct app *a, const char *url);
+void deeplink_received(struct app *, unsigned, const unsigned char *, size_t);
 bool deeplink_format_apple_url(const struct app *a, const char *id, bool video, char *out, size_t cap);
 
 // Single-instance D-Bus forwarding on org.pear.Music.
