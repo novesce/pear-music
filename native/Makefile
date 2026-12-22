@@ -106,7 +106,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
+SUITES := text blend raster frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
 SUITES += touch player_screen widget_board
 SUITES += replay replay_panel
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
@@ -157,8 +157,10 @@ $(BUILD)/blend-test: tests/blend.c blend.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
 $(BUILD)/level-test: tests/level.c level.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
-$(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h seekbar.h controls.h app.h preferences.h | $(BUILD)
+$(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h seekbar.h scanout.h frame_stats.h controls.h app.h preferences.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
+$(BUILD)/raster-test: tests/raster.c $(BUILD)/raster.o
+$(BUILD)/raster-test: LDLIBS += -pthread
 $(BUILD)/smart-test: tests/smart.c $(BASE_TEST) $(BUILD)/smart.o
 $(BUILD)/replay-test: tests/replay.c $(BUILD)/replay.o
 $(BUILD)/replay_panel-test: tests/replay_panel.c $(BUILD)/replay_panel.o $(BUILD)/replay.o $(BUILD)/runtime.o

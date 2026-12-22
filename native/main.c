@@ -119,6 +119,7 @@ struct view {
         struct view *view;
         struct wp_presentation_feedback *object;
         uint64_t input_ns;
+        bool animating;
     } feedback[8];
     struct motion motion;
     struct hit fader;
@@ -142,7 +143,7 @@ struct view {
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
     unsigned probe_frames;
-    bool scroll_probe, bench, fling_bench;
+    bool scroll_probe, bench, fling_bench, boost;
     struct frame_stats *stats;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
@@ -1051,6 +1052,7 @@ static void feedback_presented(void *d, struct wp_presentation_feedback *fb, uin
     uint64_t ns = (((uint64_t)sec_hi << 32) | sec_lo) * 1000000000u + nsec;
     if (v->monotonic) {
         scanout_presented(&v->scanout, ns, refresh);
+        stats_presented(v->stats, f->animating, ns, refresh);
         if (v->stats && f->input_ns && ns > f->input_ns)
             stats_add(v->stats, STAT_LATENCY, ns - f->input_ns);
     }
@@ -1072,6 +1074,7 @@ static struct feedback *request_feedback(struct view *v) {
         f->view = v;
         f->object = wp_presentation_feedback(v->presentation, v->surface);
         f->input_ns = 0;
+        f->animating = false;
         wp_presentation_feedback_add_listener(f->object, &feedback_listen, f);
         return f;
     }
@@ -1247,16 +1250,19 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
             scroll_pixels(v->a, 78, true, v->frame_time.mapped);
         // PEAR_BENCH_SCROLL: glide between the ends of the page for the
         // whole smoke run, so PEAR_FRAME_STATS has animation to measure.
-        struct scroll_motion *s = &v->scroller;
+        bool menu = v->a->controls->sheet != HIDDEN;
+        struct scroll_motion *s = menu ? &v->sheet_scroller : &v->scroller;
         bool still = s->phase == SCROLL_GLIDE && s->position == s->target;
-        if (v->bench && v->frames > 1 && s->limit > 0 && still && !v->fling_bench)
-            scroll_pixels(v->a, s->target ? -s->target : s->limit, true, v->frame_time.mapped);
-        // PEAR_BENCH_FLING: flick the touchpad toward the far end and let go,
-        // so the fling and the spring back from past the end are measured.
-        if (v->fling_bench && v->frames > 1 && s->limit > 0 && still) {
+        if (v->bench && v->frames > 1 && s->limit > 0 && still) {
             int toward = s->target > s->limit / 2 ? -1 : 1;
-            for (int i = 0; i < 4; i++) scroll_pixels(v->a, 24 * toward, false, v->frame_time.mapped);
-            scroll_lift(v->a, 6000.0 * toward, v->frame_time.mapped);
+            // Simulate a wheel glide or a finger drag followed by a fling.
+            double now = motion_ms();
+            int by = v->fling_bench ? 24 * toward : toward * s->limit;
+            for (int i = 0; i < (v->fling_bench ? 4 : 1); i++) {
+                if (menu) sheet_scroll(v->a, by, !v->fling_bench, now);
+                else scroll_pixels(v->a, by, !v->fling_bench, now);
+            }
+            if (v->fling_bench) scroll_lift(v->a, 6000.0 * toward, now);
         }
         return;
     }
@@ -1288,11 +1294,9 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     wl_surface_commit(v->surface);
     v->resize = true;
 }
-// One helper, not one per core. On battery a Ryzen 9 270 drew a frame in
-// 2.0 ms with four helpers but stalled one frame in ten for 20-30 ms: with
-// five cores bursting at once the package hit its power limit and the work
-// crawled. One helper drew in 2.5 ms with no frame over 3.2 ms, and still
-// halves the single-core 4.2 ms. PEAR_RASTER_THREADS overrides the count.
+// Count only CPUs in the worker mask. Two helpers leave time for KWin
+// on a high-resolution 120 Hz display without bursting on every core.
+// Keep a single helper on smaller machines and under narrow cpusets.
 static unsigned raster_helpers(void) {
     const char *forced = getenv("PEAR_RASTER_THREADS");
     if (forced) {
@@ -1301,13 +1305,21 @@ static unsigned raster_helpers(void) {
     }
     cpu_set_t set;
     if (sched_getaffinity(0, sizeof set, &set)) return 0;
-    return CPU_COUNT(&set) >= 2;
+    int cpus = CPU_COUNT(&set);
+    return cpus >= 8 ? 2 : cpus >= 2;
 }
 static bool present(struct view *v) {
     struct app *a = v->a;
     // The compositor throttles animation via wl_surface_frame. A visual-only
     // redraw must not publish media state or invalidate the audio timeline.
     bool animate = a->motion && a->motion->next;
+    // A slow finger lift can stop tracking without requesting another frame.
+    // Release the floor even on that idle pass through the event loop.
+    if (v->boost && !animate) {
+        int *model;
+        struct scroll_motion *s = scroll_active(a, &model);
+        if (!v->inside || !s || s->phase != SCROLL_TRACK) raster_motion(false);
+    }
     firefox_fast_poll(a->ff, a->remote && a->playing && lyrics_ui_visible(a));
     if ((!a->dirty && !a->progress_dirty && !animate) || !v->configured || v->frame ||
         v->sync_file >= 0 || v->retry)
@@ -1318,7 +1330,7 @@ static bool present(struct view *v) {
     if (cap > 0 && animate && !a->dirty && !a->progress_dirty) {
         uint64_t gap = 1000000000ull / (unsigned)cap, now = monotonic_ns();
         if (a->fps_held) return true;
-        if (now - a->fps_last < gap) {
+        if (now - a->fps_last < gap && scanout_needs_timer(&v->scanout, now, (unsigned)cap)) {
             unsigned wait = (unsigned)((gap - (now - a->fps_last)) / 1000000) + 1;
             a->fps_held = ring_timeout(a->ring, wait, FPS_TIMER, false);
             if (a->fps_held) return true;
@@ -1344,7 +1356,8 @@ static bool present(struct view *v) {
         // stay off the UI's core. The UI thread and helpers ask the kernel
         // for a CFS boost just below PipeWire's; KWin's real-time thread and
         // audio still come first, and children start again at nice 0.
-        if (!getenv("PEAR_NO_BOOST")) raster_priority(-10);
+        v->boost = !getenv("PEAR_NO_BOOST");
+        if (v->boost) raster_priority(-10);
         raster_start(raster_helpers());
         ring_pin_ui(a->ring);
         if (!v->gpu && !v->soft) return false;
@@ -1389,7 +1402,7 @@ static bool present(struct view *v) {
     int32_t damage[4];
     bool partial = v->uploaded && !a->dirty && !animate && compose_progress(a, damage);
     if (!partial) {
-        raster_warm();
+        if (v->boost && animate) raster_motion(true);
         motion_begin(a->motion, animation_time(v), a->page, a->controls->sheet,
                      a->controls->view.reduce_motion, !v->uploaded);
         compose(a);
@@ -1429,7 +1442,10 @@ static bool present(struct view *v) {
         if (animate) a->motion->next = true;
         if (fd == -2) return false;
         if (fd == -3) v->resize = true;
-        v->retry = ring_timeout(a->ring, 12, RETRY, false);
+        // A 12 ms backoff on temporary image exhaustion skips a whole
+        // refresh at 120 Hz. Keep the longer delay for swapchain rebuilds.
+        unsigned wait = fd == -4 && animate && scanout_known(&v->scanout, monotonic_ns()) ? 1 : 12;
+        v->retry = ring_timeout(a->ring, wait, RETRY, false);
         return v->retry;
     }
     a->backdrop_changed = false;
@@ -1440,7 +1456,10 @@ static bool present(struct view *v) {
         st->submitted = stats_ns();
         stats_add(st, STAT_DRAW, st->submitted - composed);
         if (animate && st->animating) stats_add(st, STAT_INTERVAL, start - st->last_present);
-        if (feedback && !partial) feedback->input_ns = v->input_ns;
+        if (feedback) {
+            feedback->animating = animate;
+            if (!partial) feedback->input_ns = v->input_ns;
+        }
         if (!partial) v->input_ns = 0;
         struct rusage use;
         if (!getrusage(RUSAGE_SELF, &use)) {
@@ -1955,6 +1974,39 @@ static bool check_parallel(struct app *a) {
     free(serial);
     return same;
 }
+// Compare a partially scrolled menu over retained glass to a full redraw
+// at the same fractional-row offset. Hit targets must move with the text.
+static bool check_menu_scroll(struct app *a, uint32_t *saved, enum sheet which) {
+    struct motion motion = {0};
+    struct scroll_motion menu = {0};
+    struct hit hits[LEN(a->hits)];
+    struct lens lenses[LEN(a->lenses)];
+    size_t bytes = (size_t)a->width * a->height * sizeof *saved;
+    a->motion = &motion;
+    a->sheet_scroller = &menu;
+    open_menu(a, which);
+    motion_begin(&motion, 1000, a->page, which, false, true);
+    compose(a);
+    sheet_scroll(a, 73, false, 1003);
+    motion_begin(&motion, 1008, a->page, which, false, false);
+    compose(a);
+    int nhits = a->nhits;
+    unsigned count = a->count;
+    memcpy(saved, a->overlay, bytes);
+    memcpy(hits, a->hits, nhits * sizeof *hits);
+    memcpy(lenses, a->lenses, count * sizeof *lenses);
+    bool tracked = menu.phase == SCROLL_TRACK && menu.position == 73;
+    scroll_lift(a, 0, 1009);
+    compose(a);
+    bool same = tracked && nhits == a->nhits && count == a->count &&
+        !memcmp(saved, a->overlay, bytes) && !memcmp(hits, a->hits, nhits * sizeof *hits) &&
+        !memcmp(lenses, a->lenses, count * sizeof *lenses);
+    a->motion = NULL;
+    a->sheet_scroller = NULL;
+    open_menu(a, HIDDEN);
+    if (!same) fprintf(stderr, "Scrolled menu differs on sheet %d at %ux\n", which, a->scale);
+    return same;
+}
 static bool check_progress(struct app *a) {
     a->duration = 601;
     for (unsigned sc = 1; sc <= 2; sc++) {
@@ -1962,6 +2014,8 @@ static bool check_progress(struct app *a) {
         size_t bytes = (size_t)a->width * a->height * 4;
         uint32_t *saved = take(&a->storage, bytes);
         if (!saved || !check_motion(a, saved)) return false;
+        a->glass = 2;
+        if (!check_menu_scroll(a, saved, ACTIONS) || !check_menu_scroll(a, saved, PALETTE)) return false;
         for (int mode = 0; mode < 7; mode++) {
             a->glass = mode;
             a->position = 600;
@@ -2404,7 +2458,9 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--mcp")) return mcp_bridge_main();
     int code = 1, signal_fd = -1;
     int startup = -1;
-    bool enable_sq = !getenv("PEAR_NO_SQPOLL"), smoke = false, picture = false, use_curl = false;
+    // Defer ring work to the event loop by default. With frequent GPU
+    // completions a dedicated SQPOLL kernel thread can spin between frames.
+    bool enable_sq = false, smoke = false, picture = false, use_curl = false;
     struct area storage = area_new(80 * MIB, false);
     struct app *a = take(&storage, sizeof(*a));
     if (!a) return 1;
@@ -2493,13 +2549,15 @@ int main(int argc, char **argv) {
     if (bench) {
         // PEAR_BENCH_SCROLL=discover measures the home page online as a
         // guest, so real artwork downloads and decodes while it scrolls.
-        // Anything else measures Preferences, which offline runs can fill.
+        // "tools" and "commands" exercise the floating menus offline.
+        // The default is Preferences.
         v.bench = true;
         v.fling_bench = getenv("PEAR_BENCH_FLING") != NULL;
         if (!strcmp(bench, "discover"))
             a->offline = false;
-        else
-            startup = CMD_SETTINGS;
+        else if (!strcmp(bench, "tools")) tools = true;
+        else if (!strcmp(bench, "commands")) startup = CMD_COMMANDS;
+        else startup = CMD_SETTINGS;
     }
     if (smoke && getenv("PEAR_TEST_SCROLL")) {
         v.scroll_probe = true;

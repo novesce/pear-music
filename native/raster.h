@@ -13,10 +13,10 @@ typedef void raster_fn(void *ctx, int first, int end);
 // started; zero leaves every call below running on the caller alone.
 unsigned raster_start(unsigned helpers);
 void raster_stop(void);
-// Wake parked helpers ahead of a frame so the first large job finds them.
-void raster_warm(void);
 void raster_rows(raster_fn *fn, void *ctx, int rows, size_t row_bytes);
 void raster_copy(void *dst, const void *src, size_t bytes);
 // Raise the calling thread's CFS priority within RLIMIT_NICE. Child
 // processes and threads it creates start again at nice 0.
 bool raster_priority(int nice);
+// Temporarily request a minimum CPU utilization while animating.
+void raster_motion(bool moving);

@@ -824,6 +824,7 @@ static void art_done(struct app *a, int request, bool ok) {
 // place; completions wake the UI through an io_uring futex wait.
 enum { ART_QUEUE = 16 };
 struct art_job {
+    struct art_render *render;
     const unsigned char *src;
     size_t len;
     uint32_t *dst;
@@ -859,7 +860,8 @@ static void *art_main(void *arg) {
             continue;
         }
         struct art_job *j = &w->jobs[next % ART_QUEUE];
-        j->ok = decode(j->dst, j->edge, j->src, j->len);
+        if (j->render) j->render->draw(j->render->ctx);
+        else j->ok = decode(j->dst, j->edge, j->src, j->len);
         atomic_store_explicit(&w->done, ++next, memory_order_release);
         // io_uring futex waits are shared, so this wake is too.
         syscall(SYS_futex, &w->done, FUTEX_WAKE, 1, NULL, NULL, 0);
@@ -871,6 +873,11 @@ static void art_take(struct app *a) {
     uint32_t done = atomic_load_explicit(&w->done, memory_order_acquire);
     for (; w->taken != done; w->taken++) {
         const struct art_job *j = &w->jobs[w->taken % ART_QUEUE];
+        if (j->render) {
+            j->render->pending = false;
+            a->dirty = true;
+            continue;
+        }
         net_release(a, j->request);
         art_done(a, j->request, j->ok);
     }
@@ -898,18 +905,17 @@ static bool art_begin(struct app *a) {
     return w->running;
 }
 
-bool art_queue(struct app *a, int request, const unsigned char *data, size_t len) {
-    if (request < 0 || request > ART || !len || !a->ring) return false;
-    unsigned edge;
-    uint32_t *dst = art_pixels(a, request, &edge);
-    if (!dst) return false;
+static bool art_submit(struct app *a, struct art_job job) {
     struct art_worker *w = a->artwork;
     if (!w ? !art_begin(a) : !w->running) return false;
     w = a->artwork;
     uint32_t queued = atomic_load_explicit(&w->queued, memory_order_relaxed);
-    if (queued - w->taken >= ART_QUEUE) return false;
-    w->jobs[queued % ART_QUEUE] = (struct art_job){
-        .src = data, .len = len, .dst = dst, .edge = edge, .request = request};
+    // Leave room for the one full-size backdrop even in a burst of covers.
+    // Rendering it synchronously can cost many refresh periods on battery.
+    unsigned limit = job.render ? ART_QUEUE : ART_QUEUE - 1;
+    if (queued - w->taken >= limit) return false;
+    w->jobs[queued % ART_QUEUE] = job;
+    if (job.render) job.render->pending = true;
     atomic_store_explicit(&w->queued, queued + 1, memory_order_release);
     atomic_fetch_add_explicit(&w->bell, 1, memory_order_release);
     syscall(SYS_futex, &w->bell, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
@@ -922,6 +928,19 @@ bool art_queue(struct app *a, int request, const unsigned char *data, size_t len
         art_take(a);
     }
     return true;
+}
+
+bool art_render(struct app *a, struct art_render *render) {
+    return a->ring && !render->pending && art_submit(a, (struct art_job){.render = render});
+}
+
+bool art_queue(struct app *a, int request, const unsigned char *data, size_t len) {
+    if (request < 0 || request > ART || !len || !a->ring) return false;
+    unsigned edge;
+    uint32_t *dst = art_pixels(a, request, &edge);
+    if (!dst) return false;
+    return art_submit(a, (struct art_job){.src = data, .len = len, .dst = dst,
+                                         .edge = edge, .request = request});
 }
 
 void art_event(struct app *a, int res) {

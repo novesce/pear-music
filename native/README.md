@@ -38,7 +38,20 @@ jump, keep their momentum when interrupted and settle softly.
 Pear uses Wayland frame callbacks for animation timing. The Linux event
 loop sleeps between events and waits for the compositor and GPU before
 submitting another frame. Idle windows do not run an animation loop.
-No kernel settings or fixed refresh rate are required.
+On CPUs with Linux preferred-core rankings, Pear uses the ranking to
+choose between otherwise equal cores. While animating, the UI and raster
+threads request a utilization floor of 512/1024, subject to their existing
+limits. They restore the previous floor at rest. This hint can increase
+power use during motion. Raster threads park on a private futex between
+batches. Pear starts up to two helpers based on the worker CPU mask.
+Use `PEAR_RASTER_THREADS` to override that count, or `PEAR_NO_BOOST=1` to
+skip the priority and utilization requests. Pear leaves the system power profile alone.
+
+When Wayland reports a fixed refresh rate, the compositor handles frame
+caps at or above that rate. Lower caps still use an io_uring timer.
+While a menu scrolls, Pear redraws its rows over the settled glass and
+defers background changes until the list stops. Artwork changes render
+on the artwork worker while the previous background stays on screen.
 
 On first migration, Pear fills missing appearance settings from the C#
 desktop app. **Profiles → Restore C# appearance** reloads that look explicitly.
@@ -487,6 +500,19 @@ To select a device, pass `--gpu Radeon`, `--gpu NVIDIA` or a DRM node such as
 `--gpu /dev/dri/renderD128`. For synchronization checks on a host with
 the Khronos validation layer, set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
 and `VK_LAYER_VALIDATE_SYNC=1` before running the GPU and Wayland tests.
+
+To measure scrolling in an isolated window, run this command from `native`
+
+```sh
+PEAR_FRAME_STATS=1 PEAR_BENCH_SCROLL=commands PEAR_BENCH_FLING=1 PEAR_SMOKE_MS=6000 build/pear-native --smoke
+```
+
+Use `commands`, `tools` or `1` (Preferences) for offline tests. Use
+`discover` for the public chart with online artwork. Omit `PEAR_BENCH_FLING`
+to measure the wheel. With monotonic Wayland presentation feedback,
+**displayed frame interval** measures the time between presented animation
+frames. At 120 Hz one refresh takes 8.33 ms. The missed refresh count
+includes intentional skips if you set a lower frame cap.
 
 Set `PEAR_BENCH_DISCOVER=1` when running `--snapshot --scale 2` to
 compare CPU redraws of the same chart with and without the retained

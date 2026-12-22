@@ -541,7 +541,9 @@ static void pref_sections(struct app *a, int x, int y, int width, bool pinned, i
     if (pinned) {
         if (a->glass) {
             int pr = clamp(11 * a->roundness / 50, 0, 20);
-            br = glass_float(a, x - 6, y - 4, used + 6, 40, pr, PANEL_FILL);
+            // Pinned content starts below the strip. Only the Vulkan
+            // backdrop is visible through it, with no scrolling rows to bend.
+            br = glass_with_radius(a, x - 6, y - 4, used + 6, 40, pr, PANEL_FILL);
         } else {
             box(a, x - 6, y - 4, used + 6, 40, br, PAINT(PANEL_FILL, 245));
             ring(a, x - 6, y - 4, used + 6, 40, br, 1, RULE_STRONG);

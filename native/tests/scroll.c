@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "scroll.h"
 #include "scanout.h"
+#include "frame_stats.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -179,7 +180,21 @@ static void scanout(void) {
     double t;
     const uint64_t ms = 1000000, period = 8333333, base = 1000 * ms;
     assert(!scanout_sample(&c, base, &t)); // no feedback yet
+    assert(scanout_needs_timer(&c, base, 120));
     scanout_presented(&c, base, period);
+    assert(!scanout_needs_timer(&c, base, 120));
+    assert(!scanout_needs_timer(&c, base, 240));
+    assert(scanout_needs_timer(&c, base, 60));
+    assert(!scanout_needs_timer(&c, base, 0));
+    assert(scanout_needs_timer(&c, base + SCANOUT_STALE_NS, 120));
+    static struct frame_stats stats;
+    stats_presented(&stats, true, base, period);
+    stats_presented(&stats, true, base + period, period);
+    stats_presented(&stats, true, base + 4 * period, period);
+    stats_presented(&stats, false, base + 5 * period, period);
+    stats_presented(&stats, true, base + 50 * period, period);
+    assert(stats.n[STAT_SCANOUT] == 2 && stats.missed == 2);
+    assert(stats.us[STAT_SCANOUT][0] == 8333 && stats.us[STAT_SCANOUT][1] == 24999);
     double last = 0;
     for (int frame = 1; frame <= 240; frame++) {
         // Drawn some time after each scanout; lands on the next one exactly.

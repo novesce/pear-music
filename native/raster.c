@@ -11,14 +11,14 @@
 
 // Helpers spin briefly between the jobs of one frame, then park on a futex.
 // Work below MIN_BYTES is cheaper on one core than waking another.
-enum { MAX_HELPERS = 8, SPINS = 1 << 12, MIN_BYTES = 384 << 10, BLOCK = 64 << 10 };
+enum { MAX_HELPERS = 8, SPINS = 256, MIN_BYTES = 384 << 10, BLOCK = 64 << 10 };
 
 static struct {
     pthread_t thread[MAX_HELPERS];
     unsigned helpers;
     _Atomic uint32_t generation, sleepers;
-    _Atomic bool open, quit;
-    _Atomic int next, done, inside;
+    _Atomic bool open, quit, moving, waiting;
+    _Atomic int next, inside;
     raster_fn *fn;
     void *ctx;
     int rows, chunk;
@@ -41,7 +41,6 @@ static void take_part(void) {
         int first = i * pool.chunk, end = first + pool.chunk;
         if (end > pool.rows) end = pool.rows;
         pool.fn(pool.ctx, first, end);
-        atomic_fetch_add_explicit(&pool.done, end - first, memory_order_release);
     }
 }
 
@@ -63,18 +62,37 @@ bool raster_priority(int nice) {
     // SCHED_OTHER (0) with SCHED_FLAG_RESET_ON_FORK: spawned players,
     // converters and threads do not inherit the raised priority.
     struct sched_attr_v1 attr = {.size = 48, .policy = 0, .flags = RESET_ON_FORK, .nice = nice};
-    if (syscall(SYS_sched_setattr, 0, &attr, 0)) return false;
-    // A utilization floor of half a core keeps schedutil from clocking down
-    // between frames and steers frame threads to big cores on hybrid parts.
-    // Optional: kernels without CONFIG_UCLAMP_TASK refuse it.
-    attr = (struct sched_attr_v1){.size = sizeof attr,
-                                  .flags = RESET_ON_FORK | KEEP_POLICY | KEEP_PARAMS | UTIL_CLAMP_MIN,
-                                  .util_min = FRAME_UTIL_MIN};
-    syscall(SYS_sched_setattr, 0, &attr, 0);
-    return true;
+    return syscall(SYS_sched_setattr, 0, &attr, 0) == 0;
 #else
     (void)nice;
     return false;
+#endif
+}
+
+// Hint to schedutil on transitions only. Do not lower a user-supplied
+// floor, override a utilization ceiling, or depend on permission to renice.
+static void motion_floor(bool moving) {
+#if defined(SYS_sched_setattr) && defined(SYS_sched_getattr)
+    static _Thread_local bool active, unavailable;
+    static _Thread_local uint32_t idle, busy;
+    if (unavailable || moving == active) return;
+    struct sched_attr_v1 attr = {0};
+    if (moving) {
+        if (syscall(SYS_sched_getattr, 0, &attr, sizeof attr, 0) || attr.size < sizeof attr ||
+            attr.util_min >= FRAME_UTIL_MIN || attr.util_max <= attr.util_min) {
+            unavailable = true;
+            return;
+        }
+        idle = attr.util_min;
+        busy = attr.util_max < FRAME_UTIL_MIN ? attr.util_max : FRAME_UTIL_MIN;
+    }
+    attr = (struct sched_attr_v1){.size = sizeof attr,
+        .flags = RESET_ON_FORK | KEEP_POLICY | KEEP_PARAMS | UTIL_CLAMP_MIN,
+        .util_min = moving ? busy : idle};
+    if (syscall(SYS_sched_setattr, 0, &attr, 0)) unavailable = true;
+    else active = moving;
+#else
+    (void)moving;
 #endif
 }
 
@@ -97,9 +115,11 @@ static void *helper(void *nice) {
         }
         seen = now;
         if (atomic_load_explicit(&pool.quit, memory_order_relaxed)) return NULL;
+        motion_floor(atomic_load(&pool.moving));
         atomic_fetch_add(&pool.inside, 1);
         if (atomic_load(&pool.open)) take_part();
-        atomic_fetch_sub(&pool.inside, 1);
+        if (atomic_fetch_sub(&pool.inside, 1) == 1 && atomic_load(&pool.waiting))
+            syscall(SYS_futex, &pool.inside, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
     }
 }
 
@@ -107,6 +127,15 @@ static void wake(void) {
     atomic_fetch_add(&pool.generation, 1);
     if (atomic_load(&pool.sleepers))
         syscall(SYS_futex, &pool.generation, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+
+void raster_motion(bool moving) {
+    if (atomic_load(&pool.moving) == moving) return;
+    atomic_store(&pool.moving, moving);
+    motion_floor(moving);
+    // The start of the next batch wakes helpers on entry. On exit the last
+    // batch may already have finished, so explicitly release a parked helper.
+    if (!moving && pool.helpers) wake();
 }
 
 unsigned raster_start(unsigned helpers) {
@@ -126,16 +155,13 @@ unsigned raster_start(unsigned helpers) {
 }
 
 void raster_stop(void) {
+    raster_motion(false);
     if (!pool.helpers) return;
     atomic_store(&pool.quit, true);
     wake();
     for (unsigned i = 0; i < pool.helpers; i++)
         pthread_join(pool.thread[i], NULL);
     pool.helpers = 0;
-}
-
-void raster_warm(void) {
-    if (pool.helpers) wake();
 }
 
 void raster_rows(raster_fn *fn, void *ctx, int rows, size_t row_bytes) {
@@ -152,15 +178,25 @@ void raster_rows(raster_fn *fn, void *ctx, int rows, size_t row_bytes) {
     pool.rows = rows;
     pool.chunk = chunk;
     atomic_store_explicit(&pool.next, 0, memory_order_relaxed);
-    atomic_store_explicit(&pool.done, 0, memory_order_relaxed);
     atomic_store(&pool.open, true);
     wake();
     take_part();
-    while (atomic_load_explicit(&pool.done, memory_order_acquire) < rows)
-        relax();
+    // take_part returned after the last chunk was claimed. Close admission
+    // before checking inside. A helper that saw open was already counted,
+    // and stays counted until all its writes are complete. The sequentially
+    // consistent open/inside pair also covers a late wake from an older job.
     atomic_store(&pool.open, false);
-    while (atomic_load(&pool.inside))
+    for (unsigned i = 0; i < SPINS; ++i) {
+        if (!atomic_load(&pool.inside)) return;
         relax();
+    }
+    // A slow final band used to burn the UI core at full speed. Publish
+    // the waiter first, then recheck so a finishing helper cannot be lost.
+    atomic_store(&pool.waiting, true);
+    int active;
+    while ((active = atomic_load(&pool.inside)) != 0)
+        syscall(SYS_futex, &pool.inside, FUTEX_WAIT_PRIVATE, active, NULL, NULL, 0);
+    atomic_store(&pool.waiting, false);
 }
 
 struct span {

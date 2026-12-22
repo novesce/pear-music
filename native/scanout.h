@@ -26,6 +26,13 @@ static inline bool scanout_known(const struct scanout *c, uint64_t now_ns) {
     return c->refresh_ns && c->last_ns && now_ns >= c->last_ns && now_ns - c->last_ns < SCANOUT_STALE_NS;
 }
 
+// A cap at or above the panel rate is already enforced by frame callbacks.
+// Allow 0.1% for fractional refresh rates and rounding. A timer here can
+// turn a callback arriving a few microseconds early into a missed vblank.
+static inline bool scanout_needs_timer(const struct scanout *c, uint64_t now_ns, unsigned cap) {
+    return cap && (!scanout_known(c, now_ns) || (uint64_t)c->refresh_ns * cap < 999000000ull);
+}
+
 // The first refresh after now_ns, in milliseconds, never earlier than a
 // previous answer. Callers fall back to their own clock when this is false.
 static inline bool scanout_sample(struct scanout *c, uint64_t now_ns, double *ms) {

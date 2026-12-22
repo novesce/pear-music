@@ -300,6 +300,14 @@ void received(struct app *, int request, unsigned version, const unsigned char *
 // until art_event applies it, so the caller keeps the bytes until
 // net_release. False means decode synchronously with received().
 bool art_queue(struct app *, int request, const unsigned char *data, size_t len);
+// The main thread owns pending. Input and output stay private to the
+// artwork worker from submission through the matching ART_DONE event.
+struct art_render {
+    void (*draw)(void *);
+    void *ctx;
+    bool pending;
+};
+bool art_render(struct app *, struct art_render *);
 void art_event(struct app *, int res);
 void art_stop(struct app *);
 void read_cache(struct app *);

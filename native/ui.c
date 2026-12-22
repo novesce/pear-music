@@ -63,6 +63,27 @@ struct scaled {
     uint32_t *pixels;
     _Atomic unsigned char rows[SCALED_EDGE];
 };
+// While the user moves a menu, keep the settled glass and scrim in
+// place. The live area is just the original panel plus its new rows.
+// This cache borrows the refraction scratch buffer until the next full
+// compose. Its pixels never survive a resize or a change of overlay.
+struct menu_plate {
+    uint32_t *overlay, *plate;
+    int x, y, w, h, stride, zoom;
+    enum sheet sheet;
+    enum page page;
+    int count, head;
+    bool refresh;
+};
+struct backdrop_image {
+    struct area buffer;
+    unsigned width, height;
+    uint32_t base;
+    int strength, brightness;
+    bool vivid, light;
+    char cover[768];
+    float colors[COVER_SIDE * COVER_SIDE][3];
+};
 struct graphics {
     int clip_top, clip_bottom;
     struct text_engine *te;
@@ -70,20 +91,18 @@ struct graphics {
     struct op *ops;
     int nops, ops_lo, ops_hi;
     uint32_t icons[ICON_COUNT * 72 * 72];
-    uint32_t last_accent, last_background;
-    int intensity;
-    char last_cover[768];
-    float colors[COVER_SIDE * COVER_SIDE][3];
+    struct backdrop_image backdrop[2];
+    unsigned front;
+    struct art_render render;
     uint32_t logo[256 * 256];
     struct scaled scaled[SCALED];
     struct area scaled_area;
     struct area glass_scratch;
+    struct menu_plate menu;
     uint64_t batch; // ops_flush calls so far
     bool scaled_failed;
     int font;
-    unsigned last_w, last_h;
-    bool last_vivid, accent_light;
-    int last_backdrop;
+    bool accent_light;
     float reveal; // the immersive view's colour coming through, 0 to 1
     uint32_t accent, art_accent; // this frame's accent; the one from the cover
     char accent_cover[768];
@@ -134,6 +153,8 @@ void ui_close(struct app *a) {
     a->ui->glyphs = NULL;
     free(a->ui->ops);
     a->ui->ops = NULL;
+    // art_stop has joined the renderer before either buffer is released.
+    for (int i = 0; i < 2; ++i) area_free(&a->ui->backdrop[i].buffer);
     area_free(&a->ui->scaled_area);
     area_free(&a->ui->glass_scratch);
     for (int i = 0; i < SCALED; i++)
@@ -159,7 +180,7 @@ static int clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 #define EDGE PAINT(TEXT_INK, CONTRAST ? 66 : 28)
 static float lerp(float a, float b, float t) { return a + (b - a) * t; }
 // Pre-filter the artwork into a bounded color field before any magnification.
-static void colors(struct graphics *g, const struct art *cover) {
+static void colors(struct backdrop_image *g, const struct art *cover) {
     enum { S = COVER_SIDE, F = COVER / S };
     _Static_assert(COVER % S == 0, "integral cover downsampling");
     for (int y = 0; y < S; y++)
@@ -205,49 +226,36 @@ int ui_coord(const struct app *a, int v) { return v * 100 / zoom(a); }
 static int pixels(const struct app *a, int n) {
     return (n * (int)a->scale * zoom(a) + (n < 0 ? -50 : 50)) / 100;
 }
-static void aurora(struct app *a, bool vivid) {
-    struct graphics *g = a->ui;
-    // The light takes its colour from the playing song, or from the chart's
-    // No. 1 until something plays.
-    const struct art *cover_art = NULL;
-    const struct song *source = a->have_song && *a->current.art ? &a->current
-                                : a->tabs[DISCOVER].n          ? &a->tabs[DISCOVER].songs[0]
-                                                               : NULL;
-    if (!a->controls->view.reduce_motion && a->controls->view.cider_aura && source) cover_art = cover(a, source);
-    const char *url = cover_art ? cover_art->url : "";
-    int strength = a->glass ? a->intensity : 0;
-    if (g->last_w == a->width && g->last_h == a->height && g->last_accent == LIME &&
-        g->last_background == COLOR(WINDOW_FILL) && g->intensity == strength &&
-        g->last_vivid == vivid && g->last_backdrop == a->controls->view.backdrop &&
-        !strcmp(g->last_cover, url))
-        return;
-    g->last_vivid = vivid;
-    g->last_backdrop = a->controls->view.backdrop;
-    // Full-window brightness, 50 by default: 0 is black, 100 twice as bright.
-    const float bright = a->controls->view.backdrop / 50.f;
-    g->last_w = a->width;
-    g->last_h = a->height;
-    g->last_accent = LIME;
-    g->last_background = COLOR(WINDOW_FILL);
-    g->intensity = strength;
-    COPY(g->last_cover, url);
-    if (cover_art) colors(g, cover_art);
-    a->backdrop_changed = true;
-    uint32_t base_color = COLOR(WINDOW_FILL);
+static void draw_backdrop(void *ctx) {
+    struct backdrop_image *g = ctx;
+    size_t bytes = (size_t)g->width * g->height * sizeof(uint32_t);
+    if (g->buffer.size < bytes) {
+        area_free(&g->buffer);
+        g->buffer = area_new(bytes, false);
+        if (!g->buffer.base) {
+            g->width = 0;
+            return;
+        }
+    }
+    uint32_t *out = g->buffer.base;
+    int strength = g->strength;
+    float bright = g->brightness / 50.f;
+    uint32_t base_color = g->base;
+    bool vivid = g->vivid;
     const float base[] = {base_color & 255, (base_color >> 8) & 255, (base_color >> 16) & 255};
     // With nothing playing, the light is a neutral graphite, never the accent.
-    const float plain = a->controls->theme.light ? 255 : 150;
+    const float plain = g->light ? 255 : 150;
     enum { S = COVER_SIDE };
-    for (unsigned y = 0; y < a->height; y++) {
-        float v = (float)y / a->height;
-        float fy = port_clamp((y + .5f) * S / a->height - .5f, 0, S - 1);
+    for (unsigned y = 0; y < g->height; y++) {
+        float v = (float)y / g->height;
+        float fy = port_clamp((y + .5f) * S / g->height - .5f, 0, S - 1);
         int iy = clamp((int)fy, 0, S - 2);
         fy -= iy;
-        for (unsigned x = 0; x < a->width; x++) {
-            float lum = backdrop((float)x / a->width, v, strength * .01f);
+        for (unsigned x = 0; x < g->width; x++) {
+            float lum = backdrop((float)x / g->width, v, strength * .01f);
             uint32_t pixel = 0xff000000u;
-            if (cover_art) {
-                float fx = port_clamp((x + .5f) * S / a->width - .5f, 0, S - 1);
+            if (*g->cover) {
+                float fx = port_clamp((x + .5f) * S / g->width - .5f, 0, S - 1);
                 int ix = clamp((int)fx, 0, S - 2);
                 fx -= ix;
                 const float (*rgb)[3] = &g->colors[iy * S + ix];
@@ -270,24 +278,93 @@ static void aurora(struct app *a, bool vivid) {
             } else
                 for (int k = 0; k < 3; k++)
                     pixel |= (unsigned)(lerp(base[k], plain, lum * .45f) + .5f) << (8 * k);
-            a->background[(size_t)y * a->width + x] = pixel;
+            out[(size_t)y * g->width + x] = pixel;
         }
     }
+}
+static bool matches_backdrop(struct app *a, const struct backdrop_image *b, const char *url, bool vivid) {
+    return b->width == a->width && b->height == a->height && b->base == COLOR(WINDOW_FILL) &&
+           b->light == a->controls->theme.light && b->strength == (a->glass ? a->intensity : 0) &&
+           b->vivid == vivid && b->brightness == a->controls->view.backdrop && !strcmp(b->cover, url);
+}
+
+static void aurora(struct app *a, bool vivid) {
+    struct graphics *g = a->ui;
+    // The light takes its colour from the playing song, or from the chart's
+    // No. 1 until something plays.
+    const struct art *cover_art = NULL;
+    const struct song *source = a->have_song && *a->current.art ? &a->current
+                                : a->tabs[DISCOVER].n          ? &a->tabs[DISCOVER].songs[0]
+                                                               : NULL;
+    if (!a->controls->view.reduce_motion && a->controls->view.cider_aura && source) cover_art = cover(a, source);
+    const char *url = cover_art ? cover_art->url : "";
+    struct backdrop_image *front = &g->backdrop[g->front], *next = &g->backdrop[g->front ^ 1];
+    if (matches_backdrop(a, front, url, vivid)) return;
+
+    // Never wait for a cover. The worker reads a private, prefiltered 64x64
+    // field, so artwork eviction and resizing cannot invalidate its inputs.
+    // Recheck the key on completion: tracks can change faster than we paint.
+    bool async = front->width && a->motion && !a->native_test;
+    if (async && g->render.pending) return;
+    // If the spare buffer allocation failed, paint into the existing
+    // front once. Do not keep queuing the same failed job on every wake.
+    if (async && g->render.ctx == next && !next->width) {
+        async = false;
+        g->render.ctx = NULL;
+    }
+    if (async && matches_backdrop(a, next, url, vivid)) {
+        g->front ^= 1;
+        a->background = next->buffer.base;
+        a->backdrop_changed = true;
+        return;
+    }
+    struct backdrop_image *b = async ? next : front;
+    b->width = a->width;
+    b->height = a->height;
+    b->base = COLOR(WINDOW_FILL);
+    b->light = a->controls->theme.light;
+    b->strength = a->glass ? a->intensity : 0;
+    b->brightness = a->controls->view.backdrop;
+    b->vivid = vivid;
+    COPY(b->cover, url);
+    if (cover_art) colors(b, cover_art);
+    if (async) {
+        g->render = (struct art_render){.draw = draw_backdrop, .ctx = b};
+        if (art_render(a, &g->render)) return;
+        // With no worker use the already allocated front buffer.
+        struct area swap = b->buffer;
+        b->buffer = front->buffer;
+        front->buffer = swap;
+        front->width = 0;
+        g->front ^= 1;
+    }
+    draw_backdrop(b);
+    a->background = b->buffer.base;
+    a->backdrop_changed = true;
 }
 bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     if (!scale || scale > 4 || !w || !h || w > 8192 || h > 8192 || (size_t)w * h > 16777216) return false;
     size_t n = (size_t)w * h * 4;
     if (w == a->width && h == a->height && scale == a->scale) return true;
-    struct area area = area_new(2 * n + 128, false);
+    struct area area = area_new(n, false);
     if (!area.base) return false;
+    struct area background = area_new(n, false);
+    if (!background.base) {
+        area_free(&area);
+        return false;
+    }
+    struct backdrop_image *front = &a->ui->backdrop[a->ui->front];
+    area_free(&front->buffer);
+    front->buffer = background;
+    front->width = 0;
     area_free(&a->frame);
     a->frame = area;
-    a->background = take(&a->frame, n);
-    a->overlay = take(&a->frame, n);
+    a->background = background.base;
+    a->overlay = area.base;
     a->width = w;
     a->height = h;
     a->scale = scale;
-    a->ui->last_w = 0;
+    a->ui->menu = (struct menu_plate){0};
     a->ui->spot.height = 0;
     return true;
 }
@@ -1129,6 +1206,7 @@ static void refract_rows(void *ctx, int from, int to) {
 // Persistent HugePage-backed scratch pool (mmap + MADV_HUGEPAGE via area_new):
 // zero per-frame malloc/free or minor page faults.
 static uint32_t *glass_scratch_get(struct graphics *g, size_t pixels_needed) {
+    g->menu.plate = NULL; // the next writer takes ownership of this scratch
     size_t bytes = pixels_needed * sizeof(uint32_t);
     if (bytes < 4 * MIB) bytes = 4 * MIB; // triggers MADV_HUGEPAGE in area_new()
     if (!g->glass_scratch.base || g->glass_scratch.size < bytes) {
@@ -1744,25 +1822,33 @@ struct ring_job {
     uint32_t *origin;
     size_t pitch;
     int w, h, start;
-    float radius, line;
+    int radius, line;
     uint32_t color;
 };
 static void ring_rows(void *ctx, int from, int to) {
     const struct ring_job *r = ctx;
-    float hw = r->w * .5f, hh = r->h * .5f, rad = r->radius;
+    const int rad = r->radius, line = r->line, w = r->w;
     for (int j = r->start + from; j < r->start + to; j++) {
         uint32_t *row = r->origin + (size_t)j * r->pitch;
-        float qy = fabsf(j + .5f - hh) - (hh - rad);
-        // Rows clear of the top and bottom only touch the rounded ends.
-        bool middle = qy < -r->line - 1;
-        int reach = (int)ceilf(rad + 1);
-        for (int i = 0; i < r->w; i++) {
-            if (middle && i == reach && r->w - reach > i) i = r->w - reach;
-            float qx = fabsf(i + .5f - hw) - (hw - rad);
-            float out = hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - rad;
-            float cover = fminf(.5f - out, out + r->line + .5f);
+        int edge = j < r->h - j - 1 ? j : r->h - j - 1;
+        // The straight runs are aligned to device pixels. Only the paired
+        // corners need a signed distance and partial coverage.
+        int corner = edge < rad ? rad : 0;
+        if (edge < line) {
+            over_span(row + corner, w - 2 * corner, r->color, false);
+        } else if (line > corner) {
+            int span = line < w / 2 ? line : w / 2;
+            over_span(row + corner, span - corner, r->color, false);
+            over_span(row + w - span, span - corner, r->color, false);
+            if ((w & 1) && line > w / 2) over(row + span, r->color, 255);
+        }
+        for (int i = 0; i < corner; i++) {
+            float out = hypotf(rad - i - .5f, rad - edge - .5f) - rad;
+            float cover = fminf(.5f - out, out + line + .5f);
             if (cover <= 0) continue;
-            over(&row[i], r->color, cover >= 1 ? 255 : (int)(cover * 255));
+            int alpha = cover >= 1 ? 255 : (int)(cover * 255);
+            over(row + i, r->color, alpha);
+            over(row + w - 1 - i, r->color, alpha);
         }
     }
 }
@@ -1777,7 +1863,7 @@ static void ring(struct app *a, int x, int y, int w, int h, int radius, int line
     end = clamp(end - top, 0, h);
     if (start >= end || left < 0 || left + w > (int)a->width || top < 0 || w <= 0) return;
     struct ring_job job = {a->overlay + (ptrdiff_t)top * a->width + left, a->width, w, h, start,
-                           (float)clamp(pixels(a, radius), 0, (w < h ? w : h) / 2), (float)pixels(a, line), color};
+                           clamp(pixels(a, radius), 0, (w < h ? w : h) / 2), pixels(a, line), color};
     record(a, ring_rows, &job, sizeof job, top + start, end - start);
 }
 // Width of text as text() draws it, in device pixels.
@@ -5593,7 +5679,41 @@ static bool tooltip(struct app *a, int w, int h) {
 #include "lyric_timeline_view.h"
 static uint32_t cover_accent(const struct art *, bool);
 #include "player_screen_draw.h"
-static void sheet(struct app *a, int w, int h) {
+static void restore_plate(void *ctx, int from, int to) {
+    const struct menu_plate *m = ctx;
+    for (int i = from; i < to; ++i)
+        memcpy(m->overlay + (size_t)(i + m->y) * m->stride + m->x,
+               m->plate + (size_t)i * m->w, (size_t)m->w * sizeof *m->plate);
+}
+static bool moving_menu(struct app *a) {
+    const struct menu_plate *m = &a->ui->menu;
+    const struct scroll_motion *s = a->sheet_scroller;
+    const struct controls *c = a->controls;
+    if (!m->plate || m->overlay != a->overlay || m->sheet != c->sheet || m->page != a->page ||
+        m->count != c->count || m->head != (c->editing ? 135 : *c->hint ? 112 : 80) ||
+        m->zoom != zoom(a) || a->tip_drawn || !a->motion || a->motion->lift || a->motion->shade != 1 ||
+        !s || s->sheet != (int)c->sheet) return false;
+    return scroll_moving(s) || (s->phase == SCROLL_TRACK && a->motion->now - s->at < 100);
+}
+static void save_plate(struct app *a, int x, int y, int w, int h, int head) {
+    struct controls *c = a->controls;
+    int x0 = pixels(a, x), y0 = pixels(a, y);
+    int cols = pixels(a, x + w) - x0, rows = pixels(a, y + h) - y0;
+    size_t n = (size_t)cols * rows;
+    if (!a->motion || a->motion->lift || a->motion->shade != 1 || !a->sheet_scroller ||
+        c->count <= c->shown || c->sheet == STUDIO || c->sheet == STUDIO_SPECTRUM ||
+        c->sheet == WORDS || c->sheet == LYRIC_TIMELINE || x0 < 0 || y0 < 0 ||
+        x0 + cols > (int)a->width || y0 + rows > (int)a->height || n > 2400000) return;
+    ops_flush(a);
+    uint32_t *plate = glass_scratch_get(a->ui, n);
+    if (!plate) return;
+    for (int i = 0; i < rows; ++i)
+        memcpy(plate + (size_t)i * cols, a->overlay + (size_t)(y0 + i) * a->width + x0,
+               (size_t)cols * sizeof *plate);
+    a->ui->menu = (struct menu_plate){a->overlay, plate, x0, y0, cols, rows, a->width, zoom(a),
+                                      c->sheet, a->page, c->count, head, false};
+}
+static void sheet(struct app *a, int w, int h, bool reuse) {
     struct controls *c = a->controls;
     float shade = a->motion ? a->motion->shade : c->sheet != HIDDEN;
     int dim = (int)lroundf(shade * (a->glass ? 153 : 172));
@@ -5625,25 +5745,31 @@ static void sheet(struct app *a, int w, int h) {
     if (a->motion) y += clamp(a->motion->lift, -y, y);
     c->shown = shown;
     a->nhits = 0;
-    box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
     reg(a, 0, 0, w, h, DISMISS, 0);
     int outer = a->glass ? clamp(16 * a->roundness / 50, 0, 32) : 6;
     int inner = a->glass ? clamp(outer - 8, 2, 14) : 3;
-    if (a->glass) {
-        int r = outer;
-        glass_refract_overlay(a, x, y, panel, high, r);
-        lens(a, x, y, panel, high, r, 1.f, true);
-        int fill_pct = a->controls ? a->controls->view.glass_fill : 45;
-        int alpha = 253 - a->intensity * (c->theme.light ? 52 : 116) / 100;
-        alpha = clamp(alpha * (20 + fill_pct) / 65, 36, 224);
-        box(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha));
-        if (a->legacy) {
-            glint(a, x, y, panel, high, r, 128);
-            ring(a, x, y, panel, high, r, 1, RULE_STRONG);
-        }
+    if (reuse) {
+        struct menu_plate *m = &a->ui->menu;
+        raster_rows(restore_plate, m, m->h, (size_t)m->w * sizeof *m->plate);
     } else {
-        box(a, x, y, panel, high, outer, RULE_STRONG);
-        box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
+        box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
+        if (a->glass) {
+            int r = outer;
+            glass_refract_overlay(a, x, y, panel, high, r);
+            lens(a, x, y, panel, high, r, 1.f, true);
+            int fill_pct = a->controls ? a->controls->view.glass_fill : 45;
+            int alpha = 253 - a->intensity * (c->theme.light ? 52 : 116) / 100;
+            alpha = clamp(alpha * (20 + fill_pct) / 65, 36, 224);
+            box(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha));
+            if (a->legacy) {
+                glint(a, x, y, panel, high, r, 128);
+                ring(a, x, y, panel, high, r, 1, RULE_STRONG);
+            }
+        } else {
+            box(a, x, y, panel, high, outer, RULE_STRONG);
+            box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
+        }
+        save_plate(a, x, y, panel, high, head);
     }
     if (panel - 2 * outer >= 24) accent_bar(a, x + outer, y + 1, clamp(panel - 2 * outer, 0, 76));
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
@@ -6915,6 +7041,17 @@ static void pick_accent(struct app *a) {
 void compose(struct app *a) {
     frame_clock_ready = false;
     lyrics_col_drawn = false;
+    if (moving_menu(a)) {
+        a->ui->menu.refresh |= a->dirty || a->progress_dirty;
+        a->nhits = 0;
+        sheet(a, ui_coord(a, a->width / a->scale), ui_coord(a, a->height / a->scale), true);
+        ops_flush(a);
+        // Complete any pending updates behind the sheet after the last
+        // moving frame, even if playback or artwork changed mid-fling.
+        if (a->ui->menu.refresh && !moving_menu(a)) a->motion->next = true;
+        return;
+    }
+    a->ui->menu = (struct menu_plate){0};
     pick_accent(a);
     if (a->controls && a->controls->view.cider_home_layout == 1) a->ui->spot.height = 0;
     clear_overlay(a);
@@ -6980,7 +7117,7 @@ void compose(struct app *a) {
         else
             deck(a, w, h);
     }
-    sheet(a, w, h);
+    sheet(a, w, h, false);
     bool tipped = tooltip(a, w, h);
     ops_flush(a);
     // A tooltip may lie over the banner, whose pixels are kept between
