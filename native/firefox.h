@@ -7,7 +7,11 @@
 #include <jansson.h>
 struct ring;
 struct firefox;
+// Display state belongs to the profile. Only authorized, checked on the
+// current document, permits transport or account operations.
+enum ff_account { FF_UNKNOWN, FF_CHECKING, FF_SIGNING_IN, FF_SIGNED_IN, FF_SIGNED_OUT };
 struct ff_state {
+    enum ff_account account;
     bool playing, pending, authorized, ended;
     double position, duration;
     double sampled;         // page performance clock ms the page read position, 0 if unknown
@@ -32,6 +36,7 @@ struct firefox *firefox_new(struct ring *, const char *data_root, const char *ma
 // Profile directory only. No cookie or account contents leave Gecko.
 bool firefox_profile(const struct firefox *, char *path);
 bool firefox_forget_pages(struct firefox *);
+bool firefox_take_login(struct firefox *);
 bool firefox_prepare(struct firefox *);
 void firefox_idle_policy(struct firefox *, bool quick);
 // Dolby Atmos songs as Apple's headphone mix, from the next song on.

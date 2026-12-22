@@ -81,6 +81,7 @@ struct editorial_state *editorial_open(void);
 void editorial_close(struct editorial_state *e);
 void editorial_cached(struct app *, const char *key);
 void editorial_forget(struct app *);
+void editorial_after_login(struct app *a);
 void editorial_load(struct app *a, int hub, bool force);
 void editorial_tick(struct app *a);
 void editorial_parse_hub(struct editorial_hub *h, json_t *data);

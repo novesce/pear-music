@@ -372,6 +372,17 @@ void menu_track(struct app *a, int index) {
     open_menu(a, TRACK);
 }
 static const char *const looks[] = {"Off", "Soft", "Default", "Clear", "Frosted", "Vivid", "Crystal"};
+// The guide stays open during sign-in. Update its first row in place so
+// an authorization change does not reset keyboard selection or scrolling.
+static void welcome_account(struct app *a) {
+    struct choice *item = &a->controls->items[0];
+    const struct ff_state *s = firefox_state(a->ff);
+    enum ff_account account = s ? s->account : FF_UNKNOWN;
+    COPY(item->detail, a->offline ? "Offline" : account == FF_SIGNED_IN ? "Signed in" :
+         account == FF_SIGNING_IN ? "Signing in…" : account == FF_CHECKING ? "Checking…" :
+         account == FF_SIGNED_OUT ? "Sign in" : "Open account");
+    item->op = account == FF_SIGNED_IN || account == FF_SIGNING_IN || a->offline ? TEXT_ONLY : APPLY_PREF;
+}
 void open_menu(struct app *a, enum sheet type) {
     struct controls *c = a->controls;
     a->nhits = 0;
@@ -1000,10 +1011,8 @@ void open_menu(struct app *a, enum sheet type) {
         // The first-run guide: the few choices worth making before listening.
         COPY(c->title, "Welcome to Pear");
         COPY(c->hint, "Set up the basics. Everything here is also in Preferences.");
-        const struct ff_state *s = firefox_state(a->ff);
-        bool in = s && s->authorized;
-        option(a, ICON_USER, "Apple Music account", in ? "Signed in" : a->offline ? "Offline" : "Sign in",
-               in || a->offline ? TEXT_ONLY : APPLY_PREF, PR_SIGN_IN);
+        option(a, ICON_USER, "Apple Music account", "", APPLY_PREF, PR_SIGN_IN);
+        welcome_account(a);
         option(a, ICON_OPEN, "Music folder", *c->source_dir ? c->source_dir : "Choose", OPEN, SOURCE_SETTINGS);
         option(a, ICON_HEART, "Accent color", "Choose", OPEN, ACCENT);
         option(a, ICON_LIST, "Sidebar", c->view.compact_side ? "Compact" : "Full", APPLY_PREF, PR_COMPACT_SIDE);
@@ -1909,6 +1918,7 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
 }
 void controls_update(struct app *a) {
     struct controls *c = a->controls;
+    if (c->sheet == WELCOME && a->dirty) welcome_account(a);
     if (!a->guest) {
         if (a->play_count != c->last_play) {
             c->mark = c->until = -1;

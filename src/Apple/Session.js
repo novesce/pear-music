@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Evaluate in the dedicated Apple player. The page owns authorization. Only
-// the projections consumed by Apple's collection readers in C# leave it.
+// the display data consumed by Pear leaves the page.
 (async (method, path, body = null) => {
     const fail = status => ({ok:false, status});
     if (location.origin !== 'https://music.apple.com' || window !== window.top) return fail(403);
@@ -22,8 +22,8 @@
     const membership = /^\/v1\/catalog\/[a-z]{2}\/(songs|albums|music-videos)\/[1-9][0-9]{0,19}\/library$/.test(route);
     // Timed lyrics for the playing song, word by word where Apple has them.
     const lyrics = /^\/v1\/catalog\/([a-z]{2})\/songs\/[1-9][0-9]{0,19}\/(syllable-lyrics|lyrics)$/.exec(route);
-    // Cider-compatible Apple Music editorial hubs: Home (listen-now), New (music), Radio (radio), Concerts.
-    const editorialHome = route === '/v1/me/recommendations' && query === 'name=listen-now';
+    // Cider-compatible Apple Music editorial hubs: Home (recommendations), New (music), Radio (radio), Concerts.
+    const editorialHome = route === '/v1/me/recommendations' && !query;
     const editorialGrouping = (query === 'name=music' || query === 'name=radio')
         ? /^\/v1\/editorial\/([a-z]{2}|auto)\/groupings$/.exec(route) : null;
     const editorialConcerts = !query ? /^\/v1\/concerts\/([a-z]{2}|auto)\/hub$/.exec(route) : null;
@@ -215,20 +215,9 @@
                 if (a.isLive === true) out.isLive = true;
                 return out;
             };
-            const reqParams = editorialKind === 'home' ? {
-                'art[url]': 'f',
-                'displayFilter[kind]': 'MusicCircleCoverShelf,MusicCoverGrid,MusicCoverShelf,MusicNotesHeroShelf,MusicSocialCardShelf,MusicSuperHeroShelf',
-                extend: 'editorialVideo,plainEditorialCard,plainEditorialNotes',
-                'extend[playlists]': 'artistNames',
-                'extend[stations]': 'airTime,supportsAirTimeUpdates',
-                'fields[artists]': 'name,artwork,url',
-                'include[albums]': 'artists',
-                'include[personal-recommendation]': 'primary-content',
-                name: 'listen-now',
-                'omit[resource]': 'autos',
-                types: 'activities,albums,apple-curators,artists,curators,editorial-items,library-albums,library-playlists,music-movies,playlists,songs,stations,uploaded-videos',
-                with: 'friendsMix,library,social'
-            } : editorialKind === 'new' ? {
+            // Personalized recommendations use the bare endpoint. The web
+            // storefront rejects name=listen-now with HTTP 400.
+            const reqParams = editorialKind === 'home' ? {} : editorialKind === 'new' ? {
                 'art[url]': 'f',
                 extend: 'artistUrl,editorialArtwork,plainEditorialNotes',
                 'fields[albums]': 'artistName,artistUrl,artwork,contentRating,editorialArtwork,plainEditorialNotes,name,playParams,releaseDate,url,trackCount',

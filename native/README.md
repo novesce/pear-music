@@ -140,7 +140,10 @@ Neither mode polls the idle player. Pausing a selected song preserves it.
 Local-file launches, offline mode and snapshots skip early startup.
 A fresh empty profile can report
 that sign-in is needed as soon as Apple presents its sign-in button.
-Existing profiles get time to restore authorization. **Preferences → Connections
+Existing profiles get time to restore authorization. Pear shows **Checking…**
+during startup and reloads the visible Home, New, Radio, Concerts or Library
+page when sign-in completes. A failed page load offers Refresh while the
+account remains signed in. **Preferences → Connections
 → Set up API** (Ctrl+Shift+K) can use a saved connection or validate
 a developer token or MusicKit signing key and an optional Music User Token.
 Use absolute paths to private files. Pear stores validated tokens in the

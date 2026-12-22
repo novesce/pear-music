@@ -184,7 +184,9 @@ void player_action(struct app *a, enum action action, double value) {
         if (a->offline) return;
         if (a->have_song && a->remote) player_stop(a);
         bool ok = firefox_login(a->ff);
-        COPY(a->status, ok ? "Opening Apple sign-in…" : "Close the other Pear session and try again");
+        const struct ff_state *account = firefox_state(a->ff);
+        COPY(a->status, ok ? "Opening Apple sign-in…" :
+             account && *account->message ? account->message : "Apple Music is busy. Try again shortly.");
         return;
     }
     if (action == PREV && a->position >= 3 && a->duration > 0 && player_seekable(a)) {
@@ -399,7 +401,7 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             COPY(a->status, s->message);
             a->dirty = true;
         }
-        if (old.authorized != s->authorized) a->dirty = true;
+        if (old.authorized != s->authorized || old.account != s->account) a->dirty = true;
         if (s->loudness != a->loudness) {
             a->loudness = s->loudness;
             if (a->remote && a->have_song && a->controls && a->controls->view.cider_normalization)

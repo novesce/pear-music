@@ -2044,7 +2044,7 @@ static void compact_sidebar(struct app *a, int h) {
     if (y + gap <= foot) side_icon(a, cx, y, gap, ICON_PLUS, COMMAND, CMD_ADD, false, -1);
     // The account and preferences at the foot.
     const struct ff_state *f = firefox_state(a->ff);
-    bool authorized = f && f->authorized;
+    bool authorized = f && f->account == FF_SIGNED_IN;
     int fy = bottom - 92;
     feedback(a, LOGIN, 0, cx - 20, fy, 40, 40, 20);
     box(a, cx - 16, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
@@ -2143,7 +2143,7 @@ static void sidebar(struct app *a, int w, int h) {
     // Hairline divider above account, region and preferences footer.
     if (a->controls->view.cider_sidebar_profile) {
         const struct ff_state *f = firefox_state(a->ff);
-        bool authorized = f && f->authorized;
+        bool authorized = f && f->account == FF_SIGNED_IN;
         int fy = bottom - 50;
         if (cider_stage_mode(a)) {
             box(a, left - 4, fy - 2, width + 8, 42, 10, PAINT(TEXT_INK, 14));
@@ -2155,7 +2155,8 @@ static void sidebar(struct app *a, int w, int h) {
         box(a, left + 4, fy + 4, 32, 32, 16, authorized ? LIME : PAINT(TEXT_INK, 30));
         icon(a, left + 20, fy + 20, 17, ICON_USER, authorized ? on_accent(LIME) : a->offline ? GRAY : WHITE);
         text(a, left + 45, fy + 25, width - 135, 14, WHITE,
-             a->offline ? "Offline" : authorized ? "Account" : "Sign in", true);
+             a->offline ? "Offline" : !f || f->account == FF_SIGNED_OUT ? "Sign in" :
+             f->account == FF_CHECKING ? "Checking…" : f->account == FF_SIGNING_IN ? "Signing in…" : "Account", true);
         reg(a, left, fy, width - 86, 40, LOGIN, 0);
         char market[] = {(char)toupper(a->market[0]), (char)toupper(a->market[1]), 0};
         int mx = left + width - 82;
@@ -6168,7 +6169,7 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
     if (!n) {
         const char *msg = a->getting_library ? "Loading Apple Library…" :
                           a->cider_view.lib_favs_only ? "No favorite items in this view." :
-                          "No items here yet. Sign in or click Refresh.";
+                          "No items here yet. Click Refresh to try again.";
         if (a->getting_library) {
             int cols = clamp((w + 20) / 188, 2, 4), gap = 18;
             int sz = clamp((w - (cols - 1) * gap) / cols, 116, 224);
@@ -6308,7 +6309,7 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
     if (!n) {
         const char *msg = a->getting_library ? "Loading Apple Library…" :
                           a->cider_view.lib_favs_only ? "No favorite songs yet." :
-                          "No songs here yet. Sign in or click Refresh.";
+                          "No songs here yet. Click Refresh to try again.";
         text(a, x + 8, top + 34, w - 16, 15, GRAY, msg, false);
     } else {
         int pull = offset < 0 ? -offset : 0, shown = offset < 0 ? 0 : offset;
@@ -6756,20 +6757,20 @@ static void editorial_hub_view(struct app *a, int x, int end, int h, int hub_id)
                 }
             }
         } else {
-            const char *msg = *hub->message ? hub->message
-                              : hub_id == HUB_CONCERTS ? "No upcoming concerts found in your region."
-                                                       : "Sign in to Apple Music to load this page.";
+            const struct ff_state *f = firefox_state(a->ff);
+            bool signing = f && f->account == FF_SIGNING_IN;
+            bool guest = !a->offline && (!f || f->account == FF_SIGNED_OUT);
+            const char *msg = a->offline ? "Offline mode" :
+                              signing ? "Finish signing in on Apple’s page in Firefox." :
+                              guest ? "Sign in to Apple Music to load this page." :
+                              *hub->message ? hub->message :
+                              hub_id == HUB_CONCERTS ? "No upcoming concerts found in your region." :
+                              "No music to show yet.";
             box(a, x, y + 8, w, 104, 10, PAINT(TEXT_INK, a->glass ? 10 : 14));
             ring(a, x, y + 8, w, 104, 10, 1, RULE_SOFT);
             text(a, x + 20, y + 44, w - 40, 15, WHITE, msg, true);
-            text(a, x + 20, y + 66, w - 40, 12, GRAY,
-                 hub_id == HUB_CONCERTS ? "Try refreshing or search Apple Music for live concerts."
-                                        : "Click Refresh once connected to Apple Music.",
-                 false);
-            if (!a->offline && hub_id == HUB_CONCERTS)
-                pill(a, x + 20, y + 76, 136, "Refresh Hub", REFRESH, 0);
-            else if (!a->offline)
-                pill(a, x + 20, y + 76, 132, "Sign in", LOGIN, 0);
+            if (!a->offline && !signing)
+                pill(a, x + 20, y + 66, 132, guest ? "Sign in" : "Refresh", guest ? LOGIN : REFRESH, 0);
         }
     }
 

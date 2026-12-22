@@ -236,7 +236,7 @@ static void pref_connections(struct app *a, int x, int y, int w) {
     pref_link(a, x + w - 106, y + 61, 106, ICON_USER, "Set up API", COMMAND, CMD_API);
     text(a, x, y + 115, w - 170, 14, WHITE, "Subscription playback", false);
     pref_link(a, x + w - 140, y + 110, 140, ICON_PLAY,
-              f && f->authorized ? "Player account" : "Player sign-in", LOGIN, 0);
+              f && f->account == FF_SIGNED_OUT ? "Player sign-in" : "Player account", LOGIN, 0);
     text(a, x, y + 164, w - 150, 14, WHITE, "Firefox", false);
     pref_link(a, x + w - 132, y + 159, 132, ICON_SETTINGS, "Private Gecko", OPEN_PANEL, GECKO_PANEL);
     pref_link(a, x, y + 208, 135, ICON_SETTINGS, "Music tools", COMMAND, CMD_TOOLS);

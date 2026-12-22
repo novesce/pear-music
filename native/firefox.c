@@ -34,7 +34,7 @@ extern const char js_MusicKit[], js_Session[], js_SongInfo[], js_Favorite[], js_
 extern const char js_Loudness[];
 extern const char js_Pages[];
 
-enum { MAX_READS = 8 };
+enum { MAX_READS = 8, STARTUP_MS = 60000 };
 enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, HEART_CLOCK, READ_CLOCK, LAST_TAG = READ_CLOCK + MAX_READS };
 enum step {
     IDLE,
@@ -81,7 +81,7 @@ struct firefox {
     bool watching, timer, busy, restarting, guest, fresh, submitted, oneshot;
     bool warming, quick, no_spatial, motion_covers;
     bool signals, wake, cancelling;
-    bool fast_poll, forget_pages;
+    bool fast_poll, forget_pages, login_complete;
     unsigned fast_count;
     char observer[128];
     int heart_seq;
@@ -96,7 +96,7 @@ struct firefox {
     double volume, seek, duration, position, speed, sampled;
     double media_sent_ms, sampled_wall_ms;
     char route[240], body[8000];
-    int64_t deadline, guest_since, play_by;
+    int64_t deadline, guest_since, button_since, play_by;
     enum step step;
     enum request request;
     char favorite[21], action[12];
@@ -316,7 +316,10 @@ static void retire(struct firefox *f) {
 static void fail(struct firefox *f, const char *why) {
     heart_done(f, NULL);
     f->restarting = false;
-    f->state = (struct ff_state){.favorite_seq = f->state.favorite_seq,
+    enum ff_account account = f->state.account;
+    if (account == FF_SIGNING_IN || account == FF_CHECKING) account = FF_UNKNOWN;
+    f->state = (struct ff_state){.account = account,
+                                 .favorite_seq = f->state.favorite_seq,
                                  .favorite_result = f->state.favorite_result};
     f->song[0] = f->action[0] = 0;
     message(f, why);
@@ -404,6 +407,11 @@ bool firefox_profile(const struct firefox *f, char *path) {
 bool firefox_forget_pages(struct firefox *f) {
     if (!f || !f->forget_pages) return false;
     f->forget_pages = false;
+    return true;
+}
+bool firefox_take_login(struct firefox *f) {
+    if (!f || !f->login_complete) return false;
+    f->login_complete = false;
     return true;
 }
 static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) {
@@ -495,6 +503,8 @@ static bool spawn(struct firefox *f) {
     char exe[PATH_MAX], path[PATH_MAX];
     int p[2];
     f->state.pending = !f->warming;
+    f->state.authorized = false;
+    f->state.account = f->login ? FF_SIGNING_IN : FF_CHECKING;
     message(f, f->login ? "Opening Apple sign-in" : "Starting the Apple Music player…");
     if (f->preparing) return true;
     if (!profile(f, exe, path)) return false;
@@ -547,7 +557,7 @@ static bool spawn(struct firefox *f) {
     f->log = p[0];
     f->step = OPENING;
     f->store_by = 0;
-    f->guest_since = 0;
+    f->guest_since = f->button_since = 0;
     if (f->pidfd < 0 || !ring_watch(f->ring, f->pidfd, POLLIN, CHILD, false)) {
         child_signal(f, SIGKILL);
         reap(f);
@@ -585,7 +595,7 @@ static bool call(struct firefox *f, enum step step, const char *method, json_t *
     f->sent = 0;
     f->step = step;
     f->busy = true;
-    return timeout_ms(f, 15000) && flush(f);
+    return timeout_ms(f, step == HOME ? STARTUP_MS : 15000) && flush(f);
 }
 
 static int socket_interest(CURL *easy, curl_socket_t fd, int mask, void *opaque, void *socket_data) {
@@ -669,11 +679,16 @@ static bool home(struct firefox *f) {
     f->state.authorized = false;
     if (!f->login)
         message(f, f->changed_store ? "Switching to your Apple Music region…" : "Loading Apple Music…");
-    f->guest_since = 0;
+    f->guest_since = f->button_since = 0;
     f->play_by = 0;
-    f->deadline = millis() + 30000;
+    // Starting from about:blank, probe MusicKit as soon as the trusted
+    // document exists. Waiting for every deferred script can take longer
+    // than the command timeout. A region switch must leave the old document
+    // first, since it has the same origin and an already authorized player.
+    f->deadline = millis() + STARTUP_MS;
     return call(f, HOME, "browsingContext.navigate",
-                json_pack("{s:s,s:s,s:s}", "context", f->context, "url", url, "wait", "interactive"));
+                json_pack("{s:s,s:s,s:s}", "context", f->context, "url", url,
+                          "wait", f->changed_store ? "interactive" : "none"));
 }
 
 static bool eval(struct firefox *f, enum step step, const char *code, bool isolated) {
@@ -703,7 +718,7 @@ static bool media(struct firefox *f) {
     if (!f->station && !f->login && !f->video)
         snprintf(rate, sizeof rate, "%u/1000", (unsigned)(f->speed * 1000));
     snprintf(code, sizeof code, "globalThis.pear?.read(%u/1000000,%s,%s)", level(f->volume),
-             f->login && (f->fresh || (f->guest_since && millis() - f->guest_since >= 1800)) ? "true"
+             f->login && (f->fresh || (f->button_since && millis() - f->button_since >= 1800)) ? "true"
                                                                                              : "false",
              rate);
     f->sent_serial = f->serial;
@@ -855,7 +870,7 @@ static bool request(struct firefox *f) {
         n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs/%s/%s')", js_Session, f->market,
                      f->favorite, f->route);
     else if (f->request == EDITORIAL) {
-        const char *ep = !strcmp(f->route, "home")       ? "/v1/me/recommendations?name=listen-now"
+        const char *ep = !strcmp(f->route, "home")       ? "/v1/me/recommendations"
                          : !strcmp(f->route, "new")      ? "/v1/editorial/auto/groupings?name=music"
                          : !strcmp(f->route, "radio")    ? "/v1/editorial/auto/groupings?name=radio"
                          : !strcmp(f->route, "concerts") ? "/v1/concerts/auto/hub"
@@ -952,7 +967,8 @@ static bool check_session(struct firefox *f, json_t *status) {
     bool was = f->state.authorized;
     f->state.authorized = yes(status, "authorized");
     if (f->state.authorized) {
-        f->guest_since = 0;
+        f->state.account = FF_SIGNED_IN;
+        f->guest_since = f->button_since = 0;
         f->fresh = false;
     }
     if (!f->state.authorized) {
@@ -961,21 +977,24 @@ static bool check_session(struct firefox *f, json_t *status) {
             message(f, "Sign in on Apple's page in Firefox");
             return timeout_ms(f, 700);
         }
-        if (!(f->fresh && f->guest) && now - f->guest_since < 2000) return timeout_ms(f, 250);
+        if (!(f->fresh && f->guest) && now - f->guest_since < 4000) return timeout_ms(f, 250);
+        f->state.account = FF_SIGNED_OUT;
         f->forget_pages = true;
         fail(f, "Sign in to Apple Music first");
         return true;
     }
+    const char *store = text(status, "storefront");
+    if (country(store)) strcpy(f->region, store);
     if (f->login) {
         f->state.pending = false;
+        f->login_complete = true;
         message(f, "Signed in to Apple Music");
         retire(f);
         return true;
     }
-    const char *store = text(status, "storefront");
-    if (country(store)) strcpy(f->region, store);
     if (!f->song[0]) {
         f->state.pending = false;
+        if (!was) message(f, "Signed in to Apple Music");
         if (heart_waiting(f)) return send_heart(f);
         if (f->request != NONE) return request(f);
         if (has_reads(f) || f->heart_seq) return standby(f);
@@ -1132,7 +1151,8 @@ static bool evaluated(struct firefox *f, json_t *value) {
         if (!json_is_object(value)) return false;
         if (f->sent_serial != f->serial) return media(f);
         f->guest = !strcmp(text(value, "status"), "guest");
-        if (f->guest && !f->guest_since) f->guest_since = millis();
+        if (!f->guest) f->button_since = 0;
+        else if (!f->button_since) f->button_since = millis();
         if (f->login && !strcmp(text(value, "status"), "dialog"))
             message(f, "Apple sign-in is open in Firefox");
         f->audio = yes(value, "playing");
@@ -1167,20 +1187,20 @@ static bool evaluated(struct firefox *f, json_t *value) {
         return kit(f);
     case STATUS:
         if (json_is_false(value)) {
-            // Widevine initialization may outlive the signed-out page. A
-            // stable visible Sign In button can refuse a request, never
-            // authorize one. Let restored sessions settle before failing.
-            // A profile created for this exact child cannot be restoring an
-            // existing account. Never shorten the grace on a reused profile.
+            // Some guest pages never initialize MusicKit. A returning
+            // profile must show the actual Sign In button continuously
+            // through the restore grace period. Slow navigation cannot
+            // count toward this interval.
             int64_t now = millis();
             if (f->guest && !f->login && !f->state.authorized &&
-                (f->fresh || now - f->guest_since > 6000)) {
+                (f->fresh || (f->button_since && now - f->button_since >= 12000))) {
+                f->state.account = FF_SIGNED_OUT;
                 f->forget_pages = true;
                 fail(f, "Sign in to Apple Music first");
                 return true;
             }
             return (f->login || now < f->deadline) &&
-                   timeout_ms(f, !f->guest && f->deadline - now > 28000 ? 100 : 300);
+                   timeout_ms(f, !f->guest && f->deadline - now > STARTUP_MS - 2000 ? 100 : 300);
         }
         return json_is_object(value) && check_session(f, value);
     case ACTION:
@@ -1545,6 +1565,7 @@ static bool play_kind(struct firefox *f, const char *id, double volume, bool vid
     }
     f->warming = false;
     f->state = (struct ff_state){.pending = true,
+                                 .account = f->state.account,
                                  .favorite_seq = f->state.favorite_seq,
                                  .favorite_result = f->state.favorite_result,
                                  .authorized = f->state.authorized};
@@ -1555,7 +1576,7 @@ static bool play_kind(struct firefox *f, const char *id, double volume, bool vid
     f->serial++;
     f->play_by = 0;
     f->changed_store = false;
-    f->guest_since = 0;
+    f->guest_since = f->button_since = 0;
     f->volume = fmin(1, fmax(0, volume));
     f->action[0] = 0;
     strcpy(f->song, id);
@@ -1569,10 +1590,17 @@ bool firefox_play(struct firefox *f, const char *id, double volume) {
     return play_kind(f, id, volume, false);
 }
 bool firefox_login(struct firefox *f) {
-    if (!f || f->request != NONE || has_reads(f) || f->heart_id[0]) return false;
+    if (!f || f->draining || f->heart_id[0] ||
+        (f->request != NONE && !background_read(f->request))) return false;
+    if (f->login && f->state.pending) return true;
+    // Explicit sign-in takes precedence over background GETs. Never
+    // interrupt an account mutation or resend it on the new connection.
+    cancel_reads(f, true);
+    f->login_complete = false;
     f->forget_pages = true;
     f->song[0] = f->action[0] = 0;
     f->state = (struct ff_state){.pending = true,
+                                 .account = FF_SIGNING_IN,
                                  .favorite_seq = f->state.favorite_seq,
                                  .favorite_result = f->state.favorite_result};
     f->serial++;

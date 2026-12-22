@@ -55,7 +55,38 @@ static void event(struct firefox *f, const char *realm, const char *context, con
     json_decref(notification);
 }
 
+static void login_handoff(void) {
+    struct ring *r = ring_open(false);
+    struct firefox *f = firefox_new(r, "/tmp/pear-simulated-login", "us");
+    assert(r && f && !firefox_take_login(f));
+    f->verified = f->watching = true;
+    f->step = STATUS;
+    f->state.account = FF_CHECKING;
+    f->deadline = millis() + 30000;
+    f->button_since = millis() - 9000;
+    f->guest = true;
+    // A restored session can briefly render a guest button before the SDK.
+    receive(f, STATUS, "false");
+    assert(f->state.account == FF_CHECKING && !firefox_forget_pages(f));
+    f->login = f->state.pending = true;
+    f->state.account = FF_SIGNING_IN;
+    receive(f, STATUS, "{\"authorized\":false}");
+    assert(f->state.pending && !firefox_take_login(f));
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"th\"}");
+    assert(!f->state.pending && f->state.account == FF_SIGNED_IN && f->step == CLOSING);
+    assert(!strcmp(firefox_region(f), "th") && firefox_take_login(f) && !firefox_take_login(f));
+    int calls = 0;
+    assert(firefox_editorial(f, "home", no_page, &calls));
+    assert(f->restarting && !f->login && f->request == EDITORIAL);
+    // A failed network request must not report an account sign-out.
+    fail(f, "Network timeout");
+    assert(calls == 1 && !firefox_forget_pages(f) && f->state.account != FF_SIGNED_OUT);
+    firefox_free(f);
+    ring_close(r);
+}
+
 int main(void) {
+    login_handoff();
     struct ring *r = ring_open(false);
     char root[] = "/tmp/pear-prepare-XXXXXX";
     assert(r && mkdtemp(root));

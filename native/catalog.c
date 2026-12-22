@@ -272,7 +272,7 @@ static void fetch_library(struct app *a) {
     // that read completes, without stalling navigation or changing accounts.
     if (others) { a->library_deferred = true; return; }
     a->getting_library = false;
-    COPY(a->status,a->tabs[LIBRARY].n ? "Showing saved library." : "Sign in to load your library");
+    COPY(a->status,a->tabs[LIBRARY].n ? "Showing saved library." : "Could not start the library request. Try Refresh.");
 }
 static void locate_favorites(struct app *a,json_t *items,unsigned next) {
     // The automatic playlist includes favorites missing from Library Songs.
@@ -320,7 +320,7 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
     a->dirty = true;
     json_t *items=get(page,"data");
     if (!json_is_array(items)) {
-        COPY(a->status, a->tabs[LIBRARY].n ? "Showing saved library." : "Sign in to load Apple Library");
+        COPY(a->status, a->tabs[LIBRARY].n ? "Showing saved library." : "Could not load Apple Library. Try Refresh.");
         return;
     }
     struct list *l = &a->tabs[LIBRARY];

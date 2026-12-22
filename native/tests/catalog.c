@@ -358,6 +358,16 @@ static void snapshots(void) {
     snapshots_open(&a,dir,"th");
     assert(!snapshot_get(&a,"songs"));
     snapshots_close(&a);
+    editorial_forget(&a);
+    a.page=DISCOVER;
+    editorial_after_login(&a);
+    assert(home->loading && !home->n_shelves);
+    hub_done(HUB_HOME,"Welcome back");
+    assert(home->loaded && home->n_shelves==1);
+    a.page=LIBRARY;
+    editorial_after_login(&a);
+    assert(a.getting_library);
+    deliver("songs",0,"{\"data\":[]}");
     a.offline=true;
     clear_cache(&a);
     assert(access("pages-v1/songs.json",F_OK));

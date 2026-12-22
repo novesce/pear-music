@@ -185,8 +185,7 @@ static void on_editorial_done(void *opaque, json_t *data) {
             h->message[0] = 0;
     } else {
         h->failed = true;
-        COPY(h->message, h->n_shelves ? "Could not refresh this page." :
-                                       "Sign in to Apple Music to load personalized shelves.");
+        COPY(h->message, h->n_shelves ? "Could not refresh this page." : "Apple Music did not load this page.");
     }
 }
 static bool dispatch_hub(struct app *a, int hub) {
@@ -218,6 +217,17 @@ void editorial_load(struct app *a, int hub, bool force) {
     if (!h->loaded) editorial_cached(a, hub_names[hub]);
     h->queued = true;
     dispatch_hub(a, hub);
+}
+// A login invalidates the previous profile's data. Refill only the view
+// that's still visible when Firefox confirms the new session.
+void editorial_after_login(struct app *a) {
+    if (a->offline || a->guest || !a->ff) return;
+    int hub = editorial_hub_for_page(a->page);
+    if (hub >= 0)
+        editorial_load(a, hub, true);
+    else if (a->page == LIBRARY)
+        refresh(a);
+    a->dirty = true;
 }
 void editorial_tick(struct app *a) {
     if (!a || !a->editorial || !a->ff || a->offline || a->guest) return;

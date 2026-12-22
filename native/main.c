@@ -1782,6 +1782,7 @@ static bool run(struct view *v) {
                 }
             }
         }
+        if (firefox_take_login(a->ff)) editorial_after_login(a);
         controls_update(a);
         if (!a->guest) scrobble_update(a);
         if (a->tray) tray_update(a->tray);

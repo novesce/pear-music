@@ -129,7 +129,12 @@ test('Cider-compatible editorial hubs (Home, New, Radio, Concerts) project safel
         title:{stringForDisplay:'Top Picks for You'}},relationships:{contents:{data:[
             {type:'stations',id:'ra.u-abc123',attributes:{name:'My Station'}}
         ]}}}]}};
-    const home = await send('GET', '/v1/me/recommendations?name=listen-now');
+    const home = await send('GET', '/v1/me/recommendations');
+    assert.deepEqual(calls.at(-1), {route:'/v1/me/recommendations', params:{},
+        options:{fetchOptions:{method:'GET',cache:'no-store'}}});
+    const sent = calls.length;
+    assert.equal((await send('GET', '/v1/me/recommendations?name=listen-now')).ok, false);
+    assert.equal(calls.length, sent);
     assert.equal(home.ok, true);
     assert.equal(home.data.shelves[0].kind, 'hero');
     assert.equal(home.data.shelves[0].items[0].id, 'ra.u-abc123');
