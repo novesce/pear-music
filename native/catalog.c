@@ -7,6 +7,7 @@
 #include "firefox.h"
 #include "pages.h"
 #include "page_cache.h"
+#include "cover_cache.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <curl/curl.h>
@@ -99,7 +100,7 @@ static bool chart_file(const char *path, struct stat *st) {
     return !lstat(path, st) && S_ISREG(st->st_mode) && st->st_uid == getuid() &&
            st->st_size > 0 && st->st_size <= 2 * MIB;
 }
-// Clear Pear's page previews, charts and in-memory artwork only.
+// Invalidate in-flight previews and artwork before dropping the RAM cache.
 void clear_cache(struct app *a) {
     snapshots_clear(a);
     int removed = 0;
@@ -800,34 +801,62 @@ static bool cover_url(const char *url) {
     return strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") ==
            (size_t)(path - host);
 }
-struct art *cover(struct app *a, const struct song *s) {
-    if (a->offline || !cover_url(s->art)) return NULL;
+enum { ART_LOOKUPS = 24, ART_QUEUE = ART_LOOKUPS + COVER_STREAMS + 2 };
+static bool art_lookup(struct app *, struct art *);
+static bool cache_covers(const struct app *a) {
+    return *a->cache == '/' && !a->guest && !a->offline && a->ring &&
+           !(a->controls && a->controls->view.no_history);
+}
+static bool download_cover(struct app *a, struct art *slot) {
+    char url[880];
+    COPY(url, slot->url);
+    char *tail = strrchr(url, '/');
+    // The CDN rejects bare RSMA04 station templates with HTTP 400.
+    // Request the underlying square JPEG using the same public path.
+    if (tail && (strstr(tail, "{w}") || !strcmp(tail, "/100x100bb.jpg") ||
+                 !strcmp(tail, "/320x320AM.RSMA04.jpg")))
+        strcpy(tail, "/320x320bb.jpg");
+    return fetch(a, url, (int)(slot - a->covers), 0);
+}
+static struct art *load_cover(struct app *a, const char *url, bool ahead) {
+    if (a->offline || !cover_url(url)) return NULL;
     struct art *slot = NULL;
+    unsigned pending = 0, speculative = 0;
     for (unsigned i = 0; i < ART; i++) {
         struct art *c = a->covers + i;
-        if (!strcmp(c->url, s->art)) {
-            c->serial = ++a->clock;
-            return c->ready ? c : NULL;
-        }
-        if (!c->pending && (!slot || c->serial < slot->serial)) slot = c;
-    }
-    if (!slot) return NULL;
-    if (!slot->pixels) {
-        if (!a->cover_area.base && !(a->cover_area = area_new((size_t)ART * COVER * COVER * 4, false)).base)
+        if (!strcmp(c->url, url)) {
+            if (!ahead) {
+                c->serial = ++a->clock;
+                c->ahead = false;
+            }
+            if (c->ready) return c;
+            if (c->pending || (c->retry_ns && monotonic_now_ns() < c->retry_ns)) return NULL;
+            // A disk miss may have found every download slot busy.
+            if (!ahead) c->pending = download_cover(a, c);
             return NULL;
-        slot->pixels = (uint32_t *)a->cover_area.base + (size_t)(slot - a->covers) * COVER * COVER;
+        }
+        if (c->pending) {
+            pending++;
+            speculative += c->ahead;
+        } else if (!slot || c->serial < slot->serial) slot = c;
     }
-    char url[880];
-    COPY(url, s->art);
-    char *tail = strrchr(url, '/');
-    if (tail && (strstr(tail, "{w}") || !strcmp(tail, "/100x100bb.jpg"))) strcpy(tail, "/320x320bb.jpg");
-    if (fetch(a, url, (int)(slot - a->covers), 0)) {
-        slot->serial = ++a->clock;
-        slot->ready = false;
-        slot->pending = true;
-        COPY(slot->url, s->art);
-    }
+    // Leave four transfers available to the next visible row even mid-fling.
+    if (!slot || pending >= ART_LOOKUPS ||
+        (ahead && (pending >= COVER_STREAMS - 4 || speculative >= 5))) return NULL;
+    if (!a->cover_area.base && !(a->cover_area = area_new((size_t)ART * COVER * COVER * 4, false)).base)
+        return NULL;
+    uint32_t *pixels = (uint32_t *)a->cover_area.base + (size_t)(slot - a->covers) * COVER * COVER;
+    *slot = (struct art){.pixels = pixels, .serial = ++a->clock, .epoch = a->snapshot_epoch,
+                         .pending = true, .ahead = ahead};
+    COPY(slot->url, url);
+    if (!cache_covers(a) || !art_lookup(a, slot)) slot->pending = download_cover(a, slot);
     return NULL;
+}
+struct art *cover(struct app *a, const struct song *s) {
+    return load_cover(a, s->art, false);
+}
+void prefetch_cover(struct app *a, const char *url) {
+    if (cache_covers(a)) load_cover(a, url, true);
 }
 const uint32_t *panorama(struct app *a, const struct song *s, int *size) {
     bool same = !strcmp(a->poster.url, s->art);
@@ -863,15 +892,23 @@ static uint32_t *art_pixels(struct app *a, int request, unsigned *edge) {
 // Publishes a decoded cover or banner. Until then it stays pending, so no
 // frame reads pixels the decoder is writing and no new download reuses them.
 static void art_done(struct app *a, int request, bool ok) {
-    a->dirty = true;
+    if (request == ART || !a->covers[request].ahead) a->dirty = true;
+    if (request < ART && a->covers[request].epoch != a->snapshot_epoch) {
+        struct art *c = a->covers + request;
+        *c = (struct art){0};
+        return;
+    }
     unsigned edge;
     ui_forget_image(a, art_pixels(a, request, &edge));
     if (request == ART) {
         a->poster.pending = false;
         if (ok) a->poster.size = POSTER;
     } else {
-        a->covers[request].pending = false;
-        a->covers[request].ready = ok;
+        struct art *c = a->covers + request;
+        c->pending = false;
+        c->ready = ok;
+        // A failed transfer should not pin a permanent placeholder.
+        c->retry_ns = ok ? 0 : monotonic_now_ns() + 30000000000ULL;
     }
 }
 
@@ -879,7 +916,6 @@ static void art_done(struct app *a, int request, bool ok) {
 // banner took 2.5 ms and each cover 0.2 ms, enough to make the frame that
 // received them late while scrolling. Jobs read the downloaded bytes in
 // place; completions wake the UI through an io_uring futex wait.
-enum { ART_QUEUE = 16 };
 struct art_job {
     struct art_render *render;
     const unsigned char *src;
@@ -887,7 +923,9 @@ struct art_job {
     uint32_t *dst;
     unsigned edge;
     int request;
-    bool ok;
+    bool ok, lookup;
+    const char *url;
+    unsigned epoch;
 };
 struct art_worker {
     _Atomic uint32_t queued; // jobs submitted, written by the UI thread
@@ -899,6 +937,9 @@ struct art_worker {
     struct ring *ring;
     pthread_t thread;
     struct art_job jobs[ART_QUEUE];
+    struct cover_store store;
+    const _Atomic unsigned *epoch;
+    char directory[PATH_MAX];
 };
 
 static void *art_main(void *arg) {
@@ -908,7 +949,8 @@ static void *art_main(void *arg) {
     struct sched_param batch = {0};
     sched_setscheduler(0, SCHED_BATCH, &batch);
     setpriority(PRIO_PROCESS, 0, 5);
-    uint32_t next = 0;
+    uint32_t next = 0, hinted = 0;
+    bool opened = false;
     for (;;) {
         uint32_t bell = atomic_load_explicit(&w->bell, memory_order_acquire);
         if (next == atomic_load_explicit(&w->queued, memory_order_acquire)) {
@@ -916,9 +958,28 @@ static void *art_main(void *arg) {
             syscall(SYS_futex, &w->bell, FUTEX_WAIT_PRIVATE, bell, NULL, NULL, 0);
             continue;
         }
+        // Read ahead the compressed bytes of the whole queued shelf while
+        // decoding the first hit. Never perform file I/O in the frame loop.
+        uint32_t end = atomic_load_explicit(&w->queued, memory_order_acquire);
+        for (; hinted != end; hinted++) {
+            const struct art_job *h = &w->jobs[hinted % ART_QUEUE];
+            if (!h->url || h->epoch != *w->epoch) continue;
+            if (!opened || w->store.epoch != h->epoch) {
+                cover_store_open(&w->store, w->directory, h->epoch);
+                opened = true;
+            }
+            if (h->lookup) cover_store_hint(&w->store, h->url);
+        }
         struct art_job *j = &w->jobs[next % ART_QUEUE];
+        bool current = j->url && j->epoch == *w->epoch && j->epoch == w->store.epoch;
         if (j->render) j->render->draw(j->render->ctx);
-        else j->ok = decode(j->dst, j->edge, j->src, j->len);
+        else if (j->lookup) {
+            size_t n = current ? cover_store_read(&w->store, j->url) : 0;
+            j->ok = n && decode(j->dst, j->edge, w->store.jpeg, n);
+        } else {
+            j->ok = decode(j->dst, j->edge, j->src, j->len);
+            if (current && j->ok) cover_store_save(&w->store, j->url, j->src, j->len);
+        }
         atomic_store_explicit(&w->done, ++next, memory_order_release);
         // io_uring futex waits are shared, so this wake is too.
         syscall(SYS_futex, &w->done, FUTEX_WAKE, 1, NULL, NULL, 0);
@@ -935,7 +996,13 @@ static void art_take(struct app *a) {
             a->dirty = true;
             continue;
         }
-        net_release(a, j->request);
+        if (!j->lookup) net_release(a, j->request);
+        if (j->lookup && !j->ok && j->epoch == a->snapshot_epoch) {
+            struct art *c = a->covers + j->request;
+            c->pending = w->running && download_cover(a, c);
+            if (!c->pending && !c->ahead) a->dirty = true;
+            continue;
+        }
         art_done(a, j->request, j->ok);
     }
 }
@@ -951,7 +1018,8 @@ static void art_arm(struct app *a) {
 static bool art_begin(struct app *a) {
     struct art_worker *w = take(&a->storage, sizeof *w);
     if (!w) return false;
-    *w = (struct art_worker){.ring = a->ring};
+    *w = (struct art_worker){.ring = a->ring, .store.fd = -1, .epoch = &a->snapshot_epoch};
+    COPY(w->directory, a->cache);
     a->artwork = w;
     pthread_attr_t attr;
     if (pthread_attr_init(&attr)) return false;
@@ -969,7 +1037,7 @@ static bool art_submit(struct app *a, struct art_job job) {
     uint32_t queued = atomic_load_explicit(&w->queued, memory_order_relaxed);
     // Leave room for the one full-size backdrop even in a burst of covers.
     // Rendering it synchronously can cost many refresh periods on battery.
-    unsigned limit = job.render ? ART_QUEUE : ART_QUEUE - 1;
+    unsigned limit = job.lookup ? ART_LOOKUPS : job.render ? ART_QUEUE : ART_QUEUE - 1;
     if (queued - w->taken >= limit) return false;
     w->jobs[queued % ART_QUEUE] = job;
     if (job.render) job.render->pending = true;
@@ -991,13 +1059,20 @@ bool art_render(struct app *a, struct art_render *render) {
     return a->ring && !render->pending && art_submit(a, (struct art_job){.render = render});
 }
 
+static bool art_lookup(struct app *a, struct art *slot) {
+    return art_submit(a, (struct art_job){.lookup = true, .url = slot->url, .epoch = slot->epoch,
+                                         .dst = slot->pixels, .edge = COVER,
+                                         .request = (int)(slot - a->covers)});
+}
 bool art_queue(struct app *a, int request, const unsigned char *data, size_t len) {
     if (request < 0 || request > ART || !len || !a->ring) return false;
     unsigned edge;
     uint32_t *dst = art_pixels(a, request, &edge);
     if (!dst) return false;
+    const struct art *c = request < ART && cache_covers(a) ? a->covers + request : NULL;
     return art_submit(a, (struct art_job){.src = data, .len = len, .dst = dst,
-                                         .edge = edge, .request = request});
+                                         .edge = edge, .request = request,
+                                         .url = c ? c->url : NULL, .epoch = c ? c->epoch : 0});
 }
 
 void art_event(struct app *a, int res) {
@@ -1018,6 +1093,7 @@ void art_stop(struct app *a) {
     atomic_fetch_add_explicit(&w->bell, 1, memory_order_release);
     syscall(SYS_futex, &w->bell, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
     pthread_join(w->thread, NULL);
+    if (w->store.fd >= 0) close(w->store.fd);
     w->running = false;
     art_take(a);
 }

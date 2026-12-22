@@ -3,6 +3,7 @@
 // io_uring. A late read cannot replace a network reply or undo Clear Cache.
 #include "app.h"
 #include "page_cache.h"
+#include "cover_cache.h"
 #include "controls.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -67,6 +68,7 @@ void snapshots_open(struct app *a, const char *profile, const char *region) {
 }
 void snapshots_clear(struct app *a) {
     a->snapshot_epoch++;
+    if (!a->guest) cover_store_clear(a->cache);
     struct page_store *s = a->snapshots;
     // Clear cache also works in offline mode, without a Firefox process.
     struct stat st;

@@ -29,7 +29,7 @@ LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) 
 SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c airplay2.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c fm.c community.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c editorial.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c updater.c $(wildcard vk*.c) lyric_timeline.c songinfo.c page_layout.c pages.c http.c remote.c mcp_bridge.c remote_tls.c
 # Invented complex-script titles and lyrics for PEAR_SNAPSHOT_SCRIPTS.
 SRC += script_sample.c
-SRC += page_cache.c
+SRC += page_cache.c cover_cache.c
 SRC += touch.c player_screen.c
 $(BUILD)/player_screen.o: $(BUILD)/xdg-shell-client-protocol.h
 SRC += replay.c replay_panel.c
@@ -109,7 +109,7 @@ $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 SUITES := text blend raster frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
 SUITES += touch player_screen widget_board
-SUITES += replay replay_panel
+SUITES += replay replay_panel covers
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -122,16 +122,18 @@ check: binaries check-cpu
 	$(RUN) $(BUILD)/pear-native --test
 
 BASE_TEST := $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
+CATALOG_TEST := $(BUILD)/catalog.o $(BUILD)/page_cache.o $(BUILD)/cover_cache.o
 LOCAL_TEST := $(BASE_TEST) $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o
 $(BUILD)/text-test: tests/text.c $(BUILD)/text.o $(BUILD)/assets.o
 $(BUILD)/mix-test: tests/mix.c $(LOCAL_TEST)
-$(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(BUILD)/catalog.o $(BUILD)/page_cache.o $(BUILD)/library.o $(BUILD)/queue.o
-$(BUILD)/download-test: tests/download.c $(LOCAL_TEST) $(BUILD)/download.o $(BUILD)/catalog.o $(BUILD)/page_cache.o $(BUILD)/library.o
+$(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(CATALOG_TEST) $(BUILD)/library.o $(BUILD)/queue.o
+$(BUILD)/download-test: tests/download.c $(LOCAL_TEST) $(BUILD)/download.o $(CATALOG_TEST) $(BUILD)/library.o
 $(BUILD)/lyrics-test: tests/lyrics.c $(BASE_TEST) $(BUILD)/lyrics.o $(BUILD)/lyric_timeline.o
-$(BUILD)/songinfo-test: tests/songinfo.c $(BASE_TEST) $(BUILD)/songinfo.o $(BUILD)/catalog.o $(BUILD)/page_cache.o
+$(BUILD)/songinfo-test: tests/songinfo.c $(BASE_TEST) $(BUILD)/songinfo.o $(CATALOG_TEST)
 $(BUILD)/spicy_lyrics-test: tests/spicy_lyrics.c $(BUILD)/spicy_lyrics.o
 $(BUILD)/apple_api-test: LDFLAGS += -Wl,--wrap=execv
-$(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(BUILD)/catalog.o $(BUILD)/page_cache.o $(BUILD)/editorial.o
+$(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(CATALOG_TEST) $(BUILD)/editorial.o
+$(BUILD)/covers-test: tests/covers.c $(BASE_TEST) $(CATALOG_TEST)
 $(BUILD)/page_layout-test: tests/page_layout.c $(BUILD)/page_layout.o
 $(BUILD)/pages-test: tests/pages.c $(BASE_TEST) $(BUILD)/pages.o $(BUILD)/page_layout.o
 $(BUILD)/deeplink-test: tests/deeplink.c $(BASE_TEST) $(BUILD)/deeplink.o
@@ -224,5 +226,5 @@ $(BUILD)/prepare-test: tests/prepare.c firefox.c firefox.h $(BUILD)/output.o $(B
 .PHONY: ff-check
 ff-check: $(BUILD)/ff-test
 	$(BUILD)/ff-test
-$(BUILD)/folder-test: tests/folder.c $(BUILD)/folder.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/library.o $(BUILD)/queue.o $(BUILD)/catalog.o $(BUILD)/page_cache.o $(BUILD)/local.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
+$(BUILD)/folder-test: tests/folder.c $(BUILD)/folder.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/library.o $(BUILD)/queue.o $(CATALOG_TEST) $(BUILD)/local.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)

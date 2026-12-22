@@ -87,6 +87,8 @@ struct backdrop_image {
 };
 struct graphics {
     int clip_top, clip_bottom;
+    int hub_offset[HUB_COUNT];
+    bool hub_reverse[HUB_COUNT];
     struct text_engine *te;
     struct glyph_cache *glyphs;
     struct op *ops;
@@ -6774,7 +6776,14 @@ static void editorial_hub_view(struct app *a, int x, int end, int h, int hub_id)
         }
     }
 
-    // Render every Apple Music editorial shelf
+    // Remember direction during touch tracking as well as momentum.
+    if (shown != a->ui->hub_offset[hub_id]) {
+        a->ui->hub_reverse[hub_id] = shown < a->ui->hub_offset[hub_id];
+        a->ui->hub_offset[hub_id] = shown;
+    }
+    bool reverse = a->ui->hub_reverse[hub_id];
+    const struct editorial_shelf *ahead = NULL;
+    int ahead_count = 0;
     for (int s = 0; s < hub->n_shelves; s++) {
         struct editorial_shelf *sh = &hub->shelves[s];
         if (sh->n <= 0) continue;
@@ -6836,6 +6845,12 @@ static void editorial_hub_view(struct app *a, int x, int end, int h, int hub_id)
             }
         }
         y += 42;
+        int extent = sh->kind == SHELF_HERO ? hero_h :
+                     sh->kind == SHELF_CONCERTS ? conc_h : card_sz + 52;
+        if (reverse ? y + extent < top : !ahead && y > bottom) {
+            ahead = sh;
+            ahead_count = vis;
+        }
 
         if (sh->kind == SHELF_HERO) {
             if (y + hero_h >= top && y <= bottom) {
@@ -6912,6 +6927,11 @@ static void editorial_hub_view(struct app *a, int x, int end, int h, int hub_id)
             y += card_sz + 56 + 22;
         }
     }
+
+    // Visible tiles always get first claim on download and decode slots.
+    if (ahead)
+        for (int i = 0; i < ahead_count && ahead->scroll_off + i < ahead->n; i++)
+            prefetch_cover(a, ahead->items[ahead->scroll_off + i].art);
 
     // Preserve Pear's custom / community FM stations cleanly at the bottom of Radio
     if (show_fm) {

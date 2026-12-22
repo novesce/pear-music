@@ -126,6 +126,16 @@ Turning off listening history, starting sign-in or detecting sign-out
 clears these files. **Clear cache** under Backup and storage removes them
 even when Pear is offline.
 
+Pear gives visible covers priority and can fetch up to five thumbnails
+from the next shelf in the direction of scrolling. The artwork worker
+keeps up to 512 compressed JPEGs in `$XDG_CACHE_HOME/pear-music/covers-v1`
+(default `~/.cache/pear-music/covers-v1`). The file holds at most 64 MiB
+of images plus a 24 KiB index of URL hashes, timestamps, lengths and
+checksums. Entries expire after seven days. The worker uses Linux
+`readahead` for known hits and reports decoded images through io_uring.
+Guest mode, offline mode and disabling listening history skip disk artwork
+and prefetching. Clearing page previews also removes this file.
+
 For native HTTPS requests Pear prefers HTTP/2 multiplexing, reuses DNS
 and connections, and requests TCP Fast Open for direct connections.
 Socket options are best effort and local to Pear. Firefox manages its

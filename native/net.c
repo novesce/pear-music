@@ -17,7 +17,9 @@
 #include <netinet/tcp.h>
 
 // libcurl handles TLS and HTTP. Only the ring decides when to wake the UI.
-enum { MAX_JOBS = 9 };
+// Two reserved catalog tasks and a dedicated panorama surround the
+// thumbnail pool. HTTP/2 can fill three five-column shelves on one socket.
+enum { MAX_JOBS = 2 + COVER_STREAMS + 1 };
 struct task {
     CURL *easy;
     size_t used, capacity;
@@ -130,7 +132,7 @@ bool start_net(struct app *a) {
     curl_multi_setopt(n->m, CURLMOPT_SOCKETDATA, n);
     curl_multi_setopt(n->m, CURLMOPT_TIMERFUNCTION, timer);
     curl_multi_setopt(n->m, CURLMOPT_TIMERDATA, n);
-    // Seven artwork jobs must never leave a query, chart or library page
+    // Artwork jobs must never leave a query, chart or library page
     // waiting for a free connection. HTTP/2-capable CDNs share streams.
     curl_multi_setopt(n->m, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)MAX_JOBS + 2);
     curl_multi_setopt(n->m, CURLMOPT_MAXCONNECTS, (long)MAX_JOBS + 2);
@@ -351,10 +353,14 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
             catalog_lookup(a, t->version, t->data, ok ? t->used : 0);
         else if (t->apple)
             apple_api_received(a, t->request, t->version, code, t->data, ok ? t->used : 0);
-        else if (ok && t->used && t->request >= 0 && t->request <= ART &&
-                 art_queue(a, t->request, t->data, t->used))
+        else if (ok && t->used && t->request >= 0 && t->request <= ART) {
+            // A full ring can complete a job inside art_queue itself.
             t->held = true;
-        else
+            if (!art_queue(a, t->request, t->data, t->used)) {
+                t->held = false;
+                received(a, t->request, t->version, t->data, t->used);
+            }
+        } else
             received(a, t->request, t->version, t->data, ok ? t->used : 0);
     }
 }

@@ -149,7 +149,7 @@ struct song {
 };
 // ART cover slots hold a whole chart, so scrolling back never downloads and
 // decodes a cover again. Their pixels fault in only as covers arrive.
-enum { CAP = 200, ART = 128, COVER = 320, POSTER = 1200 };
+enum { CAP = 200, ART = 128, COVER = 320, POSTER = 1200, COVER_STREAMS = 16 };
 struct list {
     struct song songs[CAP];
     int n, first, selected;
@@ -157,7 +157,9 @@ struct list {
 struct art {
     char url[768];
     uint64_t serial;
-    bool pending, ready;
+    uint64_t retry_ns;
+    unsigned epoch;
+    bool pending, ready, ahead;
     uint32_t *pixels; // COVER x COVER in cover_area, assigned on first use
 };
 struct area {
@@ -178,7 +180,7 @@ struct app {
     struct firefox *ff;
     struct network *net;
     struct page_store *snapshots;
-    unsigned snapshot_epoch;
+    _Atomic unsigned snapshot_epoch;
     struct graphics *ui;
     struct motion *motion;
     struct scroll_motion *scroller, *sheet_scroller;
@@ -343,6 +345,7 @@ void catalog_show(struct app *, const char *id, int how);
 void catalog_lookup(struct app *, unsigned version, const unsigned char *data, size_t len);
 bool catalog_expand(struct app *, int);
 struct art *cover(struct app *, const struct song *);
+void prefetch_cover(struct app *, const char *url);
 void clear_cache(struct app *);
 void catalog_cached(struct app *, const char *key);
 const uint32_t *panorama(struct app *, const struct song *, int *size);
