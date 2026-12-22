@@ -239,9 +239,19 @@ energy and loudness controls. **When to mix** adjusts skips, playlists,
 albums, live recordings and DJ mixes. **Import Cider Auto Mix settings**
 accepts JSON. Review the draft before applying it.
 
-Apple Music plays one protected stream at a time. The optional Apple Music
-echo uses a short tail of up to three seconds for eligible transitions.
-Previews, radio, videos and repeat-one skip the effect.
+For **Apple Music crossfade**, enable both switches and apply the settings.
+Queue two different songs. Turn on **Within an album** to include consecutive
+songs on the same album. At normal playback speed, Audio Studio builds a
+short lead by gently stretching the outgoing audio without changing pitch.
+It starts playing immediately. The tempo adjustment is capped at 6%.
+The scrubber and lyrics follow the sound you hear.
+
+When the next song starts, the unplayed ending and new intro mix at equal
+power for up to three seconds. This uses one authorized player and a temporary
+stereo buffer in Pear’s private PipeWire route. A late seek, early skip, quiet
+outro or slow load can shorten the overlap or leave a gap. Pause holds the
+buffer. Seek and stop clear it. Previews, radio, videos and repeat-one skip
+the effect. Beat detection and tempo and energy controls apply to local mixes.
 
 ### Audio Studio · Ctrl+E
 

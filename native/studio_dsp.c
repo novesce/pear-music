@@ -4,6 +4,7 @@
 #include "app.h"
 #include "studio_dsp.h"
 #include "sing.h"
+#include "stream_fade.h"
 #include <complex.h>
 #include <math.h>
 #include <fcntl.h>
@@ -27,7 +28,8 @@ struct response {
 };
 struct processor {
     struct area memory;
-    struct mixer *mix;
+    struct stream_fade stream;
+    unsigned generation, reported;
     struct response *ir;
     bool apple, track, scene, monitor;
     int fade, cursor, samples;
@@ -306,11 +308,7 @@ struct processor *processor_new(void) {
     struct processor *p = a.base;
     if (!p) return NULL;
     p->memory = a;
-    p->mix = mix_new(RATE);
-    if (!p->mix) {
-        area_free(&a);
-        return NULL;
-    }
+    p->stream.gain = 1;
     scene_init(p);
     sing_init(&p->sing);
     return p;
@@ -326,14 +324,13 @@ void processor_adopt(struct processor *current, struct processor *prepared) {
     current->ir = prepared->ir;
     prepared->ir = old;
     current->scene = prepared->scene;
-    if (current->apple != prepared->apple) mix_request(current->mix, MIX_DIRECT, 0, 0, MIX_DEFAULTS);
+    if (current->apple != prepared->apple) fade_clear(&current->stream);
     current->apple = prepared->apple;
 }
 void processor_free(struct processor *p) {
     if (!p) return;
     struct area a = p->memory;
     release_ir(p->ir);
-    mix_free(p->mix);
     area_free(&a);
 }
 bool processor_command(struct processor *p, const struct studio_command *c) {
@@ -360,17 +357,28 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
         // A worker starts with it. Later changes arrive as SING, which
         // processor_adopt leaves to the live processor.
         sing_set(&p->sing, c->sing);
-        mix_request(p->mix, MIX_DIRECT, 0, 0, MIX_DEFAULTS);
+        fade_clear(&p->stream);
         return true;
     }
-    case TRANSITION: {
-        struct mix_options o = {
-            .adaptive = c->adaptive, .tempo = c->tempo, .loudness = c->loudness, .energy = c->energy};
-        mix_request(p->mix, p->apple && c->ms > 0 ? MIX_ECHO : MIX_DIRECT, 0, c->ms, o);
+    case STREAM_GAIN:
+        if (!(c->gain >= 0 && c->gain <= 1)) return false;
+        p->stream.gain = c->gain;
         return true;
-    }
+    case ARM_FADE:
+        if (p->apple && p->track && p->generation == c->generation) {
+            p->stream.s.incoming = true;
+            fade_arm(&p->stream, c->ms, c->remaining_ms);
+        }
+        return true;
+    case TRANSITION:
+        p->generation = c->generation;
+        p->reported = 0;
+        fade_begin(&p->stream, p->apple && p->track ? c->ms : 0);
+        return true;
     case RESET_TRACK:
-        mix_request(p->mix, MIX_DIRECT, 0, 0, MIX_DEFAULTS);
+        p->generation = c->generation;
+        p->reported = 0;
+        fade_clear(&p->stream);
         sing_reset(&p->sing);
         p->cursor = p->fade = 0;
         memset(p->history, 0, sizeof p->history);
@@ -382,6 +390,7 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
         return true;
     case APPLE_TRACK:
         p->track = c->apple;
+        if (!p->track) fade_clear(&p->stream);
         return true;
     case MONITOR:
         p->monitor = c->meter;
@@ -408,6 +417,12 @@ bool processor_run(struct processor *p, frame data[BLOCK], struct studio_report 
     bool ready = false;
     for (int i = 0; i < BLOCK; i++)
         bounded(&data[i]);
+    if (p->apple && p->track) {
+        bool mixing = p->stream.s.left > 0;
+        fade_run(&p->stream, data);
+        if (mixing)
+            for (int i = 0; i < BLOCK; i++) bounded(data + i);
+    }
     if (p->monitor) {
         for (int i = 0; i < BLOCK; i++)
             p->analysis[p->samples++] = data[i].l + I * data[i].r;
@@ -419,7 +434,6 @@ bool processor_run(struct processor *p, frame data[BLOCK], struct studio_report 
     }
     // Sing reads the stereo image before anything widens or reverberates it.
     sing_run(&p->sing, data);
-    if (p->apple) mix_render(p->mix, data, NULL, data, BLOCK);
     if ((p->track && p->scene) || p->fade)
         for (int i = 0; i < BLOCK; i++)
             headphone(p, data + i);
@@ -427,6 +441,15 @@ bool processor_run(struct processor *p, frame data[BLOCK], struct studio_report 
         convolve(p->ir, p->scratch, data);
         for (int i = 0; i < BLOCK; i++)
             bounded(&data[i]);
+    }
+    if (p->apple && p->track && !p->stream.gain) memset(data, 0, BLOCK * sizeof *data);
+    unsigned delay = p->stream.s.delay / (RATE / 1000);
+    if (!ready && (delay > p->reported + 15 || delay + 15 < p->reported ||
+                   (!delay && p->reported))) {
+        report->kind = LATENCY;
+        report->generation = p->generation;
+        report->delay_ms = p->reported = delay;
+        return true;
     }
     return ready;
 }

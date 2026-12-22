@@ -45,7 +45,7 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
         if (!automatic && !a->remote && p == QUEUE && queue_active(a) && overlap(a, s, false) &&
             local_skip(a, i))
             return;
-        if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+        if (a->studio) pear_transition(a, 0);
         if (a->remote) firefox_control(a->ff, "stop", 0);
         a->remote = false;
         if (!local_play(a, s->path)) {
@@ -60,7 +60,7 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
                        mix_allows(o, automatic, list, a->current.album, s->album);
         int ms = mix_stream_ms(o, allowed, a->current.id, s->id);
         if (!a->remote) local_stop(a);
-        pear_transition(a, ms, o.adaptive, o.tempo, o.loudness, o.energy);
+        pear_transition(a, ms);
         a->remote = true;
         a->loudness = 0;
         bool ok =
@@ -133,7 +133,7 @@ bool player_flac(struct app *a, const struct song *song, int fd) {
     cancel_resume(a);
     struct song snapshot = *song;
     if (a->remote) firefox_control(a->ff, "stop", 0);
-    if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+    if (a->studio) pear_transition(a, 0);
     a->remote = false;
     if (!local_play_flac(a, fd)) {
         a->have_song = false;
@@ -149,7 +149,7 @@ bool player_flac(struct app *a, const struct song *song, int fd) {
 void player_stop(struct app *a) {
     cancel_resume(a);
     download_cancel_pending_play(a);
-    if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+    if (a->studio) pear_transition(a, 0);
     local_stop(a);
     firefox_control(a->ff, "stop", 0);
     a->remote = a->playing = a->pending = a->have_song = a->auto_advance = false;
@@ -227,7 +227,7 @@ void player_action(struct app *a, enum action action, double value) {
         return;
     }
     if (action == SEEK && !player_seekable(a)) return;
-    if (action == SEEK && a->studio) pear_transition(a, 0, false, 0, 0, false);
+    if (action == SEEK && a->studio) pear_transition(a, 0);
     const char *cmd = action == PLAY ? "toggle" : action == VOLUME ? "volume" : "seek";
     if (action == VOLUME) value = player_gain(a, value);
     if (action == SEEK) value = a->duration * fmax(0, fmin(1, value));
@@ -412,7 +412,8 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             if (a->playing != s->playing || a->pending != s->pending ||
                 ((station || duration > 0) && a->duration != duration))
                 a->dirty = true;
-            if ((int)a->position != (int)s->position) a->progress_dirty = true;
+            double heard = fmax(0, s->position - .001 * a->studio_delay_ms * a->speed);
+            if ((int)a->position != (int)heard) a->progress_dirty = true;
             a->playing = s->playing;
             a->pending = s->pending;
             // Only a new sample from the page moves the position: the
@@ -420,7 +421,7 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             // sample afresh would set the lyrics back.
             if (s->sampled_wall_ms != old.sampled_wall_ms || s->sampled != old.sampled ||
                 s->position != old.position || !a->position_wall_ms) {
-                a->position = s->position;
+                a->position = heard;
                 a->position_wall_ms = s->sampled_wall_ms > 0 ? s->sampled_wall_ms : sl_now_ms();
                 a->position_ns = page_sample_ns(s->sampled);
             }

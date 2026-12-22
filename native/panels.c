@@ -48,9 +48,9 @@ static bool *mix_switch(struct mix_options *m, int index) {
 static void mix_settings(struct app *a, enum sheet page) {
     struct controls *c = a->controls;
     struct mix_options *m = &c->draft;
-    const char *labels[] = {"Auto Mix",     "Apple Music echo", "Beat detection",
-                            "Energy boost", "Mix on skip",      "Within an album",
-                            "Playlists",    "Live albums",      "DJ mixes"};
+    const char *labels[] = {"Auto Mix",     "Apple Music crossfade", "Beat detection",
+                            "Energy boost", "Mix on skip",           "Within an album",
+                            "Playlists",    "Live albums",           "DJ mixes"};
     char value[48];
     if (page == MIX_EXCLUSIONS) {
         COPY(c->title, "When to mix");
@@ -60,7 +60,7 @@ static void mix_settings(struct app *a, enum sheet page) {
         button(a, ICON_LEFT, "Back to Auto Mix", OPEN, AUTO_MIX);
     } else if (page == AUTO_MIX) {
         COPY(c->title, "Auto Mix");
-        COPY(c->hint, "Local songs overlap. Apple Music gets a short echo.");
+        COPY(c->hint, "Apple Music crossfades for up to 3 seconds.");
         option(a, ICON_CHECK, "Apply settings", "Next transition", MIX_SAVE, 0);
         for (int i = 0; i < 4; i++)
             option(a, ICON_SOUND, labels[i], toggle(*mix_switch(m, i)), MIX_TOGGLE, i);

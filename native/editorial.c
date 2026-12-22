@@ -230,7 +230,7 @@ static void play_direct(struct app *a, const struct editorial_item *it, const ch
     }
     download_cancel_pending_play(a);
     if (!a->remote) local_stop(a);
-    if (a->studio) pear_transition(a, 0, false, 0, 0, false);
+    if (a->studio) pear_transition(a, 0);
     a->remote = true;
     bool ok = video ? firefox_video(a->ff, play_id, player_gain(a, a->volume))
                     : firefox_play(a->ff, play_id, player_gain(a, a->volume));

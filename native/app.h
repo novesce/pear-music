@@ -181,6 +181,7 @@ struct app {
     struct cast *cast;
     struct airplay2 *airplay2;
     struct studio *studio;
+    unsigned studio_delay_ms; // Unheard Apple Music frames in the output worker
     struct gecko *gecko;
     struct plugins *plugins;
     struct cider *cider;

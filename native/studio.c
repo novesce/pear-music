@@ -2,12 +2,14 @@
 #include "app.h"
 #include "controls.h"
 #include "studio.h"
+#include "queue.h"
 #include "studio_dsp.h"
 #include "cast.h"
 #include "cider.h"
 #include "firefox.h"
 #include "output.h"
 #include "sys.h"
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +26,9 @@ struct studio {
     pid_t pid;
     char sink[48];
     bool routed, active, track, monitor, waiting, save;
+    int armed;
+    float gain;
+    uint32_t generation;
     int sing; // the vocal reduction level the worker has
     struct studio_command candidate;
 };
@@ -42,6 +47,7 @@ void studio_close(struct app *a) {
     struct studio *s = a->studio;
     if (!s) return;
     a->studio = NULL;
+    a->studio_delay_ms = 0;
     cider_feed(a, NULL);
     ring_unwatch(a->ring, STUDIO_NOTICE);
     ring_unwatch(a->ring, STUDIO_WATCHDOG);
@@ -203,16 +209,27 @@ bool studio_sing(struct app *a) {
     return a->controls->view.cider_vocal_cancel || effects(&rest) || studio_sync(a);
 }
 bool studio_apply(struct app *a) { return configure(a, true); }
-void pear_transition(struct app *a, int milliseconds, bool adaptive, int tempo, int loudness,
-                     bool energy) {
-    if (!a->studio) return;
+void pear_transition(struct app *a, int milliseconds) {
+    struct studio *s = a->studio;
+    if (!s) return;
+    a->studio_delay_ms = 0;
+    s->armed = -1;
     struct studio_command cmd = {.op = milliseconds > 0 ? TRANSITION : RESET_TRACK,
-                                 .ms = milliseconds,
-                                 .adaptive = adaptive,
-                                 .tempo = tempo,
-                                 .loudness = loudness,
-                                 .energy = energy};
+                                 .ms = milliseconds, .generation = ++s->generation};
     send_command(a, &cmd);
+}
+
+// Only stretch a normal song if a matching, eligible successor is queued.
+// Re-evaluate when the queue, repeat mode or mix permissions change.
+static int planned_fade(const struct app *a) {
+    struct mix_options o = a->local.automix;
+    if (!o.enabled || !o.apple || a->speed != 1 || a->repeat == REPEAT_ONE) return 0;
+    int i = queue_step(a, 1, true);
+    if (i < 0) return 0;
+    const struct song *next = a->tabs[QUEUE].songs + i;
+    bool ok = !next->path && !next->video && !next->collection[0] &&
+              mix_allows(o, true, a->local.mix_playlist, a->current.album, next->album);
+    return mix_stream_ms(o, ok, a->current.id, next->id);
 }
 void studio_update(struct app *a) {
     struct controls *c = a->controls;
@@ -237,12 +254,40 @@ void studio_update(struct app *a) {
                 a->current.id[0] <= '9' && a->ff && firefox_state(a->ff)->authorized;
     if (s->track != song) {
         s->track = song;
+        s->gain = -1;
+        s->armed = -1;
+        a->studio_delay_ms = 0;
         if (!send_command(a, &(struct studio_command){.op = APPLE_TRACK, .apple = song})) return;
+    }
+    if (song) {
+        float gain = a->volume;
+        if (c->view.natural_volume) gain *= gain;
+        if (gain != s->gain) {
+            if (!send_command(a, &(struct studio_command){.op = STREAM_GAIN, .gain = gain})) return;
+            s->gain = gain;
+        }
     }
     if (active != s->active) {
         s->active = active;
         if (!send_command(a, &(struct studio_command){.op = ACTIVE, .apple = active})) return;
-        if (!active && !send_command(a, &(struct studio_command){.op = RESET_TRACK})) return;
+        // Preserve the unread tail on Apple Music pause only. Seeks and
+        // stops explicitly reset it, and other routes keep their old reset.
+        if (!active && !(song && a->local.automix.enabled && a->local.automix.apple) &&
+            !send_command(a, &(struct studio_command){.op = RESET_TRACK, .generation = s->generation}))
+            return;
+    }
+    if (song && a->playing && !a->pending && a->started) {
+        int ms = a->duration > 0 ? planned_fade(a) : 0;
+        if (ms != s->armed) {
+            double at = a->seekbar.until ? a->seekbar.target : firefox_state(a->ff)->position;
+            double remaining = fmax(0, (a->duration - at) * 1000);
+            struct studio_command cmd = {.op = ARM_FADE,
+                                         .ms = ms,
+                                         .generation = s->generation,
+                                         .remaining_ms = (int)fmin(86400000, remaining)};
+            if (!send_command(a, &cmd)) return;
+            s->armed = ms;
+        }
     }
     bool visualize = c->sheet == STUDIO_SPECTRUM || c->view.cider_bar_vis ||
                      (c->sheet == IMMERSIVE && c->view.cider_imm_bg == 3);
@@ -266,6 +311,10 @@ bool studio_event(struct app *a, uint64_t tag, int result, bool more) {
     if (!more && !ring_recv(a->ring, s->fd, STUDIO_NOTICE)) {
         fail(a, "Studio disconnected");
         return true;
+    }
+    if (report.kind == LATENCY) {
+        if (s->track && s->generation == report.generation) a->studio_delay_ms = report.delay_ms;
+        return false;
     }
     if (report.kind == LEVELS) {
         if (s->monitor) {
@@ -295,6 +344,7 @@ bool studio_event(struct app *a, uint64_t tag, int result, bool more) {
     }
     if (s->save) commit(a->controls, &s->candidate);
     s->routed = true;
+    s->armed = -1;
     COPY(a->status, "Audio Studio ready");
     a->dirty = true;
     studio_update(a);

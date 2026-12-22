@@ -178,7 +178,7 @@ $(BUILD)/kemar.o: ../decoder/assets/kemar-7.1.4.f32le
 $(BUILD)/studio_dsp.o $(BUILD)/sing.o: CFLAGS += -fopenmp-simd -fcx-limited-range
 .PHONY: workers
 workers: $(BUILD)/pear-cider-worker $(BUILD)/pear-studio-worker $(BUILD)/studio-route-test
-$(BUILD)/studio-route-test: tests/studio-route.c $(BASE_TEST) $(BUILD)/studio.o $(BUILD)/output.o
+$(BUILD)/studio-route-test: tests/studio-route.c $(BASE_TEST) $(BUILD)/studio.o $(BUILD)/output.o $(BUILD)/queue.o $(BUILD)/mix.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 $(BUILD)/pear-cider-worker: cider_worker.c ../src/Cider/host.js | $(BUILD)
 	$(CC) -D_GNU_SOURCE $(CFLAGS) $(LDFLAGS) $< -o $@ -ldl

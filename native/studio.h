@@ -3,8 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 struct app;
-void pear_transition(struct app *a, int milliseconds, bool adaptive, int tempo, int loudness,
-                     bool energy);
+void pear_transition(struct app *a, int milliseconds);
 bool studio_apply(struct app *);
 bool studio_sync(struct app *);
 // Sends the Sing amount live, starting or stopping Studio when only Sing needs it.

@@ -27,8 +27,8 @@ static double command_value;
 void download_cancel_pending_play(struct app *app) { (void)app; }
 bool song_id(const char *s) { return s && *s && strspn(s, "0123456789") == strlen(s); }
 void catalog_autoplay(struct app *app) { (void)app; }
-void pear_transition(struct app *app, int ms, bool adaptive, int tempo, int loudness, bool energy) {
-    assert(app == &a && tempo == 70 && loudness == 60 && adaptive && !energy);
+void pear_transition(struct app *app, int ms) {
+    assert(app == &a);
     transition = ms;
 }
 bool firefox_video(struct firefox *f, const char *id, double volume) {

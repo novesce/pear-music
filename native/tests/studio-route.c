@@ -58,7 +58,7 @@ int main(void) {
     a.playing = a.have_song = true;
     c.sheet = STUDIO_SPECTRUM;
     studio_update(&a);
-    pear_transition(&a, 1000, true, 70, 60, false);
+    pear_transition(&a, 1000);
     a.playing = false;
     studio_update(&a);
     studio_close(&a);

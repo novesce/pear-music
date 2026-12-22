@@ -6,7 +6,99 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
+// A hard-panned marker at the end of A must be absent before the switch,
+// then sound exactly once under B, even when Firefox is slow to stop A.
+static void crossfade(void) {
+    struct processor *p = processor_new();
+    assert(p);
+    struct studio_report r;
+    struct mix_frame f[STUDIO_BLOCK];
+    assert(processor_command(p, &(struct studio_command){.op = CONFIGURE, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){.op = APPLE_TRACK, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){
+        .op = ARM_FADE, .ms = 1000, .remaining_ms = 30000}));
+    unsigned delay = 0;
+    for (int n = 0; n < 6000; ++n) {
+        for (int i = 0; i < STUDIO_BLOCK; ++i)
+            f[i] = (struct mix_frame){n == 5900 && !i ? -.4f : .25f, 0};
+        if (processor_run(p, f, &r)) {
+            assert(r.kind == LATENCY && r.generation == 0);
+            delay = r.delay_ms;
+        }
+        for (int i = 0; i < STUDIO_BLOCK; ++i) assert(f[i].l == .25f && !f[i].r);
+    }
+    assert(delay >= 1730 && delay <= 1750);
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 1000, .generation = 1}));
+    // The player keeps producing A for 0.1 s, then falls silent for 0.8 s.
+    int marker = 0, both = 0;
+    for (int n = 0; n < 410; ++n) {
+        for (int i = 0; i < STUDIO_BLOCK; ++i)
+            f[i] = (struct mix_frame){n < 19 ? .25f : 0, n >= 169 ? .25f : 0};
+        processor_run(p, f, &r);
+        for (int i = 0; i < STUDIO_BLOCK; ++i) {
+            float l = f[i].l, right = f[i].r;
+            if (l < 0) {
+                assert(right > .05f);
+                ++marker;
+            } else {
+                assert(fabsf(l*l + right*right - .0625f) < 1e-5f);
+            }
+            if (l > .001f && right > .001f) ++both;
+        }
+    }
+    assert(marker == 1 && both > 44000 && both < 46000);
+    assert(f[0].l == 0 && f[0].r == .25f);
+    // A seek discards both the lead and any in-flight fade. Commands from
+    // the old generation must not start building another lead.
+    assert(processor_command(p, &(struct studio_command){.op = RESET_TRACK, .generation = 2}));
+    assert(processor_command(p, &(struct studio_command){.op = ARM_FADE, .ms = 2000, .generation = 1}));
+    for (int n = 0; n < 200; n++) {
+        memset(f, 0, sizeof f);
+        f[0].r = .2f;
+        assert(!processor_run(p, f, &r));
+        assert(f[0].r == .2f && f[0].l == 0);
+    }
+    // Long tracks reach the three-second limit. Attenuation and mute
+    // take effect on buffered frames without waiting for the source.
+    assert(processor_command(p, &(struct studio_command){
+        .op = ARM_FADE, .ms = 3000, .remaining_ms = 62000, .generation = 2}));
+    for (int n = 0; n < 12500; ++n) {
+        for (int i = 0; i < STUDIO_BLOCK; ++i)
+            f[i] = (struct mix_frame){.2f, 0};
+        processor_run(p, f, &r);
+    }
+    assert(processor_command(p, &(struct studio_command){.op = STREAM_GAIN, .gain = .5f}));
+    processor_run(p, f, &r);
+    assert(f[0].l == .1f);
+    assert(processor_command(p, &(struct studio_command){.op = STREAM_GAIN, .gain = 0}));
+    processor_run(p, f, &r);
+    assert(!f[0].l && !f[0].r);
+    assert(processor_command(p, &(struct studio_command){.op = STREAM_GAIN, .gain = 1}));
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 3000, .generation = 3}));
+    both = 0;
+    for (int n = 0; n < 700; ++n) {
+        for (int i = 0; i < STUDIO_BLOCK; ++i)
+            f[i] = (struct mix_frame){0, n > 50 ? .2f : 0};
+        processor_run(p, f, &r);
+        for (int i = 0; i < STUDIO_BLOCK; ++i)
+            if (f[i].l > .00001f && f[i].r > .00001f) ++both;
+    }
+    assert(both > 143950 && both <= 144000);
+    // An incoming song that takes too long must never loop old audio.
+    assert(processor_command(p, &(struct studio_command){
+        .op = ARM_FADE, .ms = 1000, .remaining_ms = 9000, .generation = 3}));
+    for (int n = 0; n < 600; ++n) processor_run(p, f, &r);
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 1000, .generation = 4}));
+    for (int n = 0; n < 200; ++n) {
+        memset(f, 0, sizeof f);
+        processor_run(p, f, &r);
+        if (n > 40) assert(f[0].r == 0);
+    }
+    processor_free(p);
+}
+
 int main(void) {
+    crossfade();
     struct processor *p = processor_new();
     assert(p);
     struct mix_frame f[STUDIO_BLOCK], dry[STUDIO_BLOCK];
@@ -36,7 +128,7 @@ int main(void) {
     float peak = 0;
     for (int i = 0; i < STUDIO_BLOCK; i++)
         peak = fmaxf(peak, fabsf(f[i].l));
-    assert(peak > .05);
+    assert(peak == 0); // No armed lead must never synthesize an echo.
     assert(processor_command(p, &(struct studio_command){.op = RESET_TRACK}));
     for (int i = 0; i < STUDIO_BLOCK; i++)
         dry[i].r = -dry[i].l;
@@ -82,6 +174,6 @@ int main(void) {
     processor_run(p, f, &report);
     assert(isfinite(f[0].l) && isfinite(f[0].r));
     processor_free(p);
-    puts("Studio PCM pass-through, mono, KEMAR, transitions, spectrum, EQ, stereo WAV and rejection "
+    puts("Studio PCM pass-through, mono, KEMAR, equal-power crossfade, spectrum, EQ, stereo WAV and rejection "
          "passed.");
 }

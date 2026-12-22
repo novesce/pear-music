@@ -20,10 +20,10 @@ HOST = 'pear-null'
 STUDIO = 'pear-studio-1234567890abcdef'
 RATE = 48000
 FORM = ['--raw', '--format=float32le', '--rate=48000', '--channels=2', '--latency-msec=40']
-COMMAND = struct.Struct('=iiii5B10b4096s1x')
+COMMAND = struct.Struct('=iiii4B10b4096s2x')
 REPORT = struct.Struct('=i28B')
-CONFIGURE, MONITOR, ACTIVE = 0, 2, 4
-READY, LEVELS = 0, 1
+CONFIGURE, TRANSITION, MONITOR, APPLE_TRACK, ACTIVE, ARM_FADE = 0, 1, 2, 3, 4, 7
+READY, LEVELS, LATENCY = 0, 1, 3
 
 
 def launch():
@@ -70,8 +70,8 @@ def sinks():
     return {line.split('\t')[1] for line in pactl('list','short','sinks').splitlines()}
 
 
-def command(op, active=False, meter=False, bands=(0,)*10):
-    return COMMAND.pack(op,0,0,0,0,0,active,0,meter,*bands,b'')
+def command(op, active=False, meter=False, bands=(0,)*10, ms=0, remaining=0):
+    return COMMAND.pack(op,ms,remaining,0,active,0,meter,0,*bands,b'')
 
 
 def test():
@@ -129,7 +129,7 @@ def test():
                     assert len(ready)==REPORT.size and REPORT.unpack(ready)[0]==READY, (ready,worker.poll())
                     assert sinks()=={HOST,STUDIO} and pactl('get-default-sink')==HOST
                     # A rejected effect must preserve the previous graph and playback.
-                    invalid = COMMAND.pack(CONFIGURE,0,0,0,0,0,0,0,0,*([0]*10),b'/invalid.wav')
+                    invalid = COMMAND.pack(CONFIGURE,0,0,0,0,0,0,0,*([0]*10),b'/invalid.wav')
                     parent.sendall(invalid)
                     assert REPORT.unpack(parent.recv(512))[0]==2
                     parent.sendall(command(CONFIGURE,active=True,bands=(1,2,3,4,5,6,5,4,3,2)))
@@ -173,6 +173,43 @@ def test():
                         band = strongest.index(max(strongest))
                         assert 14<=band<=16 and strongest[band]>20, strongest
                         print(f'{len(levels)} spectra · band {band} · {hz} Hz · peak {peak:.4f}',flush=True)
+                        # Two sequential synthetic players. Any sustained
+                        # stereo overlap must come from the worker itself.
+                        parent.settimeout(4)
+                        parent.sendall(command(MONITOR))
+                        parent.sendall(command(APPLE_TRACK, active=True))
+                        parent.sendall(command(ARM_FADE, ms=1000, remaining=15000))
+                        def tone(hz, seconds, channel):
+                            return array.array('f', (.1*math.sin(math.tau*i*hz/RATE) if k==channel else 0
+                                                     for i in range(RATE*seconds) for k in (0,1)))
+                        first, second = tone(440, 7, 0), tone(880, 1, 1)
+                        with tempfile.TemporaryFile() as output:
+                            recorder = start('parec',f'--device={HOST}.monitor',*FORM,stdout=output)
+                            for k, segment in enumerate((first, second)):
+                                if k:
+                                    parent.sendall(command(TRANSITION, ms=1000))
+                                sp.run(['paplay',f'--device={STUDIO}',*FORM],input=segment.tobytes(),
+                                       stderr=log,check=True,timeout=12)
+                            time.sleep(.15)
+                            stop(recorder)
+                            output.seek(0)
+                            samples = array.array('f')
+                            samples.frombytes(output.read())
+                            both = sum(abs(x) > .005 and abs(y) > .005
+                                       for x, y in zip(samples[::2], samples[1::2]))
+                            print(f'{both} frames with signal from both songs', flush=True)
+                            assert both > RATE//20, both
+                        parent.setblocking(False)
+                        latencies = []
+                        while True:
+                            try:
+                                msg = parent.recv(512)
+                            except BlockingIOError:
+                                break
+                            kind, _, ms = struct.unpack_from('=iII', msg)
+                            if kind == LATENCY:
+                                latencies.append(ms)
+                        assert max(latencies,default=0) > 300, latencies
                         parent.sendall(command(ACTIVE))
                         parent.close()
                     result = worker.wait(timeout=3)
