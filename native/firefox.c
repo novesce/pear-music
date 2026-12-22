@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Only Apple requests and the optional early start can launch Gecko. Never discover running
 // browser ports or read sign-in fields. Keep transport and navigation
-// ordered. One library read and one verified heart can overlap playback.
+// ordered. Independent GETs and one verified heart can overlap playback.
 #include "firefox.h"
 #include "app.h"
 #include "level.h"
@@ -34,7 +34,8 @@ extern const char js_MusicKit[], js_Session[], js_SongInfo[], js_Favorite[], js_
 extern const char js_Loudness[];
 extern const char js_Pages[];
 
-enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, READ_CLOCK, HEART_CLOCK, LAST_TAG };
+enum { MAX_READS = 8 };
+enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, HEART_CLOCK, READ_CLOCK, LAST_TAG = READ_CLOCK + MAX_READS };
 enum step {
     IDLE,
     OPENING,
@@ -63,19 +64,29 @@ enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, PLAYLIST_RENAME, PLAYLIST_RE
 static bool background_read(enum request kind) {
     return kind == SONGS || kind == FORMATS || kind == LYRICS || kind == EDITORIAL || kind == SONG_INFO || kind == PAGE;
 }
+struct ff_read {
+    enum request kind;
+    int seq; // Zero until the complete WebSocket frame has left the writer.
+    unsigned offset;
+    char route[240], id[21];
+    void (*done)(void *, json_t *);
+    void *opaque;
+};
 struct firefox {
     struct area storage;
     struct ring *ring;
     struct ff_state state;
     char data[PATH_MAX], market[3], context[128], song[96];
     bool windowed, video, login, verified, changed_store, station, audio, end, preview, blocked, keyed;
-    bool watching, timer, busy, restarting, guest, fresh, submitted;
+    bool watching, timer, busy, restarting, guest, fresh, submitted, oneshot;
     bool warming, quick, no_spatial, motion_covers;
     bool signals, wake, cancelling;
-    bool fast_poll;
+    bool fast_poll, forget_pages;
     unsigned fast_count;
     char observer[128];
-    int read_seq, heart_seq;
+    int heart_seq;
+    bool draining;
+    struct ff_read reads[MAX_READS], *reading;
     char heart_id[21];
     bool heart_recheck;
     int heart_wanted; // -1 reads the flag, 0 removes, 1 adds, -2 suggest less, -3 clear rating
@@ -88,8 +99,6 @@ struct firefox {
     int64_t deadline, guest_since, play_by;
     enum step step;
     enum request request;
-    void (*done)(void *, json_t *);
-    void *opaque;
     char favorite[21], action[12];
 
     pid_t child;
@@ -177,20 +186,57 @@ static void heart_done(struct firefox *f, json_t *value) {
         message(f, "Apple Music couldn't confirm the favorite. Check Favorite Songs.");
     f->heart_id[0] = 0;
 }
-static void cancel_read_timer(struct firefox *f) {
-    if (!f->read_seq) return;
-    ring_unwatch(f->ring, READ_CLOCK);
-    f->read_seq = 0;
+static struct ff_read *read_by_id(struct firefox *f, json_int_t id) {
+    if (id > 0)
+        for (unsigned i = 0; i < MAX_READS; i++)
+            if (f->reads[i].seq == id) return f->reads + i;
+    return NULL;
+}
+static bool has_reads(const struct firefox *f) {
+    for (unsigned i = 0; i < MAX_READS; i++)
+        if (f->reads[i].kind) return true;
+    return false;
+}
+
+// Only the writer owns route/favorite. Each GET retains its own immutable
+// arguments while Gecko starts, another command sends, or playback loads.
+static void stage_read(struct firefox *f) {
+    if (f->request != NONE || f->draining) return;
+    for (unsigned i = 0; i < MAX_READS; i++) {
+        struct ff_read *r = f->reads + i;
+        if (!r->kind || r->seq) continue;
+        f->reading = r;
+        f->request = r->kind;
+        f->offset = r->offset;
+        strcpy(f->route, r->route);
+        strcpy(f->favorite, r->id);
+        break;
+    }
+}
+static void finish_read(struct firefox *f, struct ff_read *r, json_t *page) {
+    if (r->seq) ring_unwatch(f->ring, READ_CLOCK + (r - f->reads));
+    void (*done)(void *, json_t *) = r->done;
+    void *arg = r->opaque;
+    *r = (struct ff_read){0}; // Pagination can reuse this slot from the callback.
+    if (done) done(arg, page);
+}
+static void cancel_reads(struct firefox *f, bool all) {
+    f->draining = true;
+    if (all && f->reading) {
+        f->request = NONE;
+        f->reading = NULL;
+    }
+    for (unsigned i = 0; i < MAX_READS; i++)
+        if (f->reads[i].seq || (all && f->reads[i].kind)) finish_read(f, f->reads + i, NULL);
+    f->draining = false;
 }
 static void complete(struct firefox *f, json_t *page) {
-    cancel_read_timer(f);
-    void (*cb)(void *, json_t *) = f->done;
-    void *arg = f->opaque;
+    struct ff_read *r = f->reading;
+    f->reading = NULL;
     f->request = NONE;
     f->submitted = false;
-    f->done = NULL;
-    f->opaque = NULL;
-    if (cb) cb(arg, page);
+    if (r) finish_read(f, r, page);
+    stage_read(f);
 }
 
 static bool timeout_ms(struct firefox *f, unsigned ms) {
@@ -200,13 +246,14 @@ static bool timeout_ms(struct firefox *f, unsigned ms) {
 }
 static bool watch_io(struct firefox *f, int mask) {
     if (f->watching) ring_unwatch(f->ring, IO);
-    f->watching = ring_watch(f->ring, f->fd, (unsigned)mask, IO, false);
+    bool persistent = mask == POLLIN && f->step != CONNECTING && !f->oneshot;
+    f->watching = ring_watch(f->ring, f->fd, (unsigned)mask, IO, persistent);
     return f->watching;
 }
 
 static void release_ws(struct firefox *f) {
     if (f->heart_seq || f->step == HEART) heart_done(f, NULL);
-    cancel_read_timer(f);
+    cancel_reads(f, false);
     f->signals = f->wake = f->cancelling = false;
     f->observer[0] = 0;
     if (f->watching) ring_unwatch(f->ring, IO);
@@ -275,6 +322,7 @@ static void fail(struct firefox *f, const char *why) {
     message(f, why);
     f->warming = false;
     if (f->child && f->step != CLOSING) retire(f);
+    cancel_reads(f, true);
     complete(f, NULL);
 }
 
@@ -323,9 +371,7 @@ static bool write_user_js_sync(const char *init, const char *prefs, size_t len) 
     return true;
 }
 
-static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) {
-    if ((!f->warming && mkdir(f->data, 0700) && errno != EEXIST) || !private_directory(f->data))
-        return false;
+static bool choose_profile(const struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) {
     bool nightly = true;
     const char *override = getenv("PEAR_FIREFOX");
     if (override && *override) {
@@ -349,6 +395,21 @@ static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) 
     if (access(exe, X_OK) ||
         snprintf(path, PATH_MAX, "%s/%s", f->data, nightly ? "firefox-nightly" : "firefox") >= PATH_MAX)
         return false;
+    return true;
+}
+bool firefox_profile(const struct firefox *f, char *path) {
+    char exe[PATH_MAX];
+    return f && choose_profile(f, exe, path);
+}
+bool firefox_forget_pages(struct firefox *f) {
+    if (!f || !f->forget_pages) return false;
+    f->forget_pages = false;
+    return true;
+}
+static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) {
+    if ((!f->warming && mkdir(f->data, 0700) && errno != EEXIST) || !private_directory(f->data))
+        return false;
+    if (!choose_profile(f, exe, path)) return false;
     static const char prefs[] =
         "// pear-gecko-profile v3\n"
         "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n"
@@ -515,7 +576,7 @@ static bool call(struct firefox *f, enum step step, const char *method, json_t *
     }
     do {
         f->seq = f->seq == INT_MAX ? 1 : f->seq + 1;
-    } while (f->seq == f->read_seq || f->seq == f->heart_seq);
+    } while (read_by_id(f, f->seq) || f->seq == f->heart_seq);
     json_t *request = json_pack("{s:i,s:s,s:o}", "id", f->seq, "method", method, "params", args);
     if (!request) return false;
     f->len = json_dumpb(request, f->tx, sizeof f->tx, JSON_COMPACT);
@@ -600,7 +661,7 @@ static bool parse_log(struct firefox *f, int n) {
 }
 
 static bool home(struct firefox *f) {
-    if (f->read_seq) complete(f, NULL);
+    cancel_reads(f, false);
     f->observer[0] = 0;
     f->wake = false;
     char url[64];
@@ -715,25 +776,27 @@ static bool kit(struct firefox *f) {
 static bool tick(struct firefox *f);
 static bool standby(struct firefox *f);
 
-// FirefoxConnection.cs multiplexes BiDi replies by command ID. Bound the
-// native version to one library GET, a song heart and transport so a slow
-// Apple response cannot delay Play, Pause, Seek or the next song. The
-// shared transmit buffer is reusable only after the writer has drained it.
+// One writer, multiple outstanding BiDi evaluations. Only detach a GET
+// after flush(), never a partial frame or an account mutation.
 static bool yield_read(struct firefox *f) {
     if (!f->busy || f->sent != f->len) return true;
     if (f->step == HEART) {
         if (!ring_timeout(f->ring, 15000, HEART_CLOCK, false)) return false;
         f->heart_seq = f->seq;
         f->busy = false;
-        if (f->song[0] || (f->request != NONE && !f->read_seq)) return tick(f);
+        if (f->song[0] || f->request != NONE) return tick(f);
         return standby(f);
     }
-    if ((!f->song[0] && !heart_waiting(f)) || f->step != REQUEST || !background_read(f->request))
-        return true;
-    if (!ring_timeout(f->ring, 15000, READ_CLOCK, false)) return true;
-    f->read_seq = f->seq;
+    if (f->step != REQUEST || !f->reading) return true;
+    struct ff_read *r = f->reading;
+    if (!ring_timeout(f->ring, 15000, READ_CLOCK + (r - f->reads), false)) return true;
+    r->seq = f->seq;
+    f->reading = NULL;
+    f->request = NONE;
     f->busy = false;
-    return tick(f);
+    stage_read(f);
+    if (f->song[0] || heart_waiting(f) || f->request != NONE) return tick(f);
+    return standby(f);
 }
 
 static bool request(struct firefox *f) {
@@ -864,7 +927,7 @@ static bool tick(struct firefox *f) {
     if (f->state.authorized && !f->login && heart_waiting(f)) return send_heart(f);
     // A paginated library callback can enqueue the next GET synchronously.
     // Hand control back to the song first. Never cancel or replay writes.
-    if (f->state.authorized && f->request != NONE && !f->read_seq && !f->login &&
+    if (f->state.authorized && f->request != NONE && !f->login &&
         !(background_read(f->request) && f->song[0] && f->state.pending))
         return request(f);
     return media(f);
@@ -899,6 +962,7 @@ static bool check_session(struct firefox *f, json_t *status) {
             return timeout_ms(f, 700);
         }
         if (!(f->fresh && f->guest) && now - f->guest_since < 2000) return timeout_ms(f, 250);
+        f->forget_pages = true;
         fail(f, "Sign in to Apple Music first");
         return true;
     }
@@ -913,8 +977,8 @@ static bool check_session(struct firefox *f, json_t *status) {
     if (!f->song[0]) {
         f->state.pending = false;
         if (heart_waiting(f)) return send_heart(f);
-        if (f->read_seq || f->heart_seq) return standby(f);
         if (f->request != NONE) return request(f);
+        if (has_reads(f) || f->heart_seq) return standby(f);
         if (f->warming) {
             // MusicKit already started the authorized region lookup. Don't
             // hold a user request behind it or poll through the idle period.
@@ -1029,7 +1093,7 @@ static bool check_session(struct firefox *f, json_t *status) {
         f->song[0] = 0;
         message(f, "Track ended");
     }
-    if (heart_waiting(f) || (f->request != NONE && !f->read_seq) || f->action[0]) return tick(f);
+    if (heart_waiting(f) || f->request != NONE || f->action[0]) return tick(f);
     // Keep the same MusicKit session for the desktop queue's next item.
     // With no successor the next read sees no selection and releases Gecko.
     if (f->state.ended) return timeout_ms(f, 1500);
@@ -1045,7 +1109,7 @@ static bool evaluated(struct firefox *f, json_t *value) {
     if (f->cancelling) return tick(f);
     if (f->step == CANCEL) {
         if (!json_is_true(value)) return false;
-        if (heart_waiting(f) || f->song[0] || (f->request != NONE && !f->read_seq)) return tick(f);
+        if (heart_waiting(f) || f->song[0] || f->request != NONE) return tick(f);
         return standby(f);
     }
     if (!value || json_is_null(value)) {
@@ -1095,7 +1159,7 @@ static bool evaluated(struct firefox *f, json_t *value) {
             f->state.sampled = f->sampled;
             f->state.sampled_wall_ms = f->sampled_wall_ms;
             if (f->fast_poll && f->audio && !f->video && !f->end && !f->wake &&
-                !heart_waiting(f) && !(f->request != NONE && !f->read_seq) && !f->action[0]) {
+                !heart_waiting(f) && f->request == NONE && !f->action[0]) {
                 if (++f->fast_count % 30 != 0)
                     return timeout_ms(f, 16);
             }
@@ -1111,6 +1175,7 @@ static bool evaluated(struct firefox *f, json_t *value) {
             int64_t now = millis();
             if (f->guest && !f->login && !f->state.authorized &&
                 (f->fresh || now - f->guest_since > 6000)) {
+                f->forget_pages = true;
                 fail(f, "Sign in to Apple Music first");
                 return true;
             }
@@ -1201,11 +1266,13 @@ static bool reply(struct firefox *f, json_t *message_in) {
         json_decref(value);
         return true;
     }
-    if (f->read_seq && id == f->read_seq) {
+    struct ff_read *read = read_by_id(f, id);
+    if (read) {
         // A late, invalid or failed library response must never overwrite
         // the foreground command, song selection, playback timer or state.
         json_t *value = success && f->state.authorized ? script_value(r) : NULL;
-        complete(f, yes(value, "ok") ? json_object_get(value, "data") : NULL);
+        finish_read(f, read, yes(value, "ok") ? json_object_get(value, "data") : NULL);
+        if (f->step == STANDBY && !f->busy) standby(f);
         json_decref(value);
         return true;
     }
@@ -1326,10 +1393,11 @@ void firefox_event(struct firefox *f, uint64_t tag, int res, bool more) {
         if (f->heart_seq && !heart_timeout(f)) fail(f, "Could not verify Apple favorites.");
         return;
     }
-    if (tag == READ_CLOCK) {
-        if (f->read_seq) {
-            f->read_seq = 0;
-            complete(f, NULL);
+    if (tag >= READ_CLOCK && tag < LAST_TAG) {
+        struct ff_read *r = f->reads + (tag - READ_CLOCK);
+        if (r->seq && res == -ETIME) {
+            r->seq = 0;
+            finish_read(f, r, NULL);
         }
         return;
     }
@@ -1369,8 +1437,11 @@ void firefox_event(struct firefox *f, uint64_t tag, int res, bool more) {
         ok = parse_log(f, res);
         if (ok && !more) ok = ring_recv(f->ring, f->log, LOG);
     } else if (tag == IO) {
-        f->watching = false;
-        ok = res >= 0 && socket_event(f, res);
+        f->watching = more;
+        if (!more && !f->oneshot && res == -EINVAL && f->step != CONNECTING) {
+            f->oneshot = true;
+            ok = watch_io(f, POLLIN);
+        } else ok = res >= 0 && socket_event(f, res);
     }
     if (!ok)
         fail(f, f->verified
@@ -1461,7 +1532,7 @@ void firefox_fast_poll(struct firefox *f, bool active) {
 void firefox_idle_policy(struct firefox *f, bool quick) {
     if (!f) return;
     f->quick = quick;
-    if (!quick && !f->heart_id[0] && (f->warming || f->step == STANDBY)) fail(f, "");
+    if (!quick && !f->heart_id[0] && !has_reads(f) && (f->warming || f->step == STANDBY)) fail(f, "");
 }
 
 static bool play_kind(struct firefox *f, const char *id, double volume, bool video) {
@@ -1498,7 +1569,8 @@ bool firefox_play(struct firefox *f, const char *id, double volume) {
     return play_kind(f, id, volume, false);
 }
 bool firefox_login(struct firefox *f) {
-    if (!f || f->request != NONE || f->heart_id[0]) return false;
+    if (!f || f->request != NONE || has_reads(f) || f->heart_id[0]) return false;
+    f->forget_pages = true;
     f->song[0] = f->action[0] = 0;
     f->state = (struct ff_state){.pending = true,
                                  .favorite_seq = f->state.favorite_seq,
@@ -1576,64 +1648,50 @@ static bool collection_route(const char *route) {
     return n && n <= 126 && !strcmp(s + n, suffix);
 }
 
+static bool enqueue_read(struct firefox *f, enum request kind, const char *route, const char *id,
+                         unsigned offset, void (*done)(void *, json_t *), void *opaque) {
+    if (!f || !done || f->draining || (f->login && f->state.pending && kind != SONGS && kind != FORMATS) ||
+        (f->request != NONE && !background_read(f->request))) return false;
+    struct ff_read *slot = NULL;
+    for (unsigned i = 0; i < MAX_READS; i++) {
+        struct ff_read *r = &f->reads[i];
+        if (!r->kind && !slot) slot = r;
+        // These consumers each have a single target. Hubs and collection
+        // pages provide independent contexts and may complete out of order.
+        if (r->kind == kind && kind != EDITORIAL && kind != SONGS) return false;
+    }
+    if (!slot || strlen(route) >= sizeof slot->route || strlen(id) >= sizeof slot->id) return false;
+    *slot = (struct ff_read){.kind = kind, .offset = offset, .done = done, .opaque = opaque};
+    strcpy(slot->route, route);
+    strcpy(slot->id, id);
+    stage_read(f);
+    return ensure(f, false);
+}
+
 bool firefox_collection(struct firefox *f, const char *route, unsigned offset,
                         void (*done)(void *, json_t *), void *opaque) {
-    if (!f || !done || offset > INT_MAX || f->request != NONE || !collection_route(route)) return false;
-    strcpy(f->route, route);
-    f->request = SONGS;
-    f->done = done;
-    f->opaque = opaque;
-    f->offset = offset;
-    return ensure(f, false);
+    return offset <= INT_MAX && collection_route(route) &&
+           enqueue_read(f, SONGS, route, "", offset, done, opaque);
 }
 bool firefox_song_details(struct firefox *f, const char *id, void (*done)(void *, json_t *), void *opaque) {
-    if (!f || !done || f->request != NONE || !numeric(id) || f->login) return false;
-    strcpy(f->favorite, id);
-    f->request = SONG_INFO;
-    f->done = done;
-    f->opaque = opaque;
-    return ensure(f, false);
+    return numeric(id) && enqueue_read(f, SONG_INFO, "", id, 0, done, opaque);
 }
 bool firefox_variants(struct firefox *f, const char *id, void (*done)(void *, json_t *), void *opaque) {
-    if (!f || !done || f->request != NONE || !numeric(id)) return false;
-    strcpy(f->favorite, id);
-    f->request = FORMATS;
-    f->done = done;
-    f->opaque = opaque;
-    return ensure(f, false);
+    return numeric(id) && enqueue_read(f, FORMATS, "", id, 0, done, opaque);
 }
 bool firefox_lyrics(struct firefox *f, const char *id, bool words, void (*done)(void *, json_t *),
                     void *opaque) {
-    if (!f || !done || f->request != NONE || !numeric(id) || f->login) return false;
-    strcpy(f->favorite, id);
-    strcpy(f->route, words ? "syllable-lyrics" : "lyrics");
-    f->request = LYRICS;
-    f->done = done;
-    f->opaque = opaque;
-    return ensure(f, false);
+    return numeric(id) && enqueue_read(f, LYRICS, words ? "syllable-lyrics" : "lyrics", id, 0, done, opaque);
 }
 bool firefox_editorial(struct firefox *f, const char *hub, void (*done)(void *, json_t *), void *opaque) {
-    if (!f || !done || !hub || f->request != NONE || f->login) return false;
-    if (strcmp(hub, "home") && strcmp(hub, "new") && strcmp(hub, "radio") && strcmp(hub, "concerts"))
-        return false;
-    strcpy(f->route, hub);
-    f->request = EDITORIAL;
-    f->done = done;
-    f->opaque = opaque;
-    return ensure(f, false);
+    if (!hub || (strcmp(hub, "home") && strcmp(hub, "new") && strcmp(hub, "radio") &&
+                 strcmp(hub, "concerts"))) return false;
+    return enqueue_read(f, EDITORIAL, hub, "", 0, done, opaque);
 }
-// What an album or artist page shows beyond the public catalog: Pages.js.
 bool firefox_page(struct firefox *f, const char *kind, const char *id, void (*done)(void *, json_t *),
                   void *opaque) {
-    if (!f || !done || f->request != NONE || !numeric(id) || f->login || !kind ||
-        (strcmp(kind, "artist") && strcmp(kind, "album")))
-        return false;
-    strcpy(f->favorite, id);
-    strcpy(f->route, kind);
-    f->request = PAGE;
-    f->done = done;
-    f->opaque = opaque;
-    return ensure(f, false);
+    return kind && (!strcmp(kind, "artist") || !strcmp(kind, "album")) && numeric(id) &&
+           enqueue_read(f, PAGE, kind, id, 0, done, opaque);
 }
 bool firefox_save(struct firefox *f, const char *id, bool video) {
     if (!f || f->request != NONE || !numeric(id)) return false;
@@ -1787,6 +1845,9 @@ const struct ff_state *firefox_state(struct firefox *f) { return f ? &f->state :
 
 void firefox_free(struct firefox *f) {
     if (!f) return;
+    // App-owned callback targets may already be destroyed on shutdown.
+    for (unsigned i = 0; i < MAX_READS; i++) f->reads[i].done = NULL;
+    cancel_reads(f, true);
     if (f->child) {
         if (f->step != CLOSING) retire(f);
         // A separate shutdown ring never consumes unrelated UI completions.

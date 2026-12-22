@@ -31,6 +31,7 @@
 #include "room.h"
 #include "fm.h"
 #include "editorial.h"
+#include "page_cache.h"
 #include "pages.h"
 #include "scrobble.h"
 #include "deeplink.h"
@@ -1682,7 +1683,13 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         controls_event(a, tag, res);
     else if (tag == THEME_WATCH_TAG)
         theme_watch_event(a, tag, res);
-    else if (tag == CACHE_CHART || tag == CACHE_HISTORY)
+    else if (tag >= SNAPSHOT_FIRST && tag < SNAPSHOT_END) {
+        const char *key = snapshot_event(a, tag, res);
+        if (key) {
+            editorial_cached(a, key);
+            if (a->page == LIBRARY) catalog_cached(a, key);
+        }
+    } else if (tag == CACHE_CHART || tag == CACHE_HISTORY)
         cache_event(a, tag, res);
     else if (tag == ART_DONE)
         art_event(a, res);
@@ -1741,12 +1748,40 @@ static bool run(struct view *v) {
     v->registry = wl_display_get_registry(v->display);
     wl_registry_add_listener(v->registry, &registry_listen, v);
     sync_display(v);
-    // Resolve the private session in parallel with public artwork. Opening
-    // a local file, offline mode and isolated views must stay browser-free.
-    if (a->ff && a->page != FILES && a->controls->early_player) firefox_prepare(a->ff);
+    bool private_mode = a->controls->view.no_history;
     while (!a->finished) {
         if (wl_display_dispatch_pending(v->display) < 0) return false;
         if (a->finished) break;
+        bool reset = firefox_forget_pages(a->ff);
+        bool privacy = a->controls->view.no_history;
+        unsigned epoch = a->snapshot_epoch;
+        if (reset || (privacy && !private_mode)) snapshots_clear(a);
+        private_mode = privacy;
+        snapshots_region(a, firefox_region(a->ff));
+        if (epoch != a->snapshot_epoch) {
+            editorial_forget(a);
+            a->tabs[LIBRARY].n = a->tabs[LIBRARY].first = a->tabs[LIBRARY].selected = 0;
+            a->next_offset = 0;
+            if (reset) {
+                ++a->library_generation;
+                a->getting_library = a->library_deferred = false;
+            } else {
+                // A storefront resolved during cold startup. Requests still
+                // in Gecko belong to the new region, unlike the disk preview.
+                for (int i = 0; a->editorial && i < HUB_COUNT; ++i) {
+                    struct editorial_hub *h = &a->editorial->hubs[i];
+                    if (h->loading && h->epoch == epoch) {
+                        h->epoch = a->snapshot_epoch;
+                        h->discard = false;
+                    }
+                }
+                for (unsigned i = 0; i < LEN(a->library_reads); ++i) {
+                    struct library_fetch *q = &a->library_reads[i];
+                    if (q->owner && q->epoch == epoch && q->generation == a->library_generation)
+                        q->epoch = a->snapshot_epoch;
+                }
+            }
+        }
         controls_update(a);
         if (!a->guest) scrobble_update(a);
         if (a->tray) tray_update(a->tray);
@@ -2722,6 +2757,9 @@ int main(int argc, char **argv) {
         // countries. The hint is only a starting URL. MusicKit rechecks it.
         const char *region = a->controls->playback_region;
         if (!a->guest && !(a->ff = firefox_new(a->ring, a->root, *region ? region : a->market))) goto out;
+        char profile[PATH_MAX];
+        if (firefox_profile(a->ff, profile))
+            snapshots_open(a, profile, *region ? region : a->market);
         firefox_idle_policy(a->ff, a->controls->early_player);
         firefox_spatial(a->ff, !a->controls->view.no_atmos);
     }
@@ -2733,6 +2771,9 @@ int main(int argc, char **argv) {
         a->controls->pages[a->controls->nav] = first;
         if (first == LIBRARY || first == TOP) refresh(a);
     }
+    // Overlap opt-in Gecko startup with font, artwork and desktop setup.
+    // Local files, offline mode and isolated views remain browser-free.
+    if (a->ff && a->page != FILES && a->controls->early_player) firefox_prepare(a->ff);
     if (!ui_open(a)) {
         fprintf(stderr, "Could not initialize the Pear font or artwork\n");
         goto out;
@@ -2827,6 +2868,7 @@ out:
         end_net(a);
         theme_watch_close(a);
         ring_close(a->ring);
+        snapshots_close(a);
         cider_close(a);
         plugins_close(a);
         library_close(a);

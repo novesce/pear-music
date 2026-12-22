@@ -107,9 +107,31 @@ an existing private profile. It checks Apple authorization and the
 subscription country without requesting a song or opening the library.
 Pear remembers the two-letter playback country separately from your
 public chart country and rechecks it with Apple. A click during startup
-uses the same player. Play can run while a read-only Apple Library
-request is still in flight. Player events wake Pear immediately, with
-a short polling fallback during startup and near track boundaries.
+uses the same player. Pear can send up to eight independent Apple Music
+reads through Firefox while playback controls remain responsive. Each
+read has its own reply ID and timeout. Writes stay ordered. Player events
+wake Pear immediately, with a short polling fallback during startup and
+near track boundaries.
+
+Home, New, Radio, Concerts and the first pages of Songs, Albums, Artists,
+Playlists and Recently Added can show a saved preview while Apple responds.
+Pear reuses refreshed editorial shelves for five minutes. A failed refresh
+keeps the preview visible. The first visit still needs a network response.
+Pear reads private metadata from `$XDG_CACHE_HOME/pear-music/pages-v1`
+(default `~/.cache/pear-music/pages-v1`) through io_uring. Files are scoped
+to the Firefox profile and storefront and are ignored after seven days.
+They contain display data, including titles and artwork URLs. Guest and
+offline sessions skip previews, as do Library reads via the direct API.
+Turning off listening history, starting sign-in or detecting sign-out
+clears these files. **Clear cache** under Backup and storage removes them
+even when Pear is offline.
+
+For native HTTPS requests Pear prefers HTTP/2 multiplexing, reuses DNS
+and connections, and requests TCP Fast Open for direct connections.
+Socket options are best effort and local to Pear. Firefox manages its
+own remote connections. Set `PEAR_NET_STATS=1` to log status, connection
+counts and request timings without URLs or headers. Set `PEAR_HTTP3=1`
+to try QUIC with fallback on builds whose libcurl supports HTTP/3.
 
 With preparation enabled, an unused player exits after two minutes ready
 and idle. Each completed library request renews this interval. The default

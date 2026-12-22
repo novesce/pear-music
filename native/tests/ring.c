@@ -169,6 +169,8 @@ static void loopback(struct ring *r)
 
 static void timers(struct ring *r)
 {
+    assert(ring_defer(r, 17) && ring_unwatch(r, 17));
+    assert(ring_defer(r, 17) && event(r, 17, false) == 0);
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     assert(fd >= 0 && ring_watch(r, fd, POLLIN, 4, true));
     assert(!ring_timeout(r, 1, 4, true) && errno == EEXIST);

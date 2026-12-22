@@ -8,6 +8,8 @@
 #include <curl/curl.h>
 #include <string.h>
 #include <poll.h>
+#include <stdlib.h>
+#include <stdio.h>
 #include <errno.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -35,13 +37,17 @@ struct network {
     CURLM *m;
     struct task tasks[MAX_JOBS], library;
     struct watched watch[NET_END - NET_START];
-    bool timer, closing, http3;
+    bool timer, immediate, closing, http3, oneshot, stats;
 };
 // Apply Linux kernel low-latency TCP tuning per socket (best-effort; never fails connect):
 // TCP_NODELAY, TCP_QUICKACK, BBR congestion control, TCP_USER_TIMEOUT, IPTOS_LOWDELAY, SO_PRIORITY.
 static int tune_socket(void *clientp, curl_socket_t fd, curlsocktype purpose) {
     (void)clientp;
     if (purpose != CURLSOCKTYPE_IPCXN || fd < 0) return CURL_SOCKOPT_OK;
+    int type = 0;
+    socklen_t len = sizeof type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_STREAM)
+        return CURL_SOCKOPT_OK;
     int one = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 #ifdef TCP_QUICKACK
@@ -54,13 +60,21 @@ static int tune_socket(void *clientp, curl_socket_t fd, curlsocktype purpose) {
     unsigned int user_to = 15000;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_to, sizeof user_to);
 #endif
-#ifdef SO_PRIORITY
-    int prio = 6;
-    (void)setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof prio);
-#endif
 #ifdef IPTOS_LOWDELAY
     int tos = IPTOS_LOWDELAY;
-    (void)setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
+    int domain = 0;
+    len = sizeof domain;
+    if (!getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len)) {
+        if (domain == AF_INET6)
+            (void)setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof tos);
+        else if (domain == AF_INET)
+            (void)setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
+    }
+#endif
+#ifdef SO_PRIORITY
+    // TOS can update the queue priority, so apply this last.
+    int prio = 6;
+    (void)setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof prio);
 #endif
     return CURL_SOCKOPT_OK;
 }
@@ -78,33 +92,38 @@ static int sock(CURL *easy, curl_socket_t fd, int what, void *data, void *socket
     }
     if (chosen < 0) return -1;
     struct watched *w = n->watch + chosen;
+    int mask = (what & CURL_POLL_IN ? POLLIN : 0) | (what & CURL_POLL_OUT ? POLLOUT : 0);
+    if (w->armed && !n->closing && what != CURL_POLL_REMOVE && mask == w->mask) return 0;
     if (w->armed) ring_unwatch(n->a->ring, NET_START + chosen);
     *w = (struct watched){.fd = -1};
     if (what == CURL_POLL_REMOVE || what == CURL_POLL_NONE || n->closing) return 0;
-    int mask = (what & CURL_POLL_IN ? POLLIN : 0) | (what & CURL_POLL_OUT ? POLLOUT : 0);
     w->fd = fd;
     w->mask = mask;
-    // Writability stays level-triggered. Re-arm once per libcurl step.
-    w->armed = ring_watch(n->a->ring, fd, mask, NET_START + chosen, false);
+    // Persistent readiness for reads. Keep writable sockets one-shot to
+    // avoid a stream of notifications while the send queue has space.
+    w->armed = ring_watch(n->a->ring, fd, mask, NET_START + chosen, mask == POLLIN && !n->oneshot);
     return w->armed ? 0 : -1;
 }
 static int timer(CURLM *m, long ms, void *data) {
     (void)m;
     struct network *n = data;
+    if (ms == 0 && n->timer && n->immediate && !n->closing) return 0;
     if (n->timer) ring_unwatch(n->a->ring, NET_TIMER);
     n->timer = false;
     if (ms < 0 || n->closing) return 0;
-    n->timer = ring_timeout(n->a->ring,
-                            ms == 0      ? 1
-                            : ms > 60000 ? 60000
-                                         : (unsigned)ms,
-                            NET_TIMER, false);
+    // A zero timeout means run at the next opportunity, outside curl's
+    // callback. Coalesce a burst of easy handles into one ring completion.
+    n->immediate = !ms;
+    n->timer = n->immediate ? ring_defer(n->a->ring, NET_TIMER)
+                            : ring_timeout(n->a->ring, ms > 60000 ? 60000 : (unsigned)ms,
+                                           NET_TIMER, false);
     return n->timer ? 0 : -1;
 }
 bool start_net(struct app *a) {
     struct network *n = a->net = take(&a->storage, sizeof(*n));
     if (!n || !(n->m = curl_multi_init())) return false;
     n->a = a;
+    n->stats = getenv("PEAR_NET_STATS") != NULL;
     for (unsigned i = 0; i < LEN(n->watch); i++)
         n->watch[i].fd = -1;
     curl_multi_setopt(n->m, CURLMOPT_SOCKETFUNCTION, sock);
@@ -119,7 +138,9 @@ bool start_net(struct app *a) {
     curl_multi_setopt(n->m, CURLMOPT_MAX_HOST_CONNECTIONS, 6L);
     const curl_version_info_data *vi = curl_version_info(CURLVERSION_NOW);
 #ifdef CURL_VERSION_HTTP3
-    n->http3 = vi && (vi->features & CURL_VERSION_HTTP3) != 0;
+    // HTTPS origins without QUIC incur a fallback delay. Keep HTTP/2
+    // multiplexing as the default and allow racing QUIC on capable builds.
+    n->http3 = vi && (vi->features & CURL_VERSION_HTTP3) && getenv("PEAR_HTTP3");
 #else
     (void)vi;
 #endif
@@ -200,25 +221,17 @@ static bool begin(struct app *a, const char *url, int request, unsigned version,
     curl_easy_setopt(e, CURLOPT_SOCKOPTFUNCTION, tune_socket);
     curl_easy_setopt(e, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(e, CURLOPT_TCP_KEEPALIVE, 1L);
-#ifdef CURLOPT_TCP_KEEPIDLE
+    // These CURLOPT values are enum constants, not preprocessor macros.
     curl_easy_setopt(e, CURLOPT_TCP_KEEPIDLE, 30L);
     curl_easy_setopt(e, CURLOPT_TCP_KEEPINTVL, 10L);
-#endif
-#ifdef CURLOPT_TCP_KEEPCNT
+#if LIBCURL_VERSION_NUM >= 0x080900
     curl_easy_setopt(e, CURLOPT_TCP_KEEPCNT, 3L);
 #endif
-#ifdef CURLOPT_TCP_FASTOPEN
-    curl_easy_setopt(e, CURLOPT_TCP_FASTOPEN, 1L);
-#endif
-#ifdef CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS
-    curl_easy_setopt(e, CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS, 150L);
-#endif
-#ifdef CURL_HTTP_VERSION_3
+    curl_easy_setopt(e, CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS, 100L);
+    if (!n->http3 && !(a->controls && *a->controls->view.proxy_url))
+        curl_easy_setopt(e, CURLOPT_TCP_FASTOPEN, 1L);
     curl_easy_setopt(e, CURLOPT_HTTP_VERSION,
                      n->http3 ? (long)CURL_HTTP_VERSION_3 : (long)CURL_HTTP_VERSION_2TLS);
-#else
-    curl_easy_setopt(e, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
-#endif
     curl_easy_setopt(e, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
     curl_easy_setopt(e, CURLOPT_MAXAGE_CONN, 180L);
     if (request >= 0) curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
@@ -263,7 +276,6 @@ void net_apple_cancel(struct app *a) {
     n->library = (struct task){0};
 }
 void net_event(struct app *a, uint64_t tag, int res, bool more) {
-    (void)more;
     struct network *n = a->net;
     int mask = 0, fd = CURL_SOCKET_TIMEOUT, running;
     struct watched *w = NULL;
@@ -273,7 +285,12 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
         w = n->watch + (tag - NET_START);
         if (!w->armed) return;
         fd = w->fd;
-        w->armed = false;
+        w->armed = more;
+        if (res == -EINVAL && w->mask == POLLIN && !n->oneshot) {
+            n->oneshot = true;
+            w->armed = ring_watch(a->ring, fd, POLLIN, tag, false);
+            if (w->armed) return;
+        }
         if (res < 0 || res & (POLLERR | POLLHUP | POLLNVAL)) mask |= CURL_CSELECT_ERR;
         if (res & POLLIN) mask |= CURL_CSELECT_IN;
         if (res & POLLOUT) mask |= CURL_CSELECT_OUT;
@@ -285,7 +302,7 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
     }
     if (w && w->fd == fd && !w->armed) {
         // curl omits the callback when interest has not changed.
-        w->armed = ring_watch(a->ring, fd, w->mask, tag, false);
+        w->armed = ring_watch(a->ring, fd, w->mask, tag, w->mask == POLLIN && !n->oneshot);
     }
     int queue;
     CURLMsg *msg;
@@ -296,6 +313,25 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
         curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &t);
         curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &code);
         bool ok = msg->data.result == CURLE_OK && code == 200;
+        if (n->stats) {
+            curl_off_t dns = 0, connected = 0, tls = 0, first = 0, total = 0;
+            long opened = 0, http = 0;
+            curl_easy_getinfo(t->easy, CURLINFO_NAMELOOKUP_TIME_T, &dns);
+            curl_easy_getinfo(t->easy, CURLINFO_CONNECT_TIME_T, &connected);
+            curl_easy_getinfo(t->easy, CURLINFO_APPCONNECT_TIME_T, &tls);
+            curl_easy_getinfo(t->easy, CURLINFO_STARTTRANSFER_TIME_T, &first);
+            curl_easy_getinfo(t->easy, CURLINFO_TOTAL_TIME_T, &total);
+            curl_easy_getinfo(t->easy, CURLINFO_NUM_CONNECTS, &opened);
+            curl_easy_getinfo(t->easy, CURLINFO_HTTP_VERSION, &http);
+            const char *version = http == CURL_HTTP_VERSION_3 ? "3" :
+                                  http == CURL_HTTP_VERSION_2_0 ? "2" :
+                                  http == CURL_HTTP_VERSION_1_1 ? "1.1" :
+                                  http == CURL_HTTP_VERSION_1_0 ? "1.0" : "?";
+            fprintf(stderr, "net %s status=%ld curl=%d http=%s new=%ld ms dns=%.2f connect=%.2f "
+                            "tls=%.2f first=%.2f total=%.2f\n",
+                    t->request >= 0 ? "art" : "data", code, msg->data.result, version, opened,
+                    dns / 1000., connected / 1000., tls / 1000., first / 1000., total / 1000.);
+        }
         release(n, t);
         if (!t->apple && t->request < 0 && strcmp(t->market, a->market)) {
             // Region changes can happen on the other tab before completion.

@@ -6,6 +6,7 @@
 #include "queue.h"
 #include "firefox.h"
 #include "pages.h"
+#include "page_cache.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <curl/curl.h>
@@ -78,8 +79,8 @@ static void from_history(struct app *a, json_t *obj) {
         }
     }
 }
-// The public chart uses one reusable buffer for reads and writes. Never
-// overwrite the desktop client's cache, store searches or save library data.
+// Public charts use one reusable buffer, separate from private page
+// previews. Leave the desktop client's chart and all search results alone.
 struct chart_cache {
     char market[3], path[PATH_MAX], tmp[PATH_MAX];
     bool loading, fresh, writing;
@@ -98,10 +99,9 @@ static bool chart_file(const char *path, struct stat *st) {
     return !lstat(path, st) && S_ISREG(st->st_mode) && st->st_uid == getuid() &&
            st->st_size > 0 && st->st_size <= 2 * MIB;
 }
-// Clears what Pear keeps to save downloads: the charts it saved, and the
-// artwork held in memory, which downloads again as pages show it. Files
-// other apps keep in the same folder stay.
+// Clear Pear's page previews, charts and in-memory artwork only.
 void clear_cache(struct app *a) {
+    snapshots_clear(a);
     int removed = 0;
     DIR *d = cache_directory(a->cache) ? opendir(a->cache) : NULL;
     for (struct dirent *e; d && (e = readdir(d));) {
@@ -120,7 +120,7 @@ void clear_cache(struct app *a) {
         c->serial = 0;
         freed++;
     }
-    snprintf(a->status, sizeof a->status, "Cleared %d saved %s and %d %s.", removed,
+    snprintf(a->status, sizeof a->status, "Cleared page snapshots, %d %s and %d %s.", removed,
              removed == 1 ? "chart" : "charts", freed, freed == 1 ? "cover" : "covers");
     a->dirty = true;
 }
@@ -236,15 +236,43 @@ static bool favorite_list(json_t *item) {
            !strcmp(name,"เพลงโปรด") || !strcmp(name,"เพลงที่ชื่นชอบ") || !strcmp(name,"お気に入りの曲");
 }
 static void library_page(void *, json_t *);
+static const char *library_key(struct app *a) {
+    return !*a->library_route || !strcmp(a->library_route,"genres") ? "songs" : a->library_route;
+}
+void catalog_cached(struct app *a, const char *key);
+
 static void fetch_library(struct app *a) {
     if (a->getting_library || a->offline) return;
-    a->getting_library=true;
-    COPY(a->status,"Opening Apple Library…");
-    if (!apple_api_collection(a,*a->library_route ? a->library_route : "songs",
-                              a->next_offset,library_page,a)) {
-        a->getting_library=false;
-        COPY(a->status,"Sign in to load your library");
+    const char *route = library_key(a);
+    unsigned offset = a->next_offset;
+    bool cacheable = !offset && a->library_kind == ALL_ROWS && !apple_api_enabled(a);
+    if (cacheable) catalog_cached(a, route);
+    struct library_fetch *slot = NULL;
+    bool others = false;
+    for (unsigned i = 0; i < LEN(a->library_reads); i++) {
+        struct library_fetch *q = a->library_reads + i;
+        if (!q->owner) { if (!slot) slot = q; continue; }
+        others = true;
+        if (q->epoch == a->snapshot_epoch && q->offset == offset && !strcmp(q->route,route) &&
+            q->cacheable == cacheable) {
+            q->generation = a->library_generation;
+            a->getting_library = true;
+            return;
+        }
     }
+    a->getting_library = true;
+    if (!a->tabs[LIBRARY].n) COPY(a->status,"Opening Apple Library…");
+    if (!slot) { a->library_deferred = true; return; }
+    *slot = (struct library_fetch){.owner=a, .generation=a->library_generation, .offset=offset,
+                                   .epoch=a->snapshot_epoch, .cacheable=cacheable};
+    COPY(slot->route,route);
+    if (apple_api_collection(a, route, offset, library_page, slot) || !slot->owner) return;
+    slot->owner = NULL;
+    // Direct REST has one response buffer. Retry the newest tab after
+    // that read completes, without stalling navigation or changing accounts.
+    if (others) { a->library_deferred = true; return; }
+    a->getting_library = false;
+    COPY(a->status,a->tabs[LIBRARY].n ? "Showing saved library." : "Sign in to load your library");
 }
 static void locate_favorites(struct app *a,json_t *items,unsigned next) {
     // The automatic playlist includes favorites missing from Library Songs.
@@ -288,19 +316,17 @@ static void fill_meta(struct song *s, json_t *d, json_t *related) {
     if (!strcasecmp(cr, "explicit") || !strcasecmp(ex, "explicit")) s->explicit_flag = true;
 }
 
-static void library_page(void *arg, json_t *page) {
-    struct app *a = arg;
-    a->getting_library = false;
+static void apply_library(struct app *a, json_t *page, bool cached) {
     a->dirty = true;
     json_t *items=get(page,"data");
     if (!json_is_array(items)) {
-        COPY(a->status, "Sign in to load Apple Library");
+        COPY(a->status, a->tabs[LIBRARY].n ? "Showing saved library." : "Sign in to load Apple Library");
         return;
     }
     struct list *l = &a->tabs[LIBRARY];
     if (!a->next_offset) l->n = l->first = l->selected = 0;
     unsigned next=next_page(page,a->next_offset);
-    ++a->library_scan;
+    if (!cached) ++a->library_scan;
     if (a->library_kind==LOCATE_FAVORITES) {
         locate_favorites(a,items,next);
         return;
@@ -322,7 +348,7 @@ static void library_page(void *arg, json_t *page) {
         if (!song_id(id)) id = str(get(d, "playParams"), "catalogId");
         // A stale offline title can be removed by an explicit negative flag.
         // Missing flags and older pages must not undo a confirmed heart.
-        if (!fav && json_is_false(flag) && song_id(id) &&
+        if (!cached && !fav && json_is_false(flag) && song_id(id) &&
             (!strcmp(type, "songs") || !strcmp(type, "library-songs"))) {
             const struct list *cached = &a->tabs[FAVORITES];
             for (int j = 0; j < cached->n; ++j)
@@ -366,8 +392,9 @@ static void library_page(void *arg, json_t *page) {
         if (!*entry->album) COPY(entry->album, label(d, related, "albumName"));
         fill_meta(entry, d, related);
         // A later duplicate may be the first row with an Apple favorite flag.
-        if (fav) player_favorite(a, id, true);
+        if (!cached && fav) player_favorite(a, id, true);
     }
+    if (cached) return;
     a->next_offset=l->n<CAP?next:0;
     // Empty filtered pages are common. A bounded scan prevents an endless
     // loop on changing or malformed server pagination. More can resume it.
@@ -386,11 +413,42 @@ static void library_page(void *arg, json_t *page) {
     else a->status[0]=0;
 }
 
-void catalog_open(struct app *a, const char *route, const char *title) {
-    if (a->getting_library) {
-        COPY(a->status, "Wait for the current library page to load");
+void catalog_cached(struct app *a, const char *key) {
+    if (a->library_kind != ALL_ROWS || a->next_offset || a->tabs[LIBRARY].n ||
+        strcmp(library_key(a),key) || apple_api_enabled(a)) return;
+    json_t *page = snapshot_get(a,key);
+    if (page) apply_library(a,page,true);
+}
+static void library_page(void *arg, json_t *page) {
+    struct library_fetch request = *(struct library_fetch *)arg;
+    ((struct library_fetch *)arg)->owner = NULL;
+    struct app *a = request.owner;
+    bool current = request.generation == a->library_generation;
+    if (request.epoch == a->snapshot_epoch && request.cacheable && !apple_api_enabled(a) &&
+        (current || strcmp(request.route,library_key(a))))
+        snapshot_save(a, request.route, page);
+    if (a->library_deferred) {
+        a->library_deferred = a->getting_library = false;
+        fetch_library(a);
         return;
     }
+    if (!current) return;
+    a->getting_library = false;
+    struct list *l = a->tabs + LIBRARY;
+    int first = l->first, selected = l->selected;
+    char status[sizeof a->status];
+    COPY(status, a->status);
+    apply_library(a, page, false);
+    if (a->page != LIBRARY) COPY(a->status, status);
+    if (l->n && !request.offset) {
+        l->first = first < l->n ? first : l->n - 1;
+        l->selected = selected < l->n ? selected : l->n - 1;
+    }
+}
+void catalog_open(struct app *a, const char *route, const char *title) {
+    ++a->library_generation;
+    a->getting_library = a->library_deferred = false;
+    a->status[0] = 0;
     COPY(a->library_title, title);
     a->library_kind=ALL_ROWS;
     if (!strcmp(route,"favorites/songs")) {
@@ -417,10 +475,9 @@ void catalog_open(struct app *a, const char *route, const char *title) {
             a->dirty = true;
             return;
         }
-        a->getting_library = true;
-        COPY(a->status, "Loading library genres…");
-        if (!apple_api_collection(a, "songs", 0, library_page, a)) {
-            a->getting_library = false;
+        a->library_scan = 0;
+        fetch_library(a);
+        if (!a->getting_library && !l->n) {
             const struct list *src = a->tabs[TOP].n ? &a->tabs[TOP] : &a->tabs[FAVORITES];
             l->n = src->n;
             memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);

@@ -5,6 +5,8 @@
 #include "download.h"
 #include "firefox.h"
 #include "studio.h"
+#include "page_cache.h"
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +53,6 @@ static void seed_live_radio_fallback(struct editorial_hub *h) {
 struct editorial_state *editorial_open(void) {
     struct editorial_state *e = calloc(1, sizeof *e);
     if (!e) return NULL;
-    e->active_request = -1;
     seed_live_radio_fallback(&e->hubs[HUB_RADIO]);
     return e;
 }
@@ -131,79 +132,98 @@ void editorial_parse_hub(struct editorial_hub *h, json_t *data) {
     }
 }
 
-static void on_editorial_done(void *opaque, json_t *data) {
-    struct app *a = opaque;
-    if (!a || !a->editorial) return;
-    int hub = a->editorial->active_request;
-    a->editorial->active_request = -1;
-    if (hub < 0 || hub >= HUB_COUNT) return;
-    struct editorial_hub *h = &a->editorial->hubs[hub];
-    h->loading = false;
-    h->queued = false;
+static void replace_hub(struct editorial_hub *h, json_t *data) {
+    int offsets[EDITORIAL_MAX_SHELVES] = {0};
+    for (int i = 0; i < h->n_shelves; i++) offsets[i] = h->shelves[i].scroll_off;
+    editorial_parse_hub(h, data);
+    for (int i = 0; i < h->n_shelves; i++)
+        h->shelves[i].scroll_off = offsets[i] < h->shelves[i].n ? offsets[i] : h->shelves[i].n - 1;
+}
+void editorial_cached(struct app *a, const char *key) {
+    if (!a->editorial) return;
+    for (int i = 0; i < HUB_COUNT; i++) {
+        struct editorial_hub *h = &a->editorial->hubs[i];
+        if (h->loaded || strcmp(key, hub_names[i])) continue;
+        json_t *data = snapshot_get(a, key);
+        if (data && json_array_size(json_object_get(data, "shelves"))) {
+            replace_hub(h, data);
+            a->dirty = true;
+        }
+    }
+}
+void editorial_forget(struct app *a) {
+    if (!a->editorial) return;
+    for (int i = 0; i < HUB_COUNT; ++i) {
+        struct editorial_hub *h = &a->editorial->hubs[i];
+        h->n_shelves = 0;
+        h->loaded = h->queued = h->failed = false;
+        h->discard = h->loading;
+        h->message[0] = 0;
+    }
+    seed_live_radio_fallback(&a->editorial->hubs[HUB_RADIO]);
     a->dirty = true;
-    if (data && json_is_object(data)) {
-        int prev = h->n_shelves;
-        editorial_parse_hub(h, data);
+}
+static void on_editorial_done(void *opaque, json_t *data) {
+    struct editorial_hub *h = opaque;
+    struct app *a = h->owner;
+    int hub = h - a->editorial->hubs;
+    h->loading = false;
+    a->dirty = true;
+    if (h->discard) return;
+    if (json_is_array(json_object_get(data, "shelves"))) {
+        replace_hub(h, data);
         h->loaded = true;
+        h->refreshed = time(NULL);
         h->failed = false;
-        if (hub == HUB_RADIO && h->n_shelves == 0) seed_live_radio_fallback(h);
-        if (h->n_shelves == 0 && hub == HUB_CONCERTS)
+        // Clearing the disk cache during a refresh must not cancel the
+        // live view or let the in-flight response refill the cache.
+        if (h->epoch == a->snapshot_epoch) snapshot_save(a, hub_names[hub], data);
+        if (hub == HUB_RADIO && !h->n_shelves) seed_live_radio_fallback(h);
+        if (!h->n_shelves && hub == HUB_CONCERTS)
             COPY(h->message, "No upcoming concerts found in your region.");
         else
             h->message[0] = 0;
-        (void)prev;
     } else {
         h->failed = true;
-        if (hub == HUB_RADIO && h->n_shelves == 0) seed_live_radio_fallback(h);
-        COPY(h->message, "Sign in to Apple Music to load personalized shelves.");
+        COPY(h->message, h->n_shelves ? "Could not refresh this page." :
+                                       "Sign in to Apple Music to load personalized shelves.");
     }
-    editorial_tick(a);
 }
-
 static bool dispatch_hub(struct app *a, int hub) {
-    if (!a || !a->editorial || !a->ff || a->offline || a->guest) return false;
-    if (hub < 0 || hub >= HUB_COUNT) return false;
-    if (a->editorial->active_request >= 0) return false;
     struct editorial_hub *h = &a->editorial->hubs[hub];
-    if (!firefox_editorial(a->ff, hub_names[hub], on_editorial_done, a)) return false;
-    a->editorial->active_request = hub;
+    if (h->loading || !h->queued) return false;
+    h->owner = a;
+    h->epoch = a->snapshot_epoch;
     h->loading = true;
-    h->queued = false;
-    h->failed = false;
+    h->queued = h->failed = h->discard = false;
     a->dirty = true;
-    return true;
+    if (firefox_editorial(a->ff, hub_names[hub], on_editorial_done, h)) return true;
+    // A synchronous launch failure can already have delivered NULL.
+    if (h->loading) {
+        h->loading = false;
+        h->queued = true;
+    }
+    return false;
 }
-
 void editorial_load(struct app *a, int hub, bool force) {
     if (!a || !a->editorial || hub < 0 || hub >= HUB_COUNT) return;
     struct editorial_hub *h = &a->editorial->hubs[hub];
     if (a->offline || a->guest || !a->ff) {
-        if (hub == HUB_RADIO && h->n_shelves == 0) seed_live_radio_fallback(h);
         COPY(h->message, a->offline ? "Offline mode" : "Sign in to Apple Music to load this page.");
         a->dirty = true;
         return;
     }
-    if (!force && (h->loaded || h->loading || h->queued)) return;
+    double age = difftime(time(NULL), h->refreshed);
+    if (h->loading || h->queued || (!force && h->loaded && age >= 0 && age < 300)) return;
+    if (!h->loaded) editorial_cached(a, hub_names[hub]);
     h->queued = true;
-    h->failed = false;
-    if (force) h->loaded = false;
     dispatch_hub(a, hub);
 }
-
 void editorial_tick(struct app *a) {
     if (!a || !a->editorial || !a->ff || a->offline || a->guest) return;
-    if (a->editorial->active_request >= 0) return;
-    // Prioritize the hub currently on screen.
     int cur = editorial_hub_for_page(a->page);
-    if (cur >= 0 && a->editorial->hubs[cur].queued) {
-        if (dispatch_hub(a, cur)) return;
-    }
-    for (int i = 0; i < HUB_COUNT; i++) {
-        if (a->editorial->hubs[i].queued) {
-            dispatch_hub(a, i);
-            return;
-        }
-    }
+    if (cur >= 0) dispatch_hub(a, cur);
+    for (int i = 0; i < HUB_COUNT; i++) if (i != cur) dispatch_hub(a, i);
 }
 
 void editorial_scroll(struct app *a, int hub, int shelf, int delta) {

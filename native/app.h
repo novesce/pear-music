@@ -166,11 +166,19 @@ struct area {
 };
 #include "local.h"
 #include "cider_views_gen.h"
+struct library_fetch {
+    struct app *owner;
+    unsigned generation, offset, epoch;
+    bool cacheable;
+    char route[176];
+};
 struct app {
     struct ring *ring;
     struct folder *folder;
     struct firefox *ff;
     struct network *net;
+    struct page_store *snapshots;
+    unsigned snapshot_epoch;
     struct graphics *ui;
     struct motion *motion;
     struct scroll_motion *scroller, *sheet_scroller;
@@ -237,7 +245,9 @@ struct app {
     } drop;
     uint64_t random_state;
     unsigned next_offset;
-    bool getting_library;
+    bool getting_library, library_deferred;
+    unsigned library_generation;
+    struct library_fetch library_reads[10];
     double position, duration, volume, speed;
     double loudness; // Sound Check: LKFS Apple's stream states for the playing song, 0 if unknown
     double position_wall_ms; // CLOCK_REALTIME ms (NTP midpoint / arrival) at which position was true; 0 if unknown
@@ -333,7 +343,8 @@ void catalog_show(struct app *, const char *id, int how);
 void catalog_lookup(struct app *, unsigned version, const unsigned char *data, size_t len);
 bool catalog_expand(struct app *, int);
 struct art *cover(struct app *, const struct song *);
-void clear_cache(struct app *); // Pear's own chart files and artwork in memory
+void clear_cache(struct app *);
+void catalog_cached(struct app *, const char *key);
 const uint32_t *panorama(struct app *, const struct song *, int *size);
 bool song_id(const char *);
 void add_local(struct app *, const char *);

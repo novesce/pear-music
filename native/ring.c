@@ -273,6 +273,14 @@ bool ring_watch(struct ring *r, int fd, unsigned mask, uint64_t tag, bool multi)
     return true;
 }
 
+bool ring_defer(struct ring *r, uint64_t tag)
+{
+    int slot = reserve(r, tag, TICK);
+    if (slot < 0) return false;
+    next_sqe(r, IORING_OP_NOP, -1, cookie(r, (unsigned)slot, EVENT));
+    return true;
+}
+
 bool ring_timeout(struct ring *r, unsigned millis, uint64_t tag, bool multi)
 {
     if (!millis && multi) { errno = EINVAL; return false; }

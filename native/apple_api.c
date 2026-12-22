@@ -379,6 +379,8 @@ static void disable(struct app *a, const char *status) {
     clear_marker(s);
     if (s->phase == OFF) ring_unwatch(s->ring, TIMEOUT);
     if (s->phase == READY || s->phase == VALIDATE) net_apple_cancel(a);
+    void (*done)(void *, json_t *) = s->done;
+    void *opaque = s->opaque;
     struct area arena = s->arena;
     area_free(&s->response);
     OPENSSL_cleanse(s, sizeof *s);
@@ -387,6 +389,7 @@ static void disable(struct app *a, const char *status) {
     s->marker_dir = s->fd = s->pidfd = -1;
     s->status = status;
     a->dirty = true;
+    if (done && a->ff) done(opaque, NULL);
 }
 void apple_api_close(struct app *a) {
     if (!a->api) return;

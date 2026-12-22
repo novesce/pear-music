@@ -29,6 +29,9 @@ struct ff_state {
 struct firefox *firefox_new(struct ring *, const char *data_root, const char *market);
 // Preparation requires an existing private profile, never queues a track
 // and gives way to explicit requests. Disabling it leaves playback alone.
+// Profile directory only. No cookie or account contents leave Gecko.
+bool firefox_profile(const struct firefox *, char *path);
+bool firefox_forget_pages(struct firefox *);
 bool firefox_prepare(struct firefox *);
 void firefox_idle_policy(struct firefox *, bool quick);
 // Dolby Atmos songs as Apple's headphone mix, from the next song on.

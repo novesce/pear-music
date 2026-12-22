@@ -60,8 +60,11 @@ struct editorial_shelf {
 };
 
 struct editorial_hub {
+    struct app *owner;
+    unsigned epoch;
+    long refreshed;
     int n_shelves;
-    bool loading;
+    bool loading, discard;
     bool loaded;
     bool queued;
     bool failed;
@@ -71,12 +74,13 @@ struct editorial_hub {
 
 struct editorial_state {
     struct editorial_hub hubs[HUB_COUNT];
-    int active_request; // -1 when idle, else enum editorial_hub_id
     bool new_show_chart; // allow toggling classic Top 50 view on New page
 };
 
 struct editorial_state *editorial_open(void);
 void editorial_close(struct editorial_state *e);
+void editorial_cached(struct app *, const char *key);
+void editorial_forget(struct app *);
 void editorial_load(struct app *a, int hub, bool force);
 void editorial_tick(struct app *a);
 void editorial_parse_hub(struct editorial_hub *h, json_t *data);

@@ -21,6 +21,8 @@ int ring_sq_cpu(const struct ring *);
 // Operations queue without waiting. Poll flags are the POLL* constants.
 bool ring_watch(struct ring *, int fd, unsigned mask, uint64_t tag, bool multi);
 bool ring_unwatch(struct ring *, uint64_t tag);
+// Deliver once on the next submission without arming a kernel timer.
+bool ring_defer(struct ring *, uint64_t tag);
 bool ring_timeout(struct ring *, unsigned millis, uint64_t tag, bool multi);
 // Paths are copied during submission. Keep dst valid until completion or
 // ring_close. Files exceeding limit return -EFBIG, short reads retry until EOF.

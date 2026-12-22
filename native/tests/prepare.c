@@ -79,22 +79,48 @@ int main(void) {
     int details = 0;
     assert(!firefox_song_details(f, "123/credits", page, &details));
     assert(firefox_song_details(f, "123", page, &details));
-    assert(f->step == REQUEST && strstr(f->tx, "('jp','123')"));
+    assert(f->step == STANDBY && strstr(f->tx, "('jp','123')"));
     assert(!firefox_song_details(f, "456", page, &details));
-    receive(f, REQUEST, "{\"ok\":true,\"data\":{\"id\":\"123\"}}");
+    library_reply(f, f->seq);
     assert(details == 1 && f->step == STANDBY);
+    // Simulate a cold login with four GETs queued behind the same status
+    // check. All four should be on the wire before the first reply.
+    int hubs[4] = {0};
+    f->step = STATUS;
+    f->busy = true;
+    f->state.authorized = false;
+    assert(firefox_editorial(f, "home", page, hubs));
+    assert(firefox_editorial(f, "new", no_page, hubs + 1));
+    assert(firefox_editorial(f, "radio", page, hubs + 2));
+    assert(firefox_library(f, 0, page, hubs + 3));
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"jp\"}");
+    assert(!f->busy && f->step == STANDBY);
+    for (int i = 0; i < 4; ++i)
+        assert(f->reads[i].seq && !hubs[i] && read_by_id(f, f->reads[i].seq) == f->reads + i);
+    int timed = f->reads[1].seq;
+    ring_unwatch(r, READ_CLOCK + 1);
+    firefox_event(f, READ_CLOCK + 1, -ETIME, false);
+    library_reply(f, f->reads[3].seq);
+    library_reply(f, f->reads[2].seq);
+    assert(!hubs[0] && hubs[1] == 1 && hubs[2] == 1 && hubs[3] == 1);
+    assert(firefox_editorial(f, "new", page, hubs + 1));
+    library_reply(f, timed);
+    assert(hubs[1] == 1);
+    library_reply(f, f->reads[1].seq);
+    library_reply(f, f->reads[0].seq);
+    assert(hubs[1] == 2 && hubs[0] == 1 && !has_reads(f));
     // Slow library I/O, favorite verification and transport can all coexist.
     int loaded = 0;
     assert(firefox_library(f, 0, page, &loaded));
     int library_id = f->seq;
     assert(firefox_favorite(f, "123", true));
     int pending = f->heart_seq;
-    assert(pending && pending != library_id && f->read_seq == library_id && !f->busy);
+    assert(pending && pending != library_id && f->reads[0].seq == library_id && !f->busy);
     assert(!firefox_favorite(f, "456", false));
     heart_reply(f, pending, "{\"ok\":true,\"id\":\"456\",\"on\":true}");
     assert(!f->heart_seq && !f->state.favorite_seq && f->state.favorite_result == 1);
     library_reply(f, library_id);
-    assert(loaded == 1 && !f->read_seq);
+    assert(loaded == 1 && !f->reads[0].seq);
     assert(firefox_favorite(f, "123", true));
     pending = f->heart_seq;
     ring_unwatch(r, HEART_CLOCK);
@@ -105,12 +131,12 @@ int main(void) {
     assert(!f->heart_seq && !f->state.favorite_seq && f->state.favorite_result == 2);
     int first = 0;
     assert(firefox_library(f, 0, page, &first));
-    assert(f->step == REQUEST && f->busy && !f->read_seq);
+    assert(f->step == STANDBY && !f->busy && f->reads[0].seq);
     int read = f->seq;
     assert(firefox_favorite(f, "456", true));
     pending = f->heart_seq;
     assert(firefox_play(f, "123", .3));
-    assert(f->step == MEDIA && f->state.pending && f->read_seq == read && f->seq != read);
+    assert(f->step == MEDIA && f->state.pending && f->reads[0].seq == read && f->seq != read);
     assert(pending && f->seq != pending);
     heart_reply(f, pending, "{\"ok\":true,\"id\":\"456\",\"on\":true}");
     assert(f->state.favorite_seq == 1 && f->state.favorite_result == 3 && f->state.favorite_on &&
@@ -119,7 +145,7 @@ int main(void) {
     int song_id = f->seq;
     // The independent read finishes between the MEDIA and STATUS replies.
     library_reply(f, read);
-    assert(f->busy && f->seq == song_id && !f->read_seq && first == 1 && f->state.pending);
+    assert(f->busy && f->seq == song_id && !f->reads[0].seq && first == 1 && f->state.pending);
     library_reply(f, read); // late duplicates must not consume the transport response
     assert(f->busy && first == 1);
     int count = 0;
@@ -137,8 +163,8 @@ int main(void) {
     assert(f->busy && f->step == MEDIA);
     receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true,\"duration\":200}");
     receive(f, STATUS, "{\"authorized\":true,\"serial\":1,\"phase\":\"started\",\"catalogId\":\"123\"}");
-    assert(f->state.playing && f->step == MEDIA && f->read_seq && f->busy);
-    library_reply(f, f->read_seq);
+    assert(f->state.playing && f->step == MEDIA && f->reads[0].seq && f->busy);
+    library_reply(f, f->reads[0].seq);
     firefox_idle_policy(f, false);
     assert(count == 1 && f->state.playing && f->step == MEDIA);
     receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true,\"duration\":200}");
@@ -151,12 +177,12 @@ int main(void) {
     receive(f, STATUS, "{\"authorized\":true}");
     int expired = 0;
     assert(firefox_library(f, 50, no_page, &expired));
-    assert(f->read_seq && f->busy && f->step == MEDIA);
-    read = f->read_seq;
+    assert(f->reads[0].seq && f->busy && f->step == MEDIA);
+    read = f->reads[0].seq;
     ring_unwatch(r, READ_CLOCK);
     firefox_event(f, READ_CLOCK, -ETIME, false);
     library_reply(f, read);
-    assert(expired == 1 && !f->read_seq && f->busy && f->step == MEDIA && f->state.playing);
+    assert(expired == 1 && !f->reads[0].seq && f->busy && f->step == MEDIA && f->state.playing);
     // A click while a background status response is in flight must win.
     f->warming = f->busy = true;
     f->step = STATUS;
