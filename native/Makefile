@@ -109,7 +109,7 @@ $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 SUITES := text blend raster frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
 SUITES += touch player_screen widget_board
-SUITES += replay replay_panel covers
+SUITES += replay replay_panel covers playlist_panel
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -200,6 +200,7 @@ $(BUILD)/cider_views-test: tests/cider_views.c cider_views_gen.h
 $(BUILD)/touch-test: tests/touch.c $(BUILD)/touch.o
 $(BUILD)/player_screen-test: tests/player_screen.c
 $(BUILD)/widget_board-test: tests/widget_board.c
+$(BUILD)/playlist_panel-test: tests/playlist_panel.c $(BUILD)/panels.o $(BASE_TEST)
 $(filter-out $(BUILD)/blend-test $(BUILD)/level-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test,$(TESTS)):
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 pgo-generate:

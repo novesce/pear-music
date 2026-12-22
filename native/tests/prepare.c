@@ -68,25 +68,185 @@ static void login_handoff(void) {
     // A restored session can briefly render a guest button before the SDK.
     receive(f, STATUS, "false");
     assert(f->state.account == FF_CHECKING && !firefox_forget_pages(f));
-    f->login = f->state.pending = true;
+    f->windowed = f->login = f->state.pending = true;
     f->state.account = FF_SIGNING_IN;
     receive(f, STATUS, "{\"authorized\":false}");
     assert(f->state.pending && !firefox_take_login(f));
+    // The first authorized sample starts the storefront lookup.
+    receive(f, STATUS, "{\"authorized\":true}");
+    assert(f->state.pending && f->store_by && !firefox_take_login(f));
     receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"th\"}");
     assert(!f->state.pending && f->state.account == FF_SIGNED_IN && f->step == CLOSING);
+    assert(!f->state.authorized && !f->login);
     assert(!strcmp(firefox_region(f), "th") && firefox_take_login(f) && !firefox_take_login(f));
     int calls = 0;
     assert(firefox_editorial(f, "home", no_page, &calls));
-    assert(f->restarting && !f->login && f->request == EDITORIAL);
+    assert(f->restarting && !f->windowed && !f->login && f->request == EDITORIAL);
+    // Model the replacement child at its first status poll. Its queued
+    // request cannot use the visible document's authorization.
+    finish_child(f);
+    f->restarting = false;
+    f->verified = f->watching = true;
+    f->step = STATUS;
+    f->state.account = FF_CHECKING;
+    receive(f, STATUS, "{\"authorized\":false}");
+    assert(!f->state.authorized && !f->reads[0].seq && !calls);
     // A failed network request must not report an account sign-out.
     fail(f, "Network timeout");
-    assert(calls == 1 && !firefox_forget_pages(f) && f->state.account != FF_SIGNED_OUT);
+    assert(calls == 1 && !firefox_forget_pages(f) && f->state.account == FF_SIGNED_IN);
+    assert(!f->state.authorized && !firefox_take_login(f));
     firefox_free(f);
     ring_close(r);
 }
 
+static void login_without_region(void) {
+    struct ring *r = ring_open(false);
+    struct firefox *f = firefox_new(r, "/tmp/pear-simulated-login", "us");
+    assert(r && f);
+    strcpy(f->region, "jp");
+    f->verified = f->watching = f->login = f->windowed = true;
+    f->state.account = FF_SIGNING_IN;
+    f->state.pending = true;
+    f->step = STATUS;
+    receive(f, STATUS, "{\"authorized\":true}");
+    assert(f->state.account == FF_SIGNING_IN && !firefox_take_login(f));
+    f->store_by = millis() - 1;
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"../\"}");
+    assert(f->state.account == FF_SIGNED_IN && !f->state.pending && !f->state.authorized);
+    assert(!*firefox_region(f) && firefox_take_login(f) && !firefox_take_login(f));
+    firefox_free(f);
+    ring_close(r);
+}
+
+static void dismissed_login(void) {
+    struct ring *r = ring_open(false);
+    struct firefox *f = firefox_new(r, "/tmp/pear-simulated-login", "us");
+    assert(r && f);
+    f->verified = f->watching = f->login = f->windowed = f->fresh = true;
+    f->confirmed = FF_SIGNED_OUT;
+    f->state.account = FF_SIGNING_IN;
+    f->state.pending = true;
+    f->step = MEDIA;
+    receive(f, MEDIA, "{\"status\":\"dialog\"}");
+    receive(f, STATUS, "{\"authorized\":false}");
+    assert(strstr(f->state.message, "open in Firefox"));
+    assert(tick(f) && strstr(f->tx, ",false,null)"));
+    receive(f, MEDIA, "{\"status\":\"guest\"}");
+    receive(f, STATUS, "false");
+    assert(f->state.pending && !firefox_take_login(f));
+    f->button_since = millis() - 12000;
+    assert(tick(f) && strstr(f->tx, ",false,null)"));
+    receive(f, MEDIA, "{\"status\":\"guest\"}");
+    receive(f, STATUS, "{\"authorized\":false}");
+    assert(!f->state.pending && !f->state.authorized && !f->login);
+    assert(f->state.account == FF_SIGNED_OUT && strstr(f->state.message, "canceled"));
+    assert(!firefox_take_login(f) && !firefox_forget_pages(f));
+    firefox_free(f);
+    ring_close(r);
+}
+
+static void interrupted_restore(void) {
+    struct ring *r = ring_open(false);
+    struct firefox *f = firefox_new(r, "/tmp/pear-simulated-restore", "us");
+    assert(r && f);
+    f->verified = f->watching = f->warming = true;
+    f->step = STATUS;
+    receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"us\"}");
+    assert(f->state.authorized && f->step == STANDBY);
+    // Loss of the SDK after startup revokes access immediately. The old
+    // startup deadline must not force an immediate failure.
+    f->deadline = millis() - 1;
+    f->step = STATUS;
+    receive(f, STATUS, "false");
+    assert(!f->state.authorized && f->state.account == FF_CHECKING && f->deadline > millis());
+    f->guest = true;
+    f->button_since = millis() - 11000;
+    receive(f, STATUS, "null");
+    assert(f->step == KIT && !f->guest && !f->button_since);
+    f->step = MEDIA;
+    receive(f, MEDIA, "{\"status\":\"guest\"}");
+    receive(f, STATUS, "{\"authorized\":false}");
+    assert(f->state.account == FF_CHECKING && !firefox_forget_pages(f));
+    f->button_since = millis() - 12000;
+    receive(f, STATUS, "false");
+    assert(f->state.account == FF_SIGNED_OUT && !f->state.authorized);
+    assert(firefox_forget_pages(f) && !firefox_forget_pages(f));
+    firefox_free(f);
+    ring_close(r);
+}
+
+static void check_block(struct firefox *f, unsigned start, unsigned count) {
+    json_t *raw = json_loads(f->body, JSON_DECODE_ANY, NULL);
+    assert(json_is_string(raw));
+    json_t *body = json_loads(json_string_value(raw), 0, NULL);
+    json_t *rows = json_object_get(start ? body :
+        json_object_get(json_object_get(body, "relationships"), "tracks"), "data");
+    assert(json_array_size(rows) == count);
+    for (unsigned i = 0; i < count; i++) {
+        char id[21];
+        snprintf(id, sizeof id, "%u", (i + start) % 83 + 1);
+        assert(!strcmp(text(json_array_get(rows, i), "id"), id));
+    }
+    json_decref(body);
+    json_decref(raw);
+}
+
+static void playlist_batches(void) {
+    struct firefox *f = calloc(1, sizeof *f);
+    assert(f);
+    f->step = STATUS;
+    f->busy = f->state.authorized = true;
+    struct playlist_change change;
+    json_t *created = json_pack("{s:[{s:s,s:s}]}", "data", "type", "library-playlists", "id", "p.mine");
+    json_t *empty = json_object();
+    json_t *ids = json_array();
+    for (unsigned i = 0; i < 205; ++i) {
+        char id[21];
+        snprintf(id, sizeof id, "%u", i % 83 + 1);
+        assert(!json_array_append_new(ids, json_string(id)));
+    }
+    assert(!json_array_append_new(ids, json_string("bad")));
+    assert(!firefox_playlist(f, "Rejected", ids) && f->request == NONE);
+    json_array_remove(ids, 205);
+    assert(firefox_playlist(f, "New", ids));
+    check_block(f, 0, 100);
+    f->submitted = true;
+    assert(!request(f)); // An interrupted request cannot be replayed.
+    assert(playlist_next(f, created) && !f->submitted && f->request == APPEND);
+    assert(!strcmp(f->route, "p.mine"));
+    check_block(f, 100, 100);
+    assert(playlist_next(f, empty));
+    check_block(f, 200, 5);
+    assert(!playlist_next(f, empty));
+    complete(f, empty);
+    assert(firefox_take_playlist(f, &change) && !strcmp(change.id, "p.mine"));
+    assert(!firefox_take_playlist(f, &change) && !f->batch.ids);
+    assert(firefox_playlist(f, "Bad response", ids));
+    assert(!playlist_next(f, empty));
+    complete(f, NULL);
+    assert(!firefox_take_playlist(f, &change));
+    assert(firefox_playlist_add(f, "p.old", ids));
+    json_decref(ids);
+    assert(playlist_next(f, empty));
+    check_block(f, 100, 100);
+    f->submitted = true;
+    complete(f, NULL);
+    assert(f->request == NONE && !f->batch.ids && strstr(f->state.message, "100 of 205"));
+    assert(firefox_take_playlist(f, &change) && !strcmp(change.id, "p.old"));
+    assert(firefox_playlist_rename(f, "p.old", "Edited"));
+    complete(f, empty);
+    assert(firefox_take_playlist(f, &change) && !strcmp(change.name, "Edited"));
+    json_decref(created);
+    json_decref(empty);
+    free(f);
+}
+
 int main(void) {
+    playlist_batches();
     login_handoff();
+    login_without_region();
+    dismissed_login();
+    interrupted_restore();
     struct ring *r = ring_open(false);
     char root[] = "/tmp/pear-prepare-XXXXXX";
     assert(r && mkdtemp(root));

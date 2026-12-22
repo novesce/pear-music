@@ -55,7 +55,7 @@
     const only = (obj, ...keys) => !!obj && typeof obj === 'object' && !Array.isArray(obj) &&
         Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k));
     const tracks = list => only(list, 'data') && Array.isArray(list.data) && list.data.length > 0 &&
-        list.data.every(t => only(t, 'type', 'id') && t.type === 'songs' && typeof t.id === 'string' && number.test(t.id));
+        list.data.length <= 100 && list.data.every(t => only(t, 'type', 'id') && t.type === 'songs' && typeof t.id === 'string' && number.test(t.id));
     const editableTracks = list => only(list, 'data') && Array.isArray(list.data) && list.data.length > 0 &&
         list.data.length <= 100 && list.data.every(t => only(t, 'type', 'id') && typeof t.id === 'string' &&
             ((t.type === 'songs' && number.test(t.id)) || (t.type === 'library-songs' && libSong.test(t.id))));
@@ -343,7 +343,7 @@
         // Never retry a mutation or follow an arbitrary response link.
         // The Apple Music page reads the HTTP method directly from options.
         // Keep the SDK's nested options too, without issuing a second write.
-        const options = (route === favorites || method === 'PATCH' || method === 'PUT' || method === 'DELETE')
+        const options = method !== 'GET'
             ? {method, fetchOptions} : {fetchOptions};
         // A storefront can reject the requested locale. Keep the original
         // syllable timing before falling back to line lyrics in the player.
@@ -437,6 +437,11 @@
             return {ok:true, data:{data:[{id:region}]}};
         }
         const data = {data:page.data.map(row => item(row)).filter(Boolean)};
+        if (method === 'POST' && route === playlists &&
+            (!(status >= 200 && status < 300) || page.next != null || page.data.length !== 1 ||
+             data.data[0]?.type !== 'library-playlists' || !/^p\.[\w-]{1,126}$/.test(data.data[0].id)))
+            return fail(502);
+        if (playlistTracks.test(route) && data.data.length !== page.data.length) data.incomplete = true;
         if (membership && data.data.length !== page.data.length) return fail(502);
         if (page.next != null) {
             if (typeof page.next !== 'string' || page.next.length > 4096) return fail(502);

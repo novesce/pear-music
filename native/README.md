@@ -65,7 +65,7 @@ export version 4 to a new file. Theme export excludes accounts and profiles.
 | View or command | What it does |
 | --- | --- |
 | Discover, Top 50, Search | Browse public charts and search without a browser. Fresh region-specific charts are reused for two hours. Stale charts can display during refresh. |
-| Apple Library | Browse catalog-backed songs, albums, artists and playlists. Choose **Collections** to switch, then **Load more** for another page. |
+| Apple Library | Browse catalog-backed songs, albums, artists and playlists. Choose **Collections** to switch. Pear loads pages automatically. **Load more** retries an interrupted page. |
 | History, Pear favorites | Import the desktop history and favorites. Hearts update Apple song favorites. The native client also picks up favorites from loaded library pages. |
 | Radio and Videos | Tune in to six live stations, favorite an identified song, or search for music videos. Video playback opens a visible Firefox window. |
 | Queue, Playlists, Smart playlists | Queue next or later, reorder, shuffle, repeat, create and edit local playlists, create a private Apple playlist or add songs to an editable Apple playlist after review. |
@@ -101,7 +101,9 @@ Firefox Nightly, Firefox or Firefox ESR. The default data root is
 trusted executable to override discovery. Pear uses its own
 `firefox-nightly` or `firefox` profile under that root. The browser is
 headless during playback and private library requests. Pause preserves
-the stream. Stop releases the player. The visible account action ends
+the stream. Stop releases the player. Pear keeps the last confirmed
+account status across a browser restart and rechecks the current document
+before allowing playback or account actions. The visible account action ends
 any active subscription stream. Offline mode disables catalog and
 subscription requests.
 
@@ -119,6 +121,8 @@ near track boundaries.
 
 Home, New, Radio, Concerts and the first pages of Songs, Albums, Artists,
 Playlists and Recently Added can show a saved preview while Apple responds.
+Library previews can contain up to four pages (200 rows). Live refresh
+always starts at the first page and continues past the preview.
 Pear reuses refreshed editorial shelves for five minutes. A failed refresh
 keeps the preview visible. The first visit still needs a network response.
 Pear reads private metadata from `$XDG_CACHE_HOME/pear-music/pages-v1`
@@ -130,7 +134,9 @@ Turning off listening history, starting sign-in or detecting sign-out
 clears these files. **Clear cache** under Backup and storage removes them
 even when Pear is offline.
 
-Pear gives visible covers priority and can fetch up to five thumbnails
+Pear checks visible covers before speculative downloads, reuses equivalent
+thumbnail URLs and backs off when the image server asks it to retry later.
+It can fetch up to five thumbnails
 from the next shelf in the direction of scrolling. The artwork worker
 keeps up to 512 compressed JPEGs in `$XDG_CACHE_HOME/pear-music/covers-v1`
 (default `~/.cache/pear-music/covers-v1`). The file holds at most 64 MiB
@@ -307,7 +313,8 @@ early, Pear holds its intro until the outgoing ending fits the transition.
 It then mixes the two at equal power using a single authorized player and a
 temporary stereo buffer in Pear’s private PipeWire route. A late seek, early skip, quiet
 outro or slow load can shorten the overlap or leave a gap. Pause holds the
-buffer. Seek and stop clear it. Previews, radio, videos and repeat-one skip
+buffer. Seek, stop and cancelled loads clear it. A sustained block of
+digital silence can consume the lead, including silence in the recording. Previews, radio, videos and repeat-one skip
 the effect. Beat detection and tempo and energy controls apply to local mixes.
 
 ### Audio Studio · Ctrl+E
@@ -489,9 +496,27 @@ pairing. Artwork may load from Apple's image servers. This page cannot
 control playback. Turn both switches off to close the LAN listener. The
 phone service never accepts the desktop API token or serves the desktop API.
 
+### Editing Apple playlists
+
+Select **Apple playlists** in the library and open a playlist that Apple
+marks editable. In a track menu you can rename the playlist or review a
+removal or move. Pear refreshes the list after Apple confirms a change.
+Editing requires the live Firefox library. Cached previews and separate
+direct API accounts cannot grant permission.
+
+A move replaces the entire sequence, so Pear offers it only for a complete
+list of at most 100 distinct catalog tracks. Removal by ID also requires a
+complete list and a unique match. Repeat appearances stay visible.
+
+You can create a private Apple playlist from the queue or append to an
+editable playlist. Pear checks the entire selection before sending ordered
+groups of up to 100 catalog songs. A later group can fail after earlier
+groups succeeded. If Pear reports a partial result, check the playlist
+before retrying. Pear never resends an unconfirmed group automatically.
+
 ### Not yet available
 
-Advanced cloud playlist editing, full accessibility (AT-SPI), and Cider's
+Bulk cloud playlist reordering above 100 tracks, full accessibility (AT-SPI), and Cider's
 closed cloud services (Taproom licensing, `exp-rise.cider.sh` FM/Cloud
 Parties/Community Lyrics/Marketplace, and macOS Apple Intelligence) are not
 implemented. Native system tray integration (`StatusNotifierItem` +

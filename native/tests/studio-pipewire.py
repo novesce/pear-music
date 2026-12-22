@@ -51,7 +51,7 @@ def launch():
                              PYTHONDONTWRITEBYTECODE='1').items():
             args.extend(['--setenv',key,val])
         sp.run(args + ['--','dbus-run-session','--','python3','/test.py','--isolated'],
-               env={'PATH':'/usr/bin'},check=True,timeout=30)
+               env={'PATH':'/usr/bin'},check=True,timeout=45)
 
 
 def wait(test, label):
@@ -70,8 +70,8 @@ def sinks():
     return {line.split('\t')[1] for line in pactl('list','short','sinks').splitlines()}
 
 
-def command(op, active=False, meter=False, bands=(0,)*10, ms=0, remaining=0):
-    return COMMAND.pack(op,ms,remaining,0,active,0,meter,0,*bands,b'')
+def command(op, active=False, meter=False, bands=(0,)*10, ms=0, remaining=0, generation=0):
+    return COMMAND.pack(op,ms,remaining,generation,active,0,meter,0,*bands,b'')
 
 
 def test():
@@ -173,7 +173,7 @@ def test():
                         band = strongest.index(max(strongest))
                         assert 14<=band<=16 and strongest[band]>20, strongest
                         print(f'{len(levels)} spectra · band {band} · {hz} Hz · peak {peak:.4f}',flush=True)
-                        # Two sequential synthetic players. Any sustained
+                        # Three sequential synthetic players. Any sustained
                         # stereo overlap must come from the worker itself.
                         parent.settimeout(4)
                         parent.sendall(command(MONITOR))
@@ -182,12 +182,15 @@ def test():
                         def tone(hz, seconds, channel):
                             return array.array('f', (.1*math.sin(math.tau*i*hz/RATE) if k==channel else 0
                                                      for i in range(RATE*seconds) for k in (0,1)))
-                        first, second = tone(440, 7, 0), tone(880, 1, 1)
+                        segments = tone(440, 7, 0), tone(880, 7, 1), tone(660, 1, 0)
                         with tempfile.TemporaryFile() as output:
                             recorder = start('parec',f'--device={HOST}.monitor',*FORM,stdout=output)
-                            for k, segment in enumerate((first, second)):
+                            for k, segment in enumerate(segments):
                                 if k:
-                                    parent.sendall(command(TRANSITION, ms=1000))
+                                    parent.sendall(command(TRANSITION, ms=1000, generation=k))
+                                    time.sleep(.06)
+                                    parent.sendall(command(ARM_FADE, ms=1000 if k == 1 else 0,
+                                                           remaining=15000, generation=k))
                                 sp.run(['paplay',f'--device={STUDIO}',*FORM],input=segment.tobytes(),
                                        stderr=log,check=True,timeout=12)
                             time.sleep(.15)
@@ -195,21 +198,25 @@ def test():
                             output.seek(0)
                             samples = array.array('f')
                             samples.frombytes(output.read())
-                            both = sum(abs(x) > .005 and abs(y) > .005
-                                       for x, y in zip(samples[::2], samples[1::2]))
-                            print(f'{both} frames with signal from both songs', flush=True)
-                            assert both > RATE//20, both
+                            # Split midway through B so one long overlap
+                            # cannot mask a missing second transition.
+                            both = [0, 0]
+                            for i, (x, y) in enumerate(zip(samples[::2], samples[1::2])):
+                                if abs(x) > .005 and abs(y) > .005:
+                                    both[i >= RATE*10] += 1
+                            print(f'Overlapping frames per transition {both}', flush=True)
+                            assert min(both) > RATE//20, both
                         parent.setblocking(False)
-                        latencies = []
+                        latencies = [0, 0]
                         while True:
                             try:
                                 msg = parent.recv(512)
                             except BlockingIOError:
                                 break
-                            kind, _, ms = struct.unpack_from('=iII', msg)
-                            if kind == LATENCY:
-                                latencies.append(ms)
-                        assert max(latencies,default=0) > 300, latencies
+                            kind, generation, ms = struct.unpack_from('=iII', msg)
+                            if kind == LATENCY and generation < 2:
+                                latencies[generation] = max(latencies[generation], ms)
+                        assert min(latencies) > 300, latencies
                         parent.sendall(command(ACTIVE))
                         parent.close()
                     result = worker.wait(timeout=3)

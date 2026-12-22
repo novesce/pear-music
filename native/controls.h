@@ -140,7 +140,8 @@ enum sheet {
     REMOTE_PANEL,
     REMOTE_ADDRESS,
     WIDGET_EDIT,
-    BROWSER_OPTIONS
+    BROWSER_OPTIONS,
+    CLOUD_EDIT_CONFIRM
 };
 struct choice {
     char title[132], detail[128];
@@ -154,8 +155,11 @@ struct controls {
     struct choice items[CMD_COUNT + 15 * 12 + 85];
     int count, top, cursor, shown;
     struct song target;
-    char cloud_id[130], cloud_name[240], cloud_songs[100][25], cloud_titles[100][132];
-    int cloud_count;
+    char cloud_id[130], cloud_name[240];
+    unsigned cloud_generation, cloud_epoch, cloud_revision, cloud_queue_revision;
+    int cloud_count, cloud_op;
+    bool cloud_queue;
+    struct song cloud_song;
 
     int row, cue;
     enum page pages[32];
@@ -210,4 +214,7 @@ void command(struct app *a, int id);
 void menu_track(struct app *a, int index);
 void heart(struct app *, const struct song *);
 bool cloud_pick(struct app *, int);
+void cloud_menu(struct app *, enum sheet);
+bool cloud_submit(struct app *, enum sheet);
+void cloud_action(struct app *, enum sheet, int op, int argument);
 bool controls_check(struct app *a);

@@ -136,7 +136,111 @@ static void load_jitter(int seconds, int wait_blocks) {
     processor_free(p);
 }
 
+static void fill(struct mix_frame *b, float l, float r) {
+    for (int i = 0; i < STUDIO_BLOCK; ++i) b[i] = (struct mix_frame){l, r};
+}
+
+// A single processor, including the carry and latency clock between songs.
+static void consecutive(void) {
+    struct processor *p = processor_new();
+    struct mix_frame b[STUDIO_BLOCK];
+    struct studio_report r;
+    assert(p && processor_command(p, &(struct studio_command){.op = CONFIGURE, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){.op = APPLE_TRACK, .apple = true}));
+    struct studio_command arm = {.op = ARM_FADE, .ms = 1000, .remaining_ms = 54000};
+    assert(processor_command(p, &arm));
+    for (int n = 0; n < 10500; n++) {
+        fill(b, .25f, 0);
+        processor_run(p, b, &r);
+    }
+    for (unsigned gen = 1; gen <= 2; gen++) {
+        assert(processor_command(p, &(struct studio_command){
+            .op = TRANSITION, .ms = 1000, .generation = gen}));
+        // First intro stalls for 640 ms after 10 blocks. Second takes
+        // 2.4 seconds to arrive, leaving only 600 ms of the 3 s lead.
+        int wait = gen == 1 ? 0 : 450, overlap = 0;
+        for (int n = 0; n < 10500; ++n) {
+            if (n == wait) {
+                arm.generation = gen;
+                assert(processor_command(p, &arm));
+            }
+            bool gap = n < wait || (gen == 1 && n >= 10 && n < 130);
+            fill(b, !gap && gen == 2 ? .25f : 0, !gap && gen == 1 ? .25f : 0);
+            if (processor_run(p, b, &r)) {
+                assert(r.kind == LATENCY && r.generation == gen);
+                assert(r.delay_ms <= (unsigned)(n + 1 - wait) * STUDIO_BLOCK / 48);
+            }
+            for (int j = 0; j < STUDIO_BLOCK; ++j) {
+                float l = b[j].l, right = b[j].r;
+                assert(fabsf(l*l + right*right - .0625f) < 1e-5f);
+                if (l && right) ++overlap;
+            }
+        }
+        assert(overlap == (gen == 1 ? STUDIO_RATE : 28800) - 1);
+    }
+
+    // Skip B while its intro is being held. No frame from A belongs to B.
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 1000, .generation = 3}));
+    arm.generation = 3;
+    assert(processor_command(p, &arm));
+    for (int n = 0; n < 10; ++n) {
+        fill(b, 0, .25f);
+        processor_run(p, b, &r);
+    }
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 1000, .generation = 4}));
+    arm.generation = 4;
+    assert(processor_command(p, &arm));
+    fill(b, 0, .125f);
+    processor_run(p, b, &r);
+    for (int i = 0; i < STUDIO_BLOCK; i++) assert(!b[i].l && b[i].r > .2f);
+    // Seek in the middle of the shortened overlap.
+    assert(processor_command(p, &(struct studio_command){.op = RESET_TRACK, .generation = 5}));
+    assert(processor_command(p, &arm));
+    fill(b, .3f, 0);
+    assert(!processor_run(p, b, &r));
+    for (int i = 0; i < STUDIO_BLOCK; i++) assert(b[i].l == .3f && !b[i].r);
+
+    arm.generation = 5;
+    assert(processor_command(p, &arm));
+    for (int n = 0; n < 900; ++n) {
+        fill(b, .2f, 0);
+        processor_run(p, b, &r);
+    }
+    // Source volume can lag the command. A muted marker must stay muted.
+    assert(processor_command(p, &(struct studio_command){.op = STREAM_GAIN, .gain = 0}));
+    fill(b, 0, .4f);
+    processor_run(p, b, &r);
+    assert(processor_command(p, &(struct studio_command){.op = STREAM_GAIN, .gain = 1}));
+    unsigned delay = 999;
+    for (int n = 0; n < 200; ++n) {
+        fill(b, 0, 0);
+        if (processor_run(p, b, &r)) delay = r.delay_ms;
+        for (int i = 0; i < STUDIO_BLOCK; i++) assert(!b[i].r);
+    }
+    assert(!delay); // Stall drained the lead. Resume without another gap.
+    fill(b, 0, .2f);
+    processor_run(p, b, &r);
+    assert(!b[0].l && b[0].r == .2f);
+    // Rebuild after the stall, then cancel the planned successor.
+    // The lead must drain once and stay at zero through further playback.
+    for (int n = 0; n < 500; n++) {
+        fill(b, 0, .2f);
+        if (processor_run(p, b, &r)) delay = r.delay_ms;
+    }
+    assert(delay > 100);
+    arm.ms = 0;
+    assert(processor_command(p, &arm));
+    for (int n = 0; n < 800; n++) {
+        fill(b, 0, .2f);
+        if (processor_run(p, b, &r)) delay = r.delay_ms;
+        if (n >= 600) assert(!delay);
+        for (int i = 0; i < STUDIO_BLOCK; i++) assert(!b[i].l && b[i].r == .2f);
+    }
+    processor_free(p);
+}
+
 int main(void) {
+    consecutive();
     crossfade();
     load_jitter(4, 0);
     load_jitter(10, 330); // 1.76 s of silence while B loads

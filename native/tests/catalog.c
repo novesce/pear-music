@@ -148,8 +148,11 @@ static void collections(void) {
     a.catalog_pending = false;
     catalog_open(&a,"favorites/playlists","Favorite playlists");
     deliver("playlists",0,"{\"data\":[{\"type\":\"library-playlists\",\"id\":\"p.good\","
-        "\"attributes\":{\"name\":\"Good\",\"inFavorites\":true}}]}");
-    assert(l->n==1 && !catalog_editable(&a,0));
+        "\"attributes\":{\"name\":\"Good\",\"inFavorites\":true,\"canEdit\":true}}]}");
+    assert(l->n==1 && !catalog_editable(&a,0) && !l->songs[0].playlist_editable);
+    assert(catalog_expand(&a, 0) && !a.playlist_editable);
+    deliver("playlists/p.good/tracks", 0, "{\"data\":[]}");
+    assert(!a.playlist_complete);
     catalog_open(&a,"editable","Your Apple playlists");
     deliver("editable",0,"{\"data\":[{\"type\":\"library-playlists\",\"id\":\"p.writable\","
         "\"attributes\":{\"name\":\"Saved\",\"canEdit\":true}},"
@@ -165,6 +168,7 @@ static void collections(void) {
     deliver("playlists/p.system/tracks",0,"{\"data\":[{\"type\":\"songs\",\"id\":\"101\","
         "\"attributes\":{\"name\":\"Favorite\"}}]}");
     assert(l->n==1 && l->songs[0].favorite && a.tabs[FAVORITES].n==1);
+    assert(!a.playlist_editable && !a.playlist_complete);
     catalog_open(&a,"favorites/songs","Favorite Songs");
     deliver("favorite-playlists",0,"{\"data\":[]}");
     deliver("songs",0,"{\"data\":[{\"type\":\"library-songs\",\"attributes\":{\"name\":\"Only\","
@@ -180,6 +184,18 @@ static void collections(void) {
     refresh(&a);
     deliver("playlists",300,"{\"data\":[],\"next\":\"?offset=250\"}");
     assert(!callback && !a.next_offset);
+    catalog_open(&a, "albums", "Albums");
+    deliver("albums", 0, "{\"data\":[{\"id\":\"l.1\",\"type\":\"library-albums\","
+                         "\"attributes\":{\"name\":\"First\"}}],\"next\":\"?offset=50\"}");
+    deliver("albums", 50, "{\"error\":\"unavailable\"}");
+    assert(!callback && l->n == 1 && a.next_offset == 50);
+    refresh(&a);
+    deliver("albums", 50, "{\"data\":[{\"id\":\"l.1\",\"type\":\"library-albums\","
+                          "\"attributes\":{\"name\":\"Overlap\",\"inFavorites\":true}},"
+                          "{\"id\":\"l.2\",\"type\":\"library-albums\",\"attributes\":{\"name\":\"Last\"}}],"
+                          "\"next\":\"https://invalid.example/?offset=100\"}");
+    assert(!callback && !a.next_offset && l->n == 2 && l->songs[0].favorite);
+    assert(!strcmp(l->songs[0].name, "First") && !strcmp(l->songs[1].name, "Last"));
     const char *routes[] = {"songs", "artists", "genres", "playlists/p.good/tracks"};
     for (unsigned k = 0; k < LEN(routes); ++k) {
         catalog_open(&a, routes[k], "Large library");
@@ -201,7 +217,8 @@ static void collections(void) {
             json_decref(reply);
         }
         assert(!callback && !a.next_offset && !a.getting_library);
-        assert(l->n == 1569 && !strcmp(l->songs[1568].id,"2568"));
+        assert(l->n == (k == 3 ? 1600 : 1569) && !strcmp(l->songs[l->n - 1].id,"2568"));
+        assert(!a.playlist_editable && !a.playlist_complete);
     }
 }
 static void favorite_flags(void) {
@@ -251,6 +268,92 @@ struct hub_reply {
     void (*done)(void *, json_t *);
     void *arg;
 };
+static const char playlists[] =
+    "{\"data\":[{\"type\":\"library-playlists\",\"id\":\"p.mine\","
+    "\"attributes\":{\"name\":\"Mine\",\"canEdit\":true}},"
+    "{\"type\":\"library-playlists\",\"id\":\"p.read\","
+    "\"attributes\":{\"name\":\"Read only\",\"canEdit\":false}},"
+    "{\"type\":\"library-playlists\",\"id\":\"p.unknown\","
+    "\"attributes\":{\"name\":\"Unknown\",\"canEdit\":\"true\"}}]}";
+static void playlist_access(void) {
+    lists_close(&a);
+    memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
+    browsing = true;
+    struct list *l = &a.tabs[LIBRARY];
+    const char *route = "playlists/p.mine/tracks";
+    const char *one = "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"First\"}}]}";
+    direct = true;
+    catalog_open(&a, "playlists", "Playlists");
+    deliver("playlists", 0, playlists);
+    assert(!l->songs[0].playlist_editable);
+    direct = false;
+    refresh(&a);
+    deliver("playlists", 0, playlists);
+    assert(l->n == 3 && l->songs[0].playlist_editable && !l->songs[1].playlist_editable &&
+           !l->songs[2].playlist_editable && !a.playlist_editable);
+    refresh(&a);
+    assert(!l->songs[0].playlist_editable);
+    deliver("playlists", 0, playlists);
+    assert(catalog_expand(&a, 0) && a.playlist_editable && !a.playlist_complete);
+    deliver(route, 0, "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"First\"}}],"
+                      "\"next\":\"?offset=1\"}");
+    assert(a.getting_library && !a.playlist_complete);
+    deliver(route, 1, "{\"data\":[{\"type\":\"library-songs\",\"attributes\":{\"name\":\"Repeat\","
+                      "\"playParams\":{\"catalogId\":\"11\"}}}]}");
+    assert(a.playlist_complete && a.playlist_editable && l->n == 2 &&
+           !strcmp(l->songs[0].id, l->songs[1].id) && !strcmp(l->songs[1].name, "Repeat"));
+
+    // Revalidating after an edit keeps permission but invalidates the old sequence.
+    ++a.library_generation;
+    refresh(&a);
+    assert(a.playlist_editable && !a.playlist_complete && l->n == 2);
+    deliver(route, 0, "{\"error\":\"failed\"}");
+    assert(!a.playlist_complete && l->n == 2);
+    refresh(&a);
+    deliver(route, 0, "{\"incomplete\":true,\"data\":[{\"type\":\"songs\",\"id\":\"9\","
+                      "\"attributes\":{\"name\":\"Nine\"}}],\"next\":\"?offset=1\"}");
+    deliver(route, 1, one);
+    assert(!a.playlist_complete && a.library_incomplete && l->n == 2);
+    refresh(&a);
+    deliver(route, 0, "{\"data\":[{\"type\":\"songs\",\"id\":\"11\",\"attributes\":{\"name\":\"First\"}},"
+                      "{\"type\":\"library-songs\",\"attributes\":{\"name\":\"No catalog ID\"}},"
+                      "{\"type\":\"library-albums\",\"id\":\"l.1\",\"attributes\":{\"name\":\"Wrong type\"}}]}");
+    assert(!a.playlist_complete && a.library_incomplete && l->n == 1);
+    refresh(&a);
+    deliver(route, 0, "{\"data\":[],\"next\":\"?offset=50\"}");
+    deliver(route, 50, one);
+    assert(!a.playlist_complete && a.library_incomplete);
+    refresh(&a);
+    deliver(route, 0, "{\"data\":[],\"next\":\"?offset=0\"}");
+    assert(!a.playlist_complete && a.library_incomplete);
+    refresh(&a);
+    deliver(route, 0, one);
+    assert(a.playlist_complete && !a.library_incomplete);
+
+    // Revisiting the same route must not adopt an older in-flight refresh.
+    refresh(&a);
+    struct hub_reply old = {callback, callback_arg};
+    callback = NULL;
+    catalog_open(&a, "playlists", "Playlists");
+    assert(!a.playlist_editable && !a.playlist_complete);
+    deliver("playlists", 0, playlists);
+    assert(catalog_expand(&a, 0) && callback && a.playlist_editable);
+    json_t *late = json_loads(one, 0, NULL);
+    old.done(old.arg, late);
+    json_decref(late);
+    assert(!l->n && !a.playlist_complete && a.getting_library);
+    ++a.snapshot_epoch;
+    deliver(route, 0, one);
+    assert(!l->n && !a.playlist_editable && !a.playlist_complete && !a.getting_library);
+
+    catalog_open(&a, "playlists", "Playlists");
+    deliver("playlists", 0, playlists);
+    assert(catalog_expand(&a, 0) && a.playlist_editable);
+    COPY(a.library_route, "playlists/p.read/tracks");
+    deliver(route, 0, one);
+    assert(!l->n && !a.playlist_editable && !a.playlist_complete && !a.getting_library);
+}
 static struct hub_reply replies[HUB_COUNT];
 bool firefox_editorial(struct firefox *ff, const char *name, void (*done)(void *, json_t *), void *arg) {
     assert(ff == a.ff);
@@ -299,6 +402,21 @@ static void snapshots(void) {
     assert(a.editorial);
     snapshots_open(&a,dir,"th");
     assert(a.snapshots);
+    json_t *preview = json_loads(playlists, 0, NULL);
+    snapshot_save(&a, "playlists", preview);
+    json_decref(preview);
+    assert(!disk_event());
+    snapshots_close(&a);
+    snapshots_open(&a,dir,"th");
+    catalog_open(&a, "playlists", "Playlists");
+    expect_page("playlists");
+    assert(a.tabs[LIBRARY].n == 3 && !a.tabs[LIBRARY].songs[0].playlist_editable);
+    struct hub_reply pending = {callback, callback_arg};
+    callback = NULL;
+    assert(catalog_expand(&a, 0) && !a.playlist_editable);
+    pending.done(pending.arg, NULL);
+    deliver("playlists/p.mine/tracks", 0, "{\"data\":[]}");
+    assert(!a.playlist_complete && !a.playlist_editable);
     editorial_load(&a,HUB_HOME,false);
     editorial_load(&a,HUB_HOME,false);
     editorial_load(&a,HUB_NEW,false);
@@ -380,6 +498,36 @@ static void snapshots(void) {
     assert(a.getting_library && a.tabs[LIBRARY].n==50 && !a.next_offset);
     printf("50 cached library rows ready in %.3f ms with refresh pending.\n",
            (end.tv_sec-start.tv_sec)*1e3+(end.tv_nsec-start.tv_nsec)*1e-6);
+    // A live chain can grow beyond the preview. The first four pages
+    // must restore in one disk read without skipping a live offset.
+    for (unsigned p = 0; p < 5; ++p) {
+        json_t *rows = json_object_get(full, "data");
+        for (unsigned j = 0; j < 50; ++j)
+            json_object_set_new(json_array_get(rows, j), "id", json_sprintf("%u", 100 + 50 * p + j));
+        if (p == 4) json_object_del(full, "next");
+        else json_object_set_new(full, "next", json_sprintf("?offset=%u", (p + 1) * 50));
+        char *encoded = json_dumps(full, JSON_COMPACT);
+        assert(encoded);
+        deliver("songs", 50 * p, encoded);
+        free(encoded);
+        if (!p) {
+            assert(!disk_event());
+            snapshot_library(&a, "songs", full, a.library_generation - 1, 50, 100);
+            snapshot_library(&a, "songs", full, a.library_generation, 100, 150);
+            assert(json_array_size(json_object_get(snapshot_get(&a, "songs"), "data")) == 50);
+        }
+    }
+    assert(!disk_event() && a.tabs[LIBRARY].n == 250 && !callback);
+    snapshots_close(&a);
+    snapshots_open(&a,dir,"th");
+    clock_gettime(CLOCK_MONOTONIC,&start);
+    catalog_open(&a,"songs","Songs");
+    expect_page("songs");
+    clock_gettime(CLOCK_MONOTONIC,&end);
+    assert(a.getting_library && a.tabs[LIBRARY].n == 200 && !a.next_offset && !requested_offset);
+    assert(!strcmp(a.tabs[LIBRARY].songs[199].id, "299"));
+    printf("200 cached library rows ready in %.3f ms with refresh pending.\n",
+           (end.tv_sec-start.tv_sec)*1e3+(end.tv_nsec-start.tv_nsec)*1e-6);
     deliver("songs",0,"{\"data\":[]}");
     assert(!disk_event() && !a.tabs[LIBRARY].n);
     json_decref(full);
@@ -390,7 +538,10 @@ static void snapshots(void) {
     snapshots_open(&a,dir,"th");
     assert(access("pages-v1/songs.json",F_OK));
     snapshot_save(&a,"songs",songs);
+    catalog_open(&a, "songs", "Songs");
     prefs.view.no_history=false;
+    deliver("songs", 0, "{\"data\":[{\"id\":\"333\",\"type\":\"songs\",\"attributes\":{\"name\":\"Private\"}}]}");
+    assert(a.tabs[LIBRARY].n == 1);
     assert(!snapshot_get(&a,"songs"));
     snapshot_save(&a,"songs",songs);
     assert(!disk_event());
@@ -466,7 +617,9 @@ int main(void) {
     received(&a, -2, 1, (const unsigned char *)"{\"results\":[]}", 14);
     assert(!a.play_first && !a.tabs[SEARCH].n);
     collections();
+    playlist_access();
     favorite_flags();
+    puts("Live playlist permissions, duplicate positions, incomplete refresh and stale replies passed.");
     puts("Favorite collections, editable playlists, sparse scans and playlist fallback passed.");
     puts("Public chart cold start, disk hit, stale refresh, region and account isolation passed.");
 }

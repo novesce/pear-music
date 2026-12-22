@@ -42,14 +42,17 @@ static int seconds(json_t *ms) {
     return d >= 1000 && d <= 86400000 ? (int)(d / 1000) : 0;
 }
 // A growing library gets an open-addressed index. Values are row + 1,
-// so zero-initialized slots are empty. Collections have no song ID.
+// so zero-initialized slots are empty. Collection IDs use distinct prefixes.
+static const char *row_key(const struct song *s) {
+    return *s->collection ? s->collection : s->id;
+}
 static int *id_slot(struct app *a, const char *id) {
     unsigned hash = 2166136261u;
     for (const unsigned char *p = (const unsigned char *)id; *p; ++p)
         hash = (hash ^ *p) * 16777619u;
     unsigned mask = a->library_slots - 1, i = hash & mask;
     while (a->library_ids[i] &&
-           strcmp(id, a->tabs[LIBRARY].songs[a->library_ids[i] - 1].id))
+           strcmp(id, row_key(&a->tabs[LIBRARY].songs[a->library_ids[i] - 1])))
         i = (i + 1) & mask;
     return &a->library_ids[i];
 }
@@ -67,17 +70,31 @@ static bool library_space(struct app *a, size_t count) {
             a->library_ids = table;
             a->library_slots = slots;
         } else memset(a->library_ids, 0, (size_t)slots * sizeof(int));
-        for (int i = 0; i < l->n; ++i)
-            if (*l->songs[i].id) *id_slot(a, l->songs[i].id) = i + 1;
+        for (int i = 0; i < l->n; ++i) {
+            const char *key = row_key(l->songs + i);
+            if (*key) *id_slot(a, key) = i + 1;
+        }
     }
     return true;
 }
 
+static bool playlist_tracks(const struct app *a) {
+    return a->library_kind == ALL_ROWS &&
+           (!strncmp(a->library_route, "playlists/p.", 12) ||
+            !strncmp(a->library_route, "catalog/playlists/pl.", 21));
+}
+static bool playlist_session(const struct app *a) {
+    // Edits are submitted through Firefox. Direct API reads can belong
+    // to another account, even when they describe the same playlist ID.
+    return !a->offline && !a->guest && !apple_api_enabled(a);
+}
 static struct song *add(struct app *a, struct list *l, const char *id, const char *name, const char *artist,
                         const char *art, int duration, bool favorite) {
     if (!song_id(id) || !*name) return NULL;
     int *slot = l == a->tabs + LIBRARY ? id_slot(a, id) : NULL;
-    if (slot && *slot) {
+    // A playlist is an ordered sequence. Repeated catalog IDs are distinct
+    // positions, including when two occurrences straddle a page boundary.
+    if (slot && *slot && !playlist_tracks(a)) {
         struct song *old = l->songs + *slot - 1;
         old->favorite |= favorite;
         return old;
@@ -288,14 +305,20 @@ static void fetch_library(struct app *a) {
     if (a->getting_library || a->offline) return;
     const char *route = library_key(a);
     unsigned offset = a->next_offset;
-    bool cacheable = !offset && a->library_kind == ALL_ROWS && !apple_api_enabled(a);
-    if (cacheable) catalog_cached(a, route);
+    bool cacheable = a->library_kind == ALL_ROWS && !apple_api_enabled(a) &&
+                     !a->guest && !(a->controls && a->controls->view.no_history);
+    if (!offset && cacheable) catalog_cached(a, route);
     struct library_fetch *slot = NULL;
     bool others = false;
     for (unsigned i = 0; i < LEN(a->library_reads); i++) {
         struct library_fetch *q = a->library_reads + i;
         if (!q->owner) { if (!slot) slot = q; continue; }
         others = true;
+        // Never promote a response from a previous visit into fresh edit
+        // rights or a verified track list for a newly opened playlist.
+        if (q->generation != a->library_generation &&
+            (!strcmp(route, "playlists") || !strcmp(route, "editable") ||
+             !strncmp(route, "playlists/", 10))) continue;
         if (q->epoch == a->snapshot_epoch && q->offset == offset && !strcmp(q->route,route) &&
             q->cacheable == cacheable) {
             q->generation = a->library_generation;
@@ -363,7 +386,8 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
     a->dirty = true;
     json_t *items=get(page,"data");
     if (!json_is_array(items)) {
-        COPY(a->status, a->tabs[LIBRARY].n ? "Showing saved library." : "Could not load Apple Library. Try Refresh.");
+        COPY(a->status, a->next_offset ? "Could not load the next page. Try Load more." :
+             a->tabs[LIBRARY].n ? "Showing saved library." : "Could not load Apple Library. Try Refresh.");
         return;
     }
     struct list *l = &a->tabs[LIBRARY];
@@ -379,11 +403,15 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
         return;
     }
     int previous=l->n;
+    bool tracks = playlist_tracks(a);
+    bool live_playlists = !cached && a->library_kind == ALL_ROWS &&
+                          !strcmp(a->library_route, "playlists") && playlist_session(a);
     json_t *item;
     size_t i;
     json_array_foreach(items,i,item) {
         json_t *d=get(item,"attributes");
         const char *type=str(item,"type"), *cid=str(item,"id");
+        if (tracks && strcmp(type, "songs") && strcmp(type, "library-songs")) continue;
         json_t *cat = !strcmp(type,"songs") ? item :
             json_array_get(get(get(get(item,"relationships"),"catalog"),"data"),0);
         json_t *related=get(cat,"attributes");
@@ -420,8 +448,16 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
         if (prefix) {
             if (!collection_id(cid,prefix)) continue;
             if (a->library_kind==FAVORITE_ROWS && strcmp(type+8,a->library_route)) continue;
+            bool editable = live_playlists && *prefix == 'p' && json_is_true(get(d, "canEdit"));
+            int *slot = id_slot(a, cid);
+            if (*slot) {
+                l->songs[*slot - 1].favorite |= fav;
+                l->songs[*slot - 1].playlist_editable &= editable;
+                continue;
+            }
             struct song *entry=&l->songs[l->n++];
-            *entry=(struct song){.favorite=fav};
+            *slot = l->n;
+            *entry=(struct song){.favorite=fav, .playlist_editable=editable};
             COPY(entry->collection,cid);
             if (*prefix == 'r' && song_id(id)) COPY(entry->artist_id, id);
             COPY(entry->name,name);
@@ -444,6 +480,18 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
     a->library_indexed = l->n;
     a->library_revision = ++l->revision;
     if (cached) return;
+    if (tracks) {
+        // A PUT replaces the entire sequence. Check the source projection,
+        // local filtering and offset continuity independently on every page.
+        json_t *filtered = get(page, "incomplete"), *cursor = get(page, "next");
+        if ((filtered && !json_is_false(filtered)) ||
+            (cursor && !json_is_null(cursor) && !next) ||
+            (unsigned)previous != a->next_offset ||
+            (size_t)(l->n - previous) != json_array_size(items) ||
+            (next && next != (unsigned)l->n) || (a->next_offset && previous == l->n))
+            a->library_incomplete = true;
+        a->playlist_complete = a->playlist_editable && !a->library_incomplete && !next;
+    }
     a->next_offset = next;
     // A valid page resets the empty-page watchdog. Keep exactly one
     // request outstanding and stop on navigation or non-advancing offsets.
@@ -452,7 +500,9 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
         fetch_library(a);
         return;
     }
-    if (a->library_incomplete)
+    if (tracks && a->library_incomplete)
+        COPY(a->status,"Some playlist tracks could not be loaded. Refresh before reordering.");
+    else if (a->library_incomplete)
         COPY(a->status,"Some favorite flags were unavailable. This list may be incomplete.");
     else if (a->library_kind==FAVORITE_ROWS && !strcmp(a->library_route,"songs"))
         COPY(a->status,"Showing favorites in Library Songs. Favorite Songs playlist unavailable.");
@@ -474,9 +524,12 @@ static void library_page(void *arg, json_t *page) {
     ((struct library_fetch *)arg)->owner = NULL;
     struct app *a = request.owner;
     bool current = request.generation == a->library_generation;
+    bool matches = request.epoch == a->snapshot_epoch && request.offset == a->next_offset &&
+                   !strcmp(request.route, library_key(a));
     if (request.epoch == a->snapshot_epoch && request.cacheable && !apple_api_enabled(a) &&
-        (current || strcmp(request.route,library_key(a))))
-        snapshot_save(a, request.route, page);
+        (current ? matches : (!request.offset && strcmp(request.route,library_key(a)))))
+        snapshot_library(a, request.route, page, request.generation, request.offset,
+                         next_page(page, request.offset));
     if (a->library_deferred) {
         a->library_deferred = a->getting_library = false;
         fetch_library(a);
@@ -484,6 +537,12 @@ static void library_page(void *arg, json_t *page) {
     }
     if (!current) return;
     a->getting_library = false;
+    if (!matches) {
+        a->playlist_editable = a->playlist_complete = false;
+        return;
+    }
+    if (a->playlist_editable && !playlist_session(a))
+        a->playlist_editable = a->playlist_complete = false;
     struct list *l = a->tabs + LIBRARY;
     int first = l->first, selected = l->selected;
     char status[sizeof a->status];
@@ -495,8 +554,10 @@ static void library_page(void *arg, json_t *page) {
         l->selected = selected < l->n ? selected : l->n - 1;
     }
 }
-void catalog_open(struct app *a, const char *route, const char *title) {
+static void open_library(struct app *a, const char *route, const char *title, bool editable) {
     ++a->library_generation;
+    a->playlist_editable = editable;
+    a->playlist_complete = false;
     a->getting_library = a->library_deferred = false;
     a->status[0] = 0;
     COPY(a->library_title, title);
@@ -549,6 +610,9 @@ void catalog_open(struct app *a, const char *route, const char *title) {
         return;
     }
     refresh(a);
+}
+void catalog_open(struct app *a, const char *route, const char *title) {
+    open_library(a, route, title, false);
 }
 // Album and artist pages come from the public catalog lookup, which needs
 // no account: a song's id gives its album and artist ids, and those give
@@ -776,13 +840,22 @@ bool catalog_expand(struct app *a, int i) {
         snprintf(route, sizeof route, "playlists/%s/tracks", s->collection);
     else
         snprintf(route, sizeof route, "albums/%s/tracks", s->collection);
-    catalog_open(a, route, s->name);
+    bool editable = s->playlist_editable && a->library_kind == ALL_ROWS &&
+                    !strcmp(a->library_route, "playlists") && collection_id(s->collection, "p.") &&
+                    playlist_session(a);
+    open_library(a, route, s->name, editable);
     return true;
 }
 
 void refresh(struct app *a) {
     char url[1280];
     a->dirty = true;
+    if (a->page == LIBRARY) {
+        a->playlist_complete = false;
+        if (a->library_kind != ALL_ROWS || strncmp(a->library_route, "playlists/p.", 12) ||
+            !playlist_session(a))
+            a->playlist_editable = false;
+    }
     if (a->offline) {
         COPY(a->status, "Offline mode");
         return;
@@ -790,6 +863,12 @@ void refresh(struct app *a) {
     if (a->page == LIBRARY) {
         if (!a->getting_library) {
             a->library_scan=0;
+            if (!a->next_offset) {
+                a->library_incomplete = false;
+                if (!strcmp(a->library_route, "playlists"))
+                    for (int i = 0; i < a->tabs[LIBRARY].n; ++i)
+                        a->tabs[LIBRARY].songs[i].playlist_editable = false;
+            }
             fetch_library(a);
         }
     } else if (a->page == TOP || a->page == DISCOVER) {
@@ -869,17 +948,7 @@ static bool cache_covers(const struct app *a) {
     return *a->cache == '/' && !a->guest && !a->offline && a->ring &&
            !(a->controls && a->controls->view.no_history);
 }
-static bool download_cover(struct app *a, struct art *slot) {
-    char url[880];
-    COPY(url, slot->url);
-    char *tail = strrchr(url, '/');
-    // The CDN rejects bare RSMA04 station templates with HTTP 400.
-    // Request the underlying square JPEG using the same public path.
-    if (tail && (strstr(tail, "{w}") || !strcmp(tail, "/100x100bb.jpg") ||
-                 !strcmp(tail, "/320x320AM.RSMA04.jpg")))
-        strcpy(tail, "/320x320bb.jpg");
-    return fetch(a, url, (int)(slot - a->covers), 0);
-}
+static bool download_cover(struct app *, struct art *);
 // One wakeup for all visible misses. Recheck visibility and account epoch
 // at redraw instead of retaining URLs or cache-slot pointers in the timer.
 static void cover_wakeup(struct app *a, unsigned ms) {
@@ -888,11 +957,24 @@ static void cover_wakeup(struct app *a, unsigned ms) {
 }
 static struct art *load_cover(struct app *a, const char *url, bool ahead) {
     if (a->offline || !cover_url(url)) return NULL;
+    // Key both caches by the JPEG actually requested. Chart, library and
+    // station templates can all name the same thumbnail.
+    char normalized[sizeof a->covers[0].url];
+    const char *tail = strrchr(url, '/');
+    if (strstr(tail, "{w}") || !strcmp(tail, "/100x100bb.jpg") ||
+        !strcmp(tail, "/320x320AM.RSMA04.jpg")) {
+        size_t prefix = tail - url;
+        if (prefix + sizeof "/320x320bb.jpg" > sizeof normalized) return NULL;
+        memcpy(normalized, url, prefix);
+        memcpy(normalized + prefix, "/320x320bb.jpg", sizeof "/320x320bb.jpg");
+        url = normalized;
+    } else if (strlen(url) >= sizeof normalized) return NULL;
     struct art *slot = NULL;
     unsigned pending = 0, speculative = 0;
+    unsigned epoch = a->snapshot_epoch;
     for (unsigned i = 0; i < ART; i++) {
         struct art *c = a->covers + i;
-        if (!strcmp(c->url, url)) {
+        if (c->epoch == epoch && !strcmp(c->url, url)) {
             if (!ahead) {
                 c->serial = ++a->clock;
                 c->ahead = false;
@@ -920,7 +1002,7 @@ static struct art *load_cover(struct app *a, const char *url, bool ahead) {
     if (!a->cover_area.base && !(a->cover_area = area_new((size_t)ART * COVER * COVER * 4, false)).base)
         return NULL;
     uint32_t *pixels = (uint32_t *)a->cover_area.base + (size_t)(slot - a->covers) * COVER * COVER;
-    *slot = (struct art){.pixels = pixels, .serial = ++a->clock, .epoch = a->snapshot_epoch,
+    *slot = (struct art){.pixels = pixels, .serial = ++a->clock, .epoch = epoch,
                          .pending = true, .ahead = ahead};
     COPY(slot->url, url);
     if (!cache_covers(a) || !art_lookup(a, slot)) slot->pending = download_cover(a, slot);
@@ -1013,6 +1095,7 @@ struct art_worker {
     _Atomic bool quit;
     uint32_t taken;          // completions the UI thread has applied
     bool running, armed, polling;
+    bool may_save[ART];      // UI only, set when a thumbnail transfer starts
     struct ring *ring;
     pthread_t thread;
     struct art_job jobs[ART_QUEUE];
@@ -1020,6 +1103,14 @@ struct art_worker {
     const _Atomic unsigned *epoch;
     char directory[PATH_MAX];
 };
+
+static bool download_cover(struct app *a, struct art *slot) {
+    int request = (int)(slot - a->covers);
+    // Cacheable requests already started the worker for disk lookup. A
+    // private download must stay private if history is enabled mid-flight.
+    if (a->artwork) a->artwork->may_save[request] = cache_covers(a);
+    return fetch(a, slot->url, request, 0);
+}
 
 static void *art_main(void *arg) {
     struct art_worker *w = arg;
@@ -1068,6 +1159,8 @@ static void *art_main(void *arg) {
 static void art_take(struct app *a) {
     struct art_worker *w = a->artwork;
     uint32_t done = atomic_load_explicit(&w->done, memory_order_acquire);
+    struct art *misses[ART_QUEUE];
+    unsigned count = 0;
     for (; w->taken != done; w->taken++) {
         const struct art_job *j = &w->jobs[w->taken % ART_QUEUE];
         if (j->render) {
@@ -1077,13 +1170,20 @@ static void art_take(struct app *a) {
         }
         if (!j->lookup) net_release(a, j->request);
         if (j->lookup && !j->ok && j->epoch == a->snapshot_epoch) {
-            struct art *c = a->covers + j->request;
-            c->pending = w->running && download_cover(a, c);
-            if (!c->pending && !c->ahead) a->dirty = true;
+            misses[count++] = a->covers + j->request;
             continue;
         }
         art_done(a, j->request, j->ok);
     }
+    // Release all decoded transfers first. A shelf of speculative misses
+    // must not consume the last free streams ahead of visible artwork.
+    for (unsigned ahead = 0; ahead < 2; ++ahead)
+        for (unsigned i = 0; i < count; ++i) {
+            struct art *c = misses[i];
+            if (c->ahead != ahead) continue;
+            c->pending = w->running && download_cover(a, c);
+            if (!c->pending && !ahead) a->dirty = true;
+        }
 }
 
 static void art_arm(struct app *a) {
@@ -1148,7 +1248,8 @@ bool art_queue(struct app *a, int request, const unsigned char *data, size_t len
     unsigned edge;
     uint32_t *dst = art_pixels(a, request, &edge);
     if (!dst) return false;
-    const struct art *c = request < ART && cache_covers(a) ? a->covers + request : NULL;
+    const struct art *c = request < ART && a->artwork && a->artwork->may_save[request] &&
+                          cache_covers(a) ? a->covers + request : NULL;
     return art_submit(a, (struct art_job){.src = data, .len = len, .dst = dst,
                                          .edge = edge, .request = request,
                                          .url = c ? c->url : NULL, .epoch = c ? c->epoch : 0});

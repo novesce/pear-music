@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "controls.h"
+#include "cover_cache.h"
 #include "lyrics.h"
 #include "room.h"
 #include "deeplink.h"
@@ -179,6 +180,11 @@ static bool begin(struct app *a, const char *url, int request, unsigned version,
         if (n->tasks[i].easy || n->tasks[i].held) return false;
     } else if (request >= 0) {
         unsigned limit = request < ART ? COVER_END : MAX_JOBS - 1;
+        // Prefer the two auxiliary buffers for lyrics and lookups so they
+        // don't take thumbnail streams while their own buffers sit idle.
+        if (request > ART)
+            for (unsigned j = COVER_END; j < limit; ++j)
+                if (!n->tasks[j].easy && !n->tasks[j].held) { i = j; break; }
         while (i < limit && (n->tasks[i].easy || n->tasks[i].held))
             i++;
         if (i == limit) return false;
@@ -317,6 +323,12 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
         curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &t);
         curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &code);
         bool ok = msg->data.result == CURLE_OK && code == 200;
+        unsigned cooldown = 0;
+        if (!ok && t->request >= 0 && t->request < ART) {
+            curl_off_t after = 0;
+            curl_easy_getinfo(t->easy, CURLINFO_RETRY_AFTER, &after);
+            cooldown = cover_cooldown(code, after);
+        }
         if (n->stats) {
             curl_off_t dns = 0, connected = 0, tls = 0, first = 0, total = 0;
             long opened = 0, http = 0;
@@ -362,8 +374,14 @@ void net_event(struct app *a, uint64_t tag, int res, bool more) {
                 t->held = false;
                 received(a, t->request, t->version, t->data, t->used);
             }
-        } else
+        } else {
             received(a, t->request, t->version, t->data, ok ? t->used : 0);
+            if (cooldown && *a->covers[t->request].url) {
+                struct art *c = &a->covers[t->request];
+                c->failures = 3;
+                c->retry_ns = monotonic_now_ns() + cooldown * 1000000000ULL;
+            }
+        }
     }
 }
 void net_release(struct app *a, int request) {

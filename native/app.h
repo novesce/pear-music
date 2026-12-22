@@ -147,7 +147,7 @@ struct song {
     char year[12], genre[40], artist_id[24];
     const char *path;
     int duration;
-    bool favorite, video, local_favorite, explicit_flag;
+    bool favorite, video, local_favorite, explicit_flag, playlist_editable;
 };
 // ART cover slots hold a whole chart, so scrolling back never downloads and
 // decodes a cover again. Their pixels fault in only as covers arrive.
@@ -295,7 +295,7 @@ struct app {
     struct song catalog_albums[40];
     unsigned library_kind;
     unsigned library_scan;
-    bool library_incomplete;
+    bool library_incomplete, playlist_editable, playlist_complete;
     bool dirty, progress_dirty, finished, playing, pending, typing, offline, have_song, native_test,
         guest, focused;
     bool remote, load_chart, load_search, auto_advance;

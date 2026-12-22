@@ -42,6 +42,8 @@ struct firefox *firefox_new(struct ring *, const char *data_root, const char *ma
 bool firefox_profile(const struct firefox *, char *path);
 bool firefox_forget_pages(struct firefox *);
 bool firefox_take_login(struct firefox *);
+struct playlist_change { char id[130], name[121]; };
+bool firefox_take_playlist(struct firefox *, struct playlist_change *);
 bool firefox_prepare(struct firefox *);
 void firefox_idle_policy(struct firefox *, bool quick);
 // Dolby Atmos songs as Apple's headphone mix, from the next song on.

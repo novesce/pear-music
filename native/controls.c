@@ -46,6 +46,7 @@ static void show(struct app *a, const char *s) {
 static void close_menu(struct app *a) {
     a->nhits = 0;
     a->controls->paste_page = PAGES;
+    if (a->controls->sheet == CLOUD_LIST) a->controls->cloud_count = 0;
     a->controls->sheet = HIDDEN;
     a->controls->editing = a->typing = false;
     a->dirty = true;
@@ -409,6 +410,8 @@ void open_menu(struct app *a, enum sheet type) {
     c->paste_page = PAGES;
     if (type != KEY_CAPTURE) c->view.shortcut_here = false;
     if (type != HIDDEN) a->mini = false;
+    if (c->sheet == CLOUD_LIST || (c->sheet == CLOUD_CONFIRM && type != CLOUD_CONFIRM))
+        c->cloud_count = 0;
     c->sheet = type;
     c->editing = a->typing = false;
     c->count = c->cursor = c->top = 0;
@@ -536,13 +539,7 @@ void open_menu(struct app *a, enum sheet type) {
         if (strncmp(c->target.id, "ra.", 3)) {
             button(a, ICON_PLUS, "Add to playlist", OPEN, ADD_LIST);
             if (a->page == PLAYLISTS) button(a, ICON_CLOSE, "Remove from playlist", REMOVE_TRACK, 0);
-            if (a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12)) {
-                button(a, ICON_MUSIC, "Rename Apple playlist", CLOUD_RENAME, 0);
-                if (c->row > 0) button(a, ICON_UP, "Move up in Apple playlist", CLOUD_MOVE_UP, 0);
-                if (c->row + 1 < a->tabs[LIBRARY].n)
-                    button(a, ICON_DOWN, "Move down in Apple playlist", CLOUD_MOVE_DOWN, 0);
-                button(a, ICON_CLOSE, "Remove from Apple playlist", CLOUD_REMOVE_TRACK, 0);
-            }
+            if (a->page == LIBRARY) cloud_menu(a, TRACK);
             if (!c->target.path) {
                 if (!c->target.video)
                     button(a, ICON_HEART,
@@ -601,8 +598,10 @@ void open_menu(struct app *a, enum sheet type) {
         button(a, ICON_CLOSE, "Delete playlist", DELETE, 0);
         break;
     case CLOUD_LIST:
-        text_entry(a, "New Apple playlist", "Private playlist name");
-        COPY(c->items[0].title, "Save queue songs to Apple Music");
+    case CLOUD_RENAME_LIST:
+    case CLOUD_CONFIRM:
+    case CLOUD_EDIT_CONFIRM:
+        cloud_menu(a, type);
         break;
     case REGIONS:
         COPY(c->title, "Catalog region");
@@ -1141,25 +1140,6 @@ static void formats(void *data, json_t *page) {
     }
     a->dirty = true;
 }
-static void export_playlist(struct app *a, const char *name) {
-    const struct list *q = &a->tabs[QUEUE];
-    json_t *songs = json_array();
-    if (!songs) return;
-    for (int i = 0; i < q->n; i++) {
-        const struct song *s = &q->songs[i];
-        if (!song_id(s->id) || s->video || json_array_append_new(songs, json_string(s->id))) {
-            show(a, "Use only Apple Music songs for this playlist");
-            json_decref(songs);
-            return;
-        }
-    }
-    if (!q->n || q->n > 100)
-        show(a, "Queue 1 to 100 Apple Music songs first");
-    else
-        show(a, firefox_playlist(a->ff, name, songs) ? "Creating a private Apple playlist…"
-                                                     : "Could not start Apple playlist request");
-    json_decref(songs);
-}
 static void submit(struct app *a, enum sheet sheet) {
     struct controls *c = a->controls;
     const char *s = c->input;
@@ -1219,28 +1199,6 @@ static void submit(struct app *a, enum sheet sheet) {
     case RENAME_LIST:
         playlist_rename(a, s);
         break;
-    case CLOUD_LIST:
-        export_playlist(a, s);
-        break;
-    case CLOUD_RENAME_LIST: {
-        char pid[130] = {0};
-        if (!strncmp(a->library_route, "playlists/p.", 12)) {
-            const char *p = a->library_route + 10;
-            const char *slash = strchr(p, '/');
-            size_t len = slash ? (size_t)(slash - p) : strlen(p);
-            if (len > 2 && len < sizeof pid) {
-                memcpy(pid, p, len);
-                pid[len] = 0;
-            }
-        }
-        if (pid[0] && firefox_playlist_rename(a->ff, pid, s)) {
-            COPY(a->library_title, s);
-            show(a, "Renaming Apple playlist…");
-        } else {
-            show(a, "Unable to rename this Apple playlist");
-        }
-        break;
-    }
     case SC_FILE:
         if (scrobble_import(a, c->service, s)) open_menu(a, SC_ACCOUNT);
         break;
@@ -1531,6 +1489,15 @@ void choose(struct app *a, int i) {
     enum sheet origin = c->sheet;
     int x = item.argument;
     if (item.op == TEXT_ONLY) return;
+    if (item.op == SUBMIT && (origin == CLOUD_LIST || origin == CLOUD_RENAME_LIST)) {
+        if (cloud_submit(a, origin))
+            close_menu(a);
+        else {
+            COPY(c->items[i].detail, a->status);
+            a->dirty = true;
+        }
+        return;
+    }
     // Keep the path editable on a validation error. The write completes
     // asynchronously, with its result shown back in the timestamp editor.
     if (origin == LYRIC_SAVE && item.op == SUBMIT) {
@@ -1886,6 +1853,7 @@ static void paste_text(struct app *a, const char *value) {
         memcpy(dst + used, value, n);
         dst[used + n] = 0;
         if (c->sheet == PALETTE) fill_commands(a);
+        if (c->sheet == CLOUD_LIST || c->sheet == CLOUD_RENAME_LIST) c->items[0].detail[0] = 0;
         a->dirty = true;
     }
 }
@@ -1923,9 +1891,10 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
         return true;
     }
     if (c->sheet != HIDDEN) {
-        if (key == XKB_KEY_Escape)
+        if (key == XKB_KEY_Escape) {
+            if (c->sheet == CLOUD_CONFIRM) c->cloud_count = 0;
             close_menu(a);
-        else if (key == XKB_KEY_Down || key == XKB_KEY_Up)
+        } else if (key == XKB_KEY_Down || key == XKB_KEY_Up)
             move_choice(a, key == XKB_KEY_Down ? 1 : -1);
         else if ((key == XKB_KEY_Left || key == XKB_KEY_Right) && sing_nudge(a, key == XKB_KEY_Right ? 5 : -5))
             a->dirty = true;
@@ -1941,6 +1910,7 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
                        len + strlen(utf8) < sizeof c->input)
                 strcpy(c->input + len, utf8);
             if (c->sheet == PALETTE) fill_commands(a);
+            if (c->sheet == CLOUD_LIST || c->sheet == CLOUD_RENAME_LIST) c->items[0].detail[0] = 0;
         }
         return true;
     }
@@ -1955,6 +1925,10 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
 void controls_update(struct app *a) {
     struct controls *c = a->controls;
     if (c->sheet == WELCOME && a->dirty) welcome_account(a);
+    if (c->sheet != CLOUD_LIST && c->cloud_count &&
+        (a->page != LIBRARY || a->library_kind != EDITABLE_ROWS ||
+         a->library_generation != c->cloud_generation || a->snapshot_epoch != c->cloud_epoch))
+        c->cloud_count = 0;
     if (!a->guest) {
         if (a->play_count != c->last_play) {
             c->mark = c->until = -1;

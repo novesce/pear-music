@@ -253,16 +253,6 @@ void panel_menu(struct app *a, enum sheet page) {
     case CIDER_COPY:
         preview(a);
         break;
-    case CLOUD_CONFIRM:
-        COPY(c->title, "Add to Apple playlist?");
-        COPY(c->hint, c->cloud_name);
-        button(a, ICON_LEFT, "Cancel", CLOUD_ABORT, 0);
-        snprintf(label, sizeof label, "Add %d song%s to this playlist", c->cloud_count,
-                 c->cloud_count == 1 ? "" : "s");
-        button(a, ICON_PLUS, label, CLOUD_ADD, 0);
-        for (int i = 0; i < c->cloud_count; i++)
-            button(a, ICON_MUSIC, c->cloud_titles[i], TEXT_ONLY, 0);
-        break;
     case GECKO_PANEL: {
         COPY(c->title, "Private Firefox");
         COPY(c->hint, *gecko_status(a) ? gecko_status(a) : "Nightly runs on demand for Apple Music.");
@@ -410,9 +400,6 @@ void panel_menu(struct app *a, enum sheet page) {
         break;
     case DISCORD_CID_EDIT:
         text_entry(a, "Discord Client ID", "Numeric Discord Application ID (empty for Pear default)");
-        break;
-    case CLOUD_RENAME_LIST:
-        text_entry(a, "Rename Apple playlist", "New private playlist name");
         break;
     case ROOM_RELAY_EDIT:
         text_entry(a, "Listening room relay URL",
@@ -693,49 +680,15 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         else
             COPY(a->status, "Listening room could not bind to this address");
         break;
-    case CLOUD_BEGIN: {
-        if (!a->ff || a->offline || a->getting_library) {
-            COPY(a->status, "Wait for Apple Music to connect");
-            break;
-        }
-        int count = x ? a->tabs[QUEUE].n : 1;
-        c->cloud_count = 0;
-        if (!count || count > 100) {
-            COPY(a->status, "Choose 1 to 100 Apple Music songs");
-            break;
-        }
-        for (int i = 0; i < count; i++) {
-            const struct song *song = x ? &a->tabs[QUEUE].songs[i] : &c->target;
-            if (!song_id(song->id) || song->video || song->path) {
-                COPY(a->status, "Only Apple Music catalog songs can be added");
-                return;
-            }
-            COPY(c->cloud_songs[i], song->id);
-            COPY(c->cloud_titles[i], song->name);
-        }
-        c->cloud_count = count;
-        catalog_open(a, "editable", "Choose an Apple playlist");
-        break;
-    }
+    case CLOUD_BEGIN:
     case CLOUD_ABORT:
-        c->cloud_count = 0;
+    case CLOUD_ADD:
+    case CLOUD_RENAME:
+    case CLOUD_REMOVE_TRACK:
+    case CLOUD_MOVE_UP:
+    case CLOUD_MOVE_DOWN:
+        cloud_action(a, origin, choice->op, x);
         break;
-    case CLOUD_ADD: {
-        if (!c->cloud_count || !a->ff || !catalog_editable(a, c->row) ||
-            strcmp(c->cloud_id, a->tabs[LIBRARY].songs[c->row].collection)) {
-            COPY(a->status, "Playlist changed. Choose the playlist again.");
-            break;
-        }
-        json_t *songs = json_array();
-        for (int i = 0; i < c->cloud_count; i++)
-            if (json_array_append_new(songs, json_string(c->cloud_songs[i]))) break;
-        bool ok = json_array_size(songs) == (size_t)c->cloud_count &&
-                  firefox_playlist_add(a->ff, c->cloud_id, songs);
-        json_decref(songs);
-        c->cloud_count = 0;
-        COPY(a->status, ok ? "Adding songs to Apple playlist…" : "Could not start playlist update.");
-        break;
-    }
     case STUDIO_PRESET:
         c->draft_impulse[0] = 0;
         memcpy(c->draft_bands, gains[x], sizeof c->draft_bands);
@@ -787,58 +740,6 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
             COPY(a->status, clipboard_copy(a, url) ? "Copied Apple Music link" : "Clipboard unavailable");
         else
             COPY(a->status, "No Apple Music link for this track");
-        break;
-    }
-    case CLOUD_RENAME:
-        open_menu(a, CLOUD_RENAME_LIST);
-        break;
-    case CLOUD_REMOVE_TRACK:
-    case CLOUD_MOVE_UP:
-    case CLOUD_MOVE_DOWN: {
-        char pid[130] = {0};
-        if (a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12)) {
-            const char *p = a->library_route + 10;
-            const char *slash = strchr(p, '/');
-            size_t len = slash ? (size_t)(slash - p) : strlen(p);
-            if (len > 2 && len < sizeof pid) {
-                memcpy(pid, p, len);
-                pid[len] = 0;
-            }
-        }
-        struct list *l = &a->tabs[LIBRARY];
-        if (!pid[0] || c->row < 0 || c->row >= l->n) {
-            COPY(a->status, "Open an editable Apple playlist first");
-            break;
-        }
-        if (choice->op == CLOUD_REMOVE_TRACK) {
-            const char *tid = l->songs[c->row].id;
-            if (firefox_playlist_remove(a->ff, pid, tid)) {
-                memmove(&l->songs[c->row], &l->songs[c->row + 1],
-                        (size_t)(l->n - c->row - 1) * sizeof l->songs[0]);
-                l->n--;
-                if (l->selected >= l->n && l->n > 0) l->selected = l->n - 1;
-                COPY(a->status, "Removing track from Apple playlist…");
-            } else {
-                COPY(a->status, "Sign in to Apple Music to remove tracks");
-            }
-        } else {
-            int other = choice->op == CLOUD_MOVE_UP ? c->row - 1 : c->row + 1;
-            if (other < 0 || other >= l->n) break;
-            struct song tmp = l->songs[c->row];
-            l->songs[c->row] = l->songs[other];
-            l->songs[other] = tmp;
-            l->selected = other;
-            json_t *ids = json_array();
-            bool ok = ids != NULL;
-            for (int i = 0; ok && i < l->n && i < 100; i++)
-                if (!l->songs[i].id[0] || json_array_append_new(ids, json_string(l->songs[i].id))) ok = false;
-            if (ok && firefox_playlist_reorder(a->ff, pid, ids))
-                COPY(a->status, "Updating Apple playlist order…");
-            else
-                COPY(a->status, "Unable to reorder Apple playlist tracks");
-            json_decref(ids);
-        }
-        a->dirty = true;
         break;
     }
     case SUGGEST_LESS:
@@ -1008,13 +909,312 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
     }
 }
 
+// A collection route alone cannot establish permission or completeness. In
+// particular, Favorite Songs also uses playlists/p.…/tracks.
+static bool cloud_online(const struct app *a) {
+    return a->ff && !a->offline && !a->guest;
+}
+static bool cloud_song(const struct song *s) {
+    return !s->video && !s->path && !*s->collection && song_id(s->id);
+}
+static bool cloud_playlist(const struct app *a, char *id) {
+    if (!cloud_online(a) || a->page != LIBRARY || a->library_kind != ALL_ROWS ||
+        !a->playlist_editable || a->getting_library || a->library_deferred ||
+        strncmp(a->library_route, "playlists/p.", 12)) return false;
+    const char *p = a->library_route + 10;
+    size_t n = strspn(p + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+    if (!n || n > 126 || strcmp(p + 2 + n, "/tracks")) return false;
+    memcpy(id, p, n + 2);
+    id[n + 2] = 0;
+    return true;
+}
+static bool cloud_capture(struct app *a) {
+    struct controls *c = a->controls;
+    if (!cloud_playlist(a, c->cloud_id)) return false;
+    COPY(c->cloud_name, a->library_title);
+    c->cloud_generation = a->library_generation;
+    c->cloud_revision = a->tabs[LIBRARY].revision;
+    c->cloud_epoch = a->snapshot_epoch;
+    return true;
+}
+static bool cloud_current(const struct app *a) {
+    const struct controls *c = a->controls;
+    char id[sizeof c->cloud_id];
+    return cloud_playlist(a, id) && !strcmp(c->cloud_id, id) &&
+           !strcmp(c->cloud_name, a->library_title) && c->cloud_epoch == a->snapshot_epoch &&
+           c->cloud_generation == a->library_generation && c->cloud_revision == a->tabs[LIBRARY].revision;
+}
+static bool cloud_row(const struct app *a) {
+    const struct list *l = &a->tabs[LIBRARY];
+    const struct controls *c = a->controls;
+    return c->row >= 0 && c->row < l->n && cloud_song(&l->songs[c->row]) &&
+           !strcmp(l->songs[c->row].id, c->target.id);
+}
+// PUT replaces every track. Never infer completeness from the visible row
+// count, or send a truncated prefix, including when an ID is unrepresentable.
+static bool cloud_orderable(const struct app *a) {
+    const struct list *l = &a->tabs[LIBRARY];
+    if (!a->playlist_complete || a->next_offset || a->library_incomplete ||
+        l->n < 2 || l->n > 100) return false;
+    for (int i = 0; i < l->n; i++) {
+        if (!cloud_song(&l->songs[i])) return false;
+        for (int j = 0; j < i; j++)
+            if (!strcmp(l->songs[i].id, l->songs[j].id)) return false;
+    }
+    return true;
+}
+static bool cloud_removable(const struct app *a) {
+    const struct list *l = &a->tabs[LIBRARY];
+    const struct controls *c = a->controls;
+    // Removal is by ID. An unloaded page might contain the same ID again.
+    if (!a->playlist_complete || a->next_offset || a->library_incomplete) return false;
+    for (int i = 0; i < l->n; i++)
+        if (i != c->row && !strcmp(l->songs[i].id, c->target.id)) return false;
+    return true;
+}
+static bool cloud_source(const struct app *a) {
+    const struct controls *c = a->controls;
+    const struct list *q = &a->tabs[QUEUE];
+    return cloud_online(a) && c->cloud_epoch == a->snapshot_epoch &&
+           c->cloud_count > 0 && c->cloud_count <= LIST_MAX &&
+           (c->cloud_queue ? q->revision == c->cloud_queue_revision && q->n == c->cloud_count
+                           : c->cloud_count == 1);
+}
+static bool cloud_prepare(struct app *a, bool queue) {
+    struct controls *c = a->controls;
+    const struct list *q = &a->tabs[QUEUE];
+    c->cloud_queue = queue;
+    c->cloud_epoch = a->snapshot_epoch;
+    c->cloud_queue_revision = q->revision;
+    c->cloud_count = queue ? q->n : 1;
+    if (!queue) c->cloud_song = c->target;
+    if (!cloud_online(a))
+        COPY(a->status, "Connect to Apple Music to edit playlists");
+    else if (!cloud_source(a))
+        COPY(a->status, "Queue Apple Music songs first");
+    else {
+        const struct song *songs = queue ? q->songs : &c->cloud_song;
+        for (int i = 0; i < c->cloud_count; ++i)
+            if (!cloud_song(&songs[i])) {
+                snprintf(a->status, sizeof a->status, "Track %d is not an Apple Music catalog song", i + 1);
+                c->cloud_count = 0;
+                return false;
+            }
+        return true;
+    }
+    c->cloud_count = 0;
+    return false;
+}
+// Creation and append hand the whole validated sequence to the batch writer.
+// Only reorder uses a swap, and the displayed list stays intact until refresh.
+static json_t *cloud_ids(const struct song *songs, int n, int row, int other) {
+    if (n < 1 || n > LIST_MAX) return NULL;
+    json_t *ids = json_array();
+    if (!ids) return NULL;
+    for (int i = 0; i < n; i++) {
+        const struct song *s = &songs[i == row ? other : i == other ? row : i];
+        if (!cloud_song(s) || json_array_append_new(ids, json_string(s->id))) {
+            json_decref(ids);
+            return NULL;
+        }
+    }
+    return ids;
+}
+static bool cloud_write(struct app *a, const char *name) {
+    struct controls *c = a->controls;
+    if (!cloud_source(a)) {
+        COPY(a->status, "Queue or account changed. Choose songs again.");
+        return false;
+    }
+    const struct song *songs = c->cloud_queue ? a->tabs[QUEUE].songs : &c->cloud_song;
+    json_t *ids = cloud_ids(songs, c->cloud_count, -1, -1);
+    bool ok = ids && (name ? firefox_playlist(a->ff, name, ids)
+                           : firefox_playlist_add(a->ff, c->cloud_id, ids));
+    json_decref(ids);
+    COPY(a->status, !ok ? "Could not start Apple playlist update" :
+                    name ? "Creating a private Apple playlist…" : "Adding songs to Apple playlist…");
+    return ok;
+}
+bool cloud_submit(struct app *a, enum sheet sheet) {
+    struct controls *c = a->controls;
+    const char *name = c->input;
+    if (strlen(name) > 120 || !name[strspn(name, " ")]) {
+        COPY(a->status, "Enter a playlist name of up to 120 bytes");
+        return false;
+    }
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
+        if (*p < 32 || *p == 127 || (*p == 0xc2 && p[1] >= 0x80 && p[1] <= 0x9f)) {
+            COPY(a->status, "Remove control characters from the name");
+            return false;
+        }
+    if (sheet == CLOUD_LIST) {
+        if (!cloud_write(a, name)) return false;
+        c->cloud_count = 0;
+        return true;
+    }
+    if (sheet != CLOUD_RENAME_LIST || !cloud_current(a))
+        COPY(a->status, "Playlist changed. Open it again.");
+    else if (!strcmp(c->cloud_name, name))
+        COPY(a->status, "Enter a different name");
+    else if (!firefox_playlist_rename(a->ff, c->cloud_id, name))
+        COPY(a->status, "Could not start playlist rename. Try again.");
+    else {
+        COPY(a->status, "Renaming Apple playlist…");
+        return true;
+    }
+    return false;
+}
+void cloud_menu(struct app *a, enum sheet type) {
+    struct controls *c = a->controls;
+    const struct list *l = &a->tabs[LIBRARY];
+    char label[96];
+    if (type == TRACK) {
+        if (!cloud_capture(a) || !cloud_row(a)) return;
+        button(a, ICON_MUSIC, "Rename Apple playlist", CLOUD_RENAME, 0);
+        if (cloud_orderable(a)) {
+            if (c->row > 0) button(a, ICON_UP, "Move up in Apple playlist", CLOUD_MOVE_UP, 0);
+            if (c->row + 1 < l->n) button(a, ICON_DOWN, "Move down in Apple playlist", CLOUD_MOVE_DOWN, 0);
+        } else if (l->n > 1)
+            option(a, ICON_LIST, "Reorder unavailable", l->n > 100 ? "100 tracks maximum" :
+                   "Needs a complete track list", TEXT_ONLY, 0);
+        if (cloud_removable(a))
+            button(a, ICON_CLOSE, "Remove from Apple playlist", CLOUD_REMOVE_TRACK, 0);
+        return;
+    }
+    if (type == CLOUD_LIST || type == CLOUD_RENAME_LIST) {
+        if (type == CLOUD_LIST && cloud_prepare(a, true)) {
+            text_entry(a, "New Apple playlist", "Private playlist name");
+            snprintf(label, sizeof label, "Create with %d song%s", c->cloud_count, c->cloud_count == 1 ? "" : "s");
+            COPY(c->items[0].title, label);
+        } else if (type == CLOUD_RENAME_LIST && cloud_capture(a)) {
+            text_entry(a, "Rename Apple playlist", "New playlist name");
+            COPY(c->input, c->cloud_name);
+            COPY(c->items[0].title, "Rename playlist");
+        } else {
+            COPY(c->title, "Apple playlist unavailable");
+            COPY(c->hint, type == CLOUD_LIST ? a->status : "Open an editable Apple playlist first.");
+            button(a, ICON_LEFT, "Close", CLOUD_ABORT, 0);
+        }
+        return;
+    }
+
+    COPY(c->hint, c->cloud_name);
+    button(a, ICON_LEFT, "Cancel", CLOUD_ABORT, 0);
+    if (type == CLOUD_CONFIRM) {
+        COPY(c->title, "Add to Apple playlist?");
+        if (!cloud_source(a)) {
+            COPY(c->hint, "Queue or account changed. Choose songs again.");
+            return;
+        }
+        snprintf(label, sizeof label, "Add %d song%s to this playlist", c->cloud_count,
+                 c->cloud_count == 1 ? "" : "s");
+        button(a, ICON_PLUS, label, CLOUD_ADD, 0);
+        const struct song *songs = c->cloud_queue ? a->tabs[QUEUE].songs : &c->cloud_song;
+        int shown = c->cloud_count > 100 ? 100 : c->cloud_count;
+        for (int i = 0; i < shown; i++)
+            option(a, ICON_MUSIC, songs[i].name, songs[i].artist, TEXT_ONLY, 0);
+        if (shown < c->cloud_count) {
+            snprintf(label, sizeof label, "And %d more from the queue", c->cloud_count - shown);
+            button(a, ICON_QUEUE, label, TEXT_ONLY, 0);
+        }
+    } else {
+        bool remove = c->cloud_op == CLOUD_REMOVE_TRACK;
+        bool up = c->cloud_op == CLOUD_MOVE_UP;
+        COPY(c->title, remove ? "Remove from Apple playlist?" : "Change Apple playlist order?");
+        if (remove) {
+            button(a, ICON_CLOSE, "Remove from this playlist only", CLOUD_REMOVE_TRACK, 0);
+            if (!a->playlist_complete || a->library_incomplete || a->next_offset)
+                button(a, ICON_LIST, "Repeated entries may also be removed", TEXT_ONLY, 0);
+        } else {
+            snprintf(label, sizeof label, "Move track %d to position %d of %d", c->row + 1,
+                     c->row + (up ? 0 : 2), l->n);
+            button(a, up ? ICON_UP : ICON_DOWN, label, c->cloud_op, 0);
+        }
+        option(a, ICON_MUSIC, c->target.name, c->target.artist, TEXT_ONLY, 0);
+    }
+}
+
 bool cloud_pick(struct app *a, int index) {
     struct controls *c = a->controls;
-    if (!c->cloud_count || a->page != LIBRARY || !catalog_editable(a, index)) return false;
+    if (!c->cloud_count || a->page != LIBRARY || a->library_kind != EDITABLE_ROWS) return false;
+    if (!catalog_editable(a, index)) {
+        COPY(a->status, "Wait for editable playlists to load");
+        a->dirty = true;
+        return true;
+    }
+    if (!cloud_source(a) || c->cloud_generation != a->library_generation) {
+        COPY(a->status, "Queue or account changed. Choose songs again.");
+        c->cloud_count = 0;
+        a->dirty = true;
+        return true;
+    }
     const struct song *list = a->tabs[LIBRARY].songs + index;
     c->row = index;
+    c->cloud_revision = a->tabs[LIBRARY].revision;
     COPY(c->cloud_id, list->collection);
     COPY(c->cloud_name, list->name);
     open_menu(a, CLOUD_CONFIRM);
     return true;
+}
+void cloud_action(struct app *a, enum sheet origin, int op, int argument) {
+    struct controls *c = a->controls;
+    const struct list *l = &a->tabs[LIBRARY];
+    if (op == CLOUD_BEGIN) {
+        c->cloud_count = 0;
+        if (a->getting_library) {
+            COPY(a->status, "Wait for Apple Music to finish loading");
+            return;
+        }
+        if (!cloud_prepare(a, argument != 0)) return;
+        catalog_open(a, "editable", "Choose an Apple playlist");
+        c->cloud_generation = a->library_generation;
+        return;
+    }
+    if (op == CLOUD_ABORT) {
+        c->cloud_count = 0;
+        c->cloud_op = 0;
+        return;
+    }
+    if (op == CLOUD_ADD) {
+        if (origin != CLOUD_CONFIRM || a->page != LIBRARY ||
+            c->cloud_generation != a->library_generation || c->cloud_revision != l->revision ||
+            !catalog_editable(a, c->row) || strcmp(c->cloud_id, l->songs[c->row].collection) ||
+            strcmp(c->cloud_name, l->songs[c->row].name))
+            COPY(a->status, "Playlist changed. Choose the playlist again.");
+        else
+            cloud_write(a, NULL);
+        c->cloud_count = 0;
+        return;
+    }
+    if (!cloud_current(a) || !cloud_row(a)) {
+        COPY(a->status, "Playlist changed. Choose the track again.");
+        return;
+    }
+    if (op == CLOUD_RENAME && origin == TRACK) {
+        open_menu(a, CLOUD_RENAME_LIST);
+        return;
+    }
+    int other = c->row + (op == CLOUD_MOVE_UP ? -1 : 1);
+    bool remove = op == CLOUD_REMOVE_TRACK;
+    bool move = op == CLOUD_MOVE_UP || op == CLOUD_MOVE_DOWN;
+    if (remove ? !cloud_removable(a) : (!move || other < 0 || other >= l->n || !cloud_orderable(a))) {
+        COPY(a->status, "Cannot safely edit these tracks. Refresh the playlist.");
+        return;
+    }
+    if (origin == TRACK) {
+        c->cloud_op = op;
+        open_menu(a, CLOUD_EDIT_CONFIRM);
+        return;
+    }
+    if (origin != CLOUD_EDIT_CONFIRM || c->cloud_op != op) return;
+    c->cloud_op = 0;
+    if (remove) {
+        COPY(a->status, firefox_playlist_remove(a->ff, c->cloud_id, c->target.id)
+             ? "Removing track from Apple playlist…" : "Could not start playlist removal");
+    } else {
+        json_t *ids = cloud_ids(l->songs, l->n, c->row, other);
+        bool ok = ids && firefox_playlist_reorder(a->ff, c->cloud_id, ids);
+        json_decref(ids);
+        COPY(a->status, ok ? "Updating Apple playlist order…" : "Could not start playlist reorder");
+    }
 }

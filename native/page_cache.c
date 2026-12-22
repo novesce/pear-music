@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Small, private first-page projections. All disk transfers share the app's
+// Small, private display projections. All disk transfers share the app's
 // io_uring. A late read cannot replace a network reply or undo Clear Cache.
 #include "app.h"
 #include "page_cache.h"
@@ -16,11 +16,12 @@
 static const char *const keys[] = {"home",   "new",     "radio",     "concerts",      "songs",
                                    "albums", "artists", "playlists", "recently-added"};
 _Static_assert(LEN(keys) <= SNAPSHOT_END - SNAPSHOT_FIRST, "snapshot ring tags");
-enum { LIMIT = 512 * 1024, MAX_AGE = 7 * 86400 };
+enum { LIMIT = 512 * 1024, MAX_AGE = 7 * 86400, PAGE_ROWS = 50, PREVIEW_PAGES = 4 };
 struct entry {
     json_t *value;
     bool tried, reading, writing, dirty;
     unsigned epoch, bytes;
+    unsigned generation, expected, pages;
     char tmp[PATH_MAX];
     char *buffer;
 };
@@ -83,6 +84,7 @@ void snapshots_clear(struct app *a) {
             struct entry *e = s->entries + i;
             json_decref(e->value);
             e->value = NULL;
+            e->pages = e->expected = 0;
             e->dirty = false;
             e->tried = true;
         }
@@ -118,9 +120,9 @@ static bool owner_key(struct page_store *s, char id[80]) {
     snprintf(id, 80, "%ju-%ju-%s", (uintmax_t)st.st_dev, (uintmax_t)st.st_ino, s->region);
     return true;
 }
-static bool shape(int i, json_t *page) {
+static bool shape(int i, json_t *page, unsigned pages) {
     json_t *rows = json_object_get(page, i < 4 ? "shelves" : "data");
-    return json_is_array(rows) && json_array_size(rows) <= (i < 4 ? 14 : 50);
+    return json_is_array(rows) && json_array_size(rows) <= (i < 4 ? 14 : pages * PAGE_ROWS);
 }
 json_t *snapshot_get(struct app *a, const char *key) {
     int i = index_for(key);
@@ -135,14 +137,16 @@ json_t *snapshot_get(struct app *a, const char *key) {
         st.st_uid != getuid() || (st.st_mode & 0077) || st.st_size <= 0 || st.st_size > LIMIT)
         return NULL;
     e->epoch = a->snapshot_epoch;
-    e->buffer = malloc(LIMIT);
+    e->bytes = (unsigned)st.st_size;
+    e->buffer = malloc(e->bytes);
     if (e->buffer) {
-        e->reading = ring_read_file(a->ring, path, e->buffer, LIMIT, SNAPSHOT_FIRST + i);
+        e->reading = ring_read_file(a->ring, path, e->buffer, e->bytes, SNAPSHOT_FIRST + i);
         if (!e->reading) {
             free(e->buffer);
             e->buffer = NULL;
         }
     }
+    e->tried = e->reading;
     return NULL;
 }
 static void write_page(struct app *a, int i) {
@@ -169,17 +173,48 @@ static void write_page(struct app *a, int i) {
         e->buffer = NULL;
     }
 }
+void snapshot_library(struct app *a, const char *key, json_t *page, unsigned generation,
+                      unsigned offset, unsigned next) {
+    int i = index_for(key);
+    if (i < 4 || !allowed(a) || !shape(i, page, 1)) return;
+    struct entry *e = a->snapshots->entries + i;
+    // Only extend a contiguous chain from this live request. Disk previews
+    // never supply offsets or become the base of a later network refresh.
+    json_t *rows = json_object_get(page, "data");
+    if (offset) {
+        if (!e->pages || e->pages >= PREVIEW_PAGES || e->generation != generation ||
+            e->expected != offset || json_array_extend(json_object_get(e->value, "data"), rows))
+            return;
+    } else {
+        // Give the preview its own array. Appending must not mutate the reply.
+        json_t *copy = json_pack("{s:o}", "data", json_copy(rows));
+        if (!copy) return;
+        json_decref(e->value);
+        e->value = copy;
+        e->generation = generation;
+        e->pages = 0;
+    }
+    e->expected = next;
+    e->tried = true;
+    // Publish page one immediately, then checkpoint the end of the preview.
+    // An outstanding write owns its serialized bytes until completion.
+    ++e->pages;
+    if (e->pages == 1 || !next || e->pages == PREVIEW_PAGES) {
+        e->dirty = true;
+        write_page(a, i);
+    }
+}
 void snapshot_save(struct app *a, const char *key, json_t *page) {
     int i = index_for(key);
-    if (i < 0 || !allowed(a) || !shape(i, page)) return;
+    if (i >= 4) {
+        snapshot_library(a, key, page, 0, 0, 0);
+        return;
+    }
+    if (i < 0 || !allowed(a) || !shape(i, page, 1)) return;
     struct entry *e = a->snapshots->entries + i;
-    // Only Session.js's display projection reaches this boundary. Exclude
-    // all envelope fields (headers, errors, unrelated response properties).
-    const char *field = i < 4 ? "shelves" : "data";
-    json_t *copy = json_pack("{s:O}", field, json_object_get(page, field));
+    // Exclude envelope fields (headers, errors, unrelated response properties).
+    json_t *copy = json_pack("{s:O}", "shelves", json_object_get(page, "shelves"));
     if (!copy) return;
-    if (i >= 4 && json_is_string(json_object_get(page, "next")))
-        json_object_set(copy, "next", json_object_get(page, "next"));
     json_decref(e->value);
     e->value = copy;
     e->tried = e->dirty = true;
@@ -200,7 +235,7 @@ const char *snapshot_event(struct app *a, unsigned tag, int result) {
             unlink(e->tmp);
     } else if (e->reading) {
         e->reading = false;
-        if (current && result > 0 && result <= LIMIT) {
+        if (current && result == (int)e->bytes) {
             json_t *doc = json_loadb(e->buffer, result, JSON_REJECT_DUPLICATES, NULL);
             json_t *page = json_object_get(doc, "page");
             const char *scope = json_string_value(json_object_get(doc, "scope"));
@@ -208,7 +243,7 @@ const char *snapshot_event(struct app *a, unsigned tag, int result) {
             double age = difftime(time(NULL), (time_t)json_integer_value(json_object_get(doc, "saved")));
             char id[80];
             if (scope && key && !strcmp(key, keys[i]) && owner_key(s, id) && !strcmp(scope, id) &&
-                age >= 0 && age <= MAX_AGE && shape(i, page)) {
+                age >= 0 && age <= MAX_AGE && shape(i, page, PREVIEW_PAGES)) {
                 e->value = json_incref(page);
                 loaded = keys[i];
             }

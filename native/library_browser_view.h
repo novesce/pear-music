@@ -6,7 +6,7 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
     const int *group = l->work;
     int n = a->ui->library.groups;
     int w = end - x, cy = BAR + 21, top = BAR + 53, stride = artists ? 56 : 40;
-    int height = bottom - top, field = w - 82;
+    int height = bottom - top, field = w - (b->narrow ? 46 : 82);
     box(a, end, BAR, 1, bottom - BAR, 0, RULE_SOFT);
     rule_h(a, x, top - 6, w, RULE_SOFT);
     tool(a, x + 17, cy, ICON_RELOAD, a->getting_library ? LIME : GRAY, REFRESH, 0);
@@ -18,7 +18,7 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
                   *b->filter ? b->filter : b->editing ? "" : "Search", false);
     if (b->editing) box(a, x + 64 + clamp(tw, 0, space), cy - 8, 1, 16, 0, LIME);
     reg(a, x + 38, cy - 15, field, 30, BROWSE_SEARCH, 0);
-    if (*b->filter) tool(a, end - 58, cy, ICON_CLOSE, GRAY, BROWSE_SEARCH, 1);
+    if (*b->filter) tool(a, x + 38 + field - 15, cy, ICON_CLOSE, GRAY, BROWSE_SEARCH, 1);
     if (!b->narrow) tool(a, end - 22, cy, ICON_LIST, GRAY, BROWSE_LIST, 0);
     b->limit = clamp(n * stride - height, 0, LIST_MAX * stride);
     b->offset = clamp(b->offset, 0, b->limit);
@@ -36,8 +36,13 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
         text(a, tx, y + stride / 2 + 5, end - tx - 18, 14, WHITE, browser_name(a, s), selected);
         reg(a, x, y, w - 5, stride, BROWSE_PICK, i);
     }
-    if (!n) text(a, x + 10, top + 27, w - 20, 13, GRAY,
-                 *b->filter ? "No matches" : a->getting_library ? "Loading…" : "No songs", false);
+    if (!n) {
+        const char *msg = a->getting_library ? "Loading…" : *b->filter ? "No matches" :
+                          artists ? "No artists yet" : "No genres yet";
+        text(a, x + 10, top + 27, w - 20, 14, GRAY, msg, false);
+        if (*b->filter && !a->getting_library)
+            pill(a, x + 10, top + 43, 114, "Clear search", BROWSE_SEARCH, 1);
+    }
     if (b->limit) thumb_bar(a, end - 4, top, height, clamp(height * height / (n * stride), 20, height),
                             b->offset, b->limit, 2, GRAY);
     a->ui->clip_top = a->ui->clip_bottom = 0;
@@ -83,8 +88,9 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     int w = end - x, mid = x + w / 2;
     int n = cache->count;
     if (!n) {
-        const char *msg = a->getting_library && !l->n ? "Loading Apple Library…" :
+        const char *msg = a->getting_library && !l->n ? "Loading your library…" :
             !l->n && *a->status ? a->status : !l->n ? "No songs in your library" :
+            *b->filter && !cache->groups ? "Try a different search" :
             artists ? "Select an artist" : "Select a genre";
         int len = clamp(measure(a, msg, msg + strlen(msg), 14), 0, w - 10);
         text(a, mid - len / 2, (bottom + BAR) / 2 + 5, w - 5, 14, GRAY, msg, false);
@@ -93,7 +99,9 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     }
     int count = cache->albums;
     bool stacked = w < 590;
-    int cy = BAR + (stacked ? 62 : clamp((bottom - BAR) / 7, 64, 118));
+    bool short_view = bottom - BAR < 480;
+    int cy = BAR + (short_view && !b->collapsed && !narrow ? 32 :
+                    stacked ? 62 : clamp((bottom - BAR) / 7, 64, 118));
     bool star = artists && b->favorite_known && *b->artist_id;
     int space = stacked ? w - (star ? 148 : 118) : w / 2 - 116;
     bool link = artists && song_id(l->songs[songs[0]].id) && !a->offline;
@@ -115,7 +123,8 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     int top = cy + (stacked ? 84 : 54);
     int height = bottom - 38 - top;
     if (height < 20) return;
-    int cols = clamp((w + 18) / 198, 1, count), size = clamp((w + 18) / cols - 18, 1, 200);
+    int cols = clamp((w + 18) / (stacked ? 174 : 198), 1, count);
+    int size = clamp((w + 18) / cols - 18, 1, 200);
     int stride = b->songs ? (a->controls->view.compact ? 48 : 60) : size + 67;
     int rows = b->songs ? n : (count + cols - 1) / cols;
     int max = clamp(rows * stride - height, 0, LIST_MAX * stride);
@@ -141,7 +150,7 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
             art_rounded(a, s, left, y, size, 11, idx);
             text(a, left, y + size + 22, size, 14, WHITE, *s->album ? s->album : s->name, false);
             char sub[240];
-            snprintf(sub, sizeof sub, "%s%s%.4s", s->artist, *s->year ? " · " : "", s->year);
+            snprintf(sub, sizeof sub, "%s%s%.4s", s->artist, *s->artist && *s->year ? " · " : "", s->year);
             text(a, left, y + size + 40, size, 12, GRAY, sub, false);
             feedback(a, open, data, left, y, size, size + 44, 11);
             reg(a, left, y, size, size + 44, open, data);

@@ -270,11 +270,16 @@ void studio_update(struct app *a) {
     if (active != s->active) {
         s->active = active;
         if (!send_command(a, &(struct studio_command){.op = ACTIVE, .apple = active})) return;
-        // Preserve the unread tail on Apple Music pause only. Seeks and
-        // stops explicitly reset it, and other routes keep their old reset.
-        if (!active && !(song && a->local.automix.enabled && a->local.automix.apple) &&
-            !send_command(a, &(struct studio_command){.op = RESET_TRACK, .generation = s->generation}))
-            return;
+        // Only a real pause may retain the unread tail. A cancelled or
+        // failed load never started, and an ended song cannot be resumed.
+        bool paused = song && a->started && !firefox_state(a->ff)->ended &&
+                      a->local.automix.enabled && a->local.automix.apple;
+        if (!active && !paused) {
+            s->armed = -1;
+            a->studio_delay_ms = 0;
+            if (!send_command(a, &(struct studio_command){
+                    .op = RESET_TRACK, .generation = ++s->generation})) return;
+        }
     }
     if (song && a->playing && !a->pending && a->started) {
         int ms = a->duration > 0 ? planned_fade(a) : 0;

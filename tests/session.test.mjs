@@ -196,7 +196,25 @@ test('library membership, adding a track and private playlist writes preserve ex
     }
     kit.reply = {response:{status:204}};
     assert.equal((await send('POST',playlists+'/p.x/tracks',JSON.stringify(tracks))).ok,true);
+    assert.equal(calls.at(-1).options.method, 'POST');
     assert.deepEqual(JSON.parse(calls.at(-1).options.fetchOptions.body),tracks);
+});
+
+test('indicate filtered playlist rows before a client can replace the full track sequence', async () => {
+    const {send,kit} = fixture();
+    kit.reply = {data:{data:[{type:'songs',id:'11'},{type:'unsupported',id:'bad'}]}};
+    const reply = await send('GET',playlists+'/p.x/tracks'+page);
+    assert.equal(reply.data.incomplete, true);
+    assert.equal(reply.data.data.length, 1);
+});
+
+test('a creation receipt must identify exactly one library playlist before any append', async () => {
+    const {send,kit} = fixture();
+    const row = {type:'library-playlists',id:'p.x'};
+    for (const data of [[],[row,row],[{...row,id:'p.x/tracks'}],[{...row,type:'songs'}]]) {
+        kit.reply = {response:{status:201},data:{data}};
+        assert.equal((await send('POST',playlists,JSON.stringify(privateList))).ok,false);
+    }
 });
 
 test('malformed inputs never reach MusicKit and cannot broaden writes', async () => {
@@ -209,6 +227,7 @@ test('malformed inputs never reach MusicKit and cannot broaden writes', async ()
         ['DELETE',library+'?ids%5Bsongs%5D=1'],['POST',library+'?ids%5Bplaylists%5D=1'],
         ['POST',playlists,'{'],['POST',playlists,JSON.stringify({attributes:{name:'Public',isPublic:true}})],
         ['POST',playlists,JSON.stringify({...privateList,extra:'no'})],
+        ['POST',playlists+'/p.x/tracks',JSON.stringify({data:Array(101).fill({type:'songs',id:'1'})})],
         ['POST',playlists+'/p.x/tracks',JSON.stringify({data:[]})],
         ['POST',playlists+'/p.x/tracks',JSON.stringify({data:[{type:'songs',id:'11',extra:'no'}]})],
         ['POST',playlists+'/p.x/tracks',JSON.stringify({data:[{type:'songs',id:'x'}]})]

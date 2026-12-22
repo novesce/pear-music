@@ -15,6 +15,13 @@
 #define CACHE_NAME "covers-v1"
 // Millisecond timestamps keep bursts of downloads in insertion order.
 #define MAX_AGE_MS (7LL * 86400000)
+unsigned cover_cooldown(long status, int64_t retry_after) {
+    if ((status == 429 || status == 503) && retry_after > 0)
+        return retry_after > 86400 ? 86400 : (unsigned)retry_after;
+    if (status == 429) return 30;
+    if (status >= 400 && status < 500 && status != 408 && status != 425) return 300;
+    return 0;
+}
 static int64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);

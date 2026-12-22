@@ -21,3 +21,5 @@ void cover_store_clear(const char *dir);
 void cover_store_hint(struct cover_store *, const char *url);
 size_t cover_store_read(struct cover_store *, const char *url);
 void cover_store_save(struct cover_store *, const char *url, const unsigned char *data, size_t len);
+// Nonzero means defer until a later user redraw, without automatic retries.
+unsigned cover_cooldown(long status, int64_t retry_after);

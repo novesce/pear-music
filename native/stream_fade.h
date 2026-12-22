@@ -16,8 +16,8 @@ struct stream_fade {
     struct mix_frame ring[FADE_RING];
     float gain, levels[FADE_RING / STUDIO_BLOCK];
     struct {
-        unsigned write, history, delay, goal, quiet;
-        double credit, stretch;
+        unsigned write, history, delay, goal, quiet, silent;
+        double credit, stretch, restart;
         unsigned read, left, limit, length, mixed;
         bool incoming;
     } s;
@@ -33,13 +33,14 @@ static void fade_arm(struct stream_fade *f, int ms, int remaining_ms) {
     // Prefer a small, steady tempo adjustment. A late seek or short song
     // earns only a partial fade. Don't chase the deadline with a speed jump.
     double room = fmax(1., remaining_ms * .001 - 6);
+    f->s.restart = fmin(.06, goal / (room * STUDIO_RATE));
     f->s.stretch = fmin(.06, fabs((double)goal - f->s.delay) / (room * STUDIO_RATE));
     if (!goal) f->s.stretch = .06;
 }
 static void fade_begin(struct stream_fade *f, int ms) {
     unsigned delay = f->s.delay, quiet = f->s.quiet, write = f->s.write;
     fade_clear(f);
-    if (!ms || delay <= quiet) return;
+    if (ms <= 0 || delay <= quiet) return;
     f->s.write = write;
     f->s.read = write - delay;
     f->s.left = delay - quiet;
@@ -77,9 +78,9 @@ static unsigned fade_step(const struct stream_fade *f, unsigned pos, int dir, un
     }
     return best;
 }
-static bool fade_signal(const struct mix_frame *b) {
+static bool fade_signal(const struct mix_frame *b, float threshold) {
     for (int i = 0; i < STUDIO_BLOCK; ++i)
-        if (fabsf(b[i].l) + fabsf(b[i].r) > .0001f) return true;
+        if (fabsf(b[i].l) + fabsf(b[i].r) > threshold) return true;
     return false;
 }
 
@@ -106,7 +107,9 @@ static void fade_write(struct stream_fade *f, const struct mix_frame *b) {
 
 static void fade_run(struct stream_fade *f, struct mix_frame *b) {
     if (f->s.left) {
-        bool signal = fade_signal(b);
+        // Once B starts, preserve even very quiet music. Only complete
+        // blocks of digital silence can spend the remaining reserve.
+        bool signal = fade_signal(b, f->s.length ? 0 : .0001f);
         if (!signal) f->s.incoming = true;
         if (!f->s.incoming) {
             // Firefox can continue A during the lookup for B. Keep the
@@ -115,13 +118,8 @@ static void fade_run(struct stream_fade *f, struct mix_frame *b) {
             for (int i = 0; i < STUDIO_BLOCK; ++i) b[i] = fade_read(f, f->s.read++);
             return;
         }
-        if (!f->s.length && signal) {
+        if (!f->s.length && signal)
             f->s.length = f->s.left < f->s.limit ? f->s.left : f->s.limit;
-            // A fast load used to discard the last part of A. Keep B's
-            // intro in the same ring while the surplus plays, then line
-            // the end of the overlap up with the last sample of A.
-            f->s.delay = f->s.left - f->s.length;
-        }
         if (!f->s.length) {
             for (int i = 0; i < STUDIO_BLOCK && f->s.left; ++i) {
                 struct mix_frame a = fade_read(f, f->s.read++);
@@ -130,9 +128,19 @@ static void fade_run(struct stream_fade *f, struct mix_frame *b) {
             }
             return;
         }
+        // Count B's actual queued frames, never the future reserve. A
+        // second skip uses this delay to locate B and must not reach A.
+        unsigned hold = f->s.left > f->s.length ? f->s.left - f->s.length : 0;
+        f->s.delay += hold < STUDIO_BLOCK ? hold : STUDIO_BLOCK;
         unsigned pos = f->s.write - f->s.delay;
-        fade_write(f, b);
-        f->s.history += STUDIO_BLOCK;
+        if (!signal && f->s.delay >= STUDIO_BLOCK) {
+            // A stalled intro can spend the reserve instead of queuing
+            // silence. The overlap still ends on the last frame of A.
+            f->s.delay -= STUDIO_BLOCK;
+        } else {
+            fade_write(f, b);
+            f->s.history += STUDIO_BLOCK;
+        }
         for (int i = 0; i < STUDIO_BLOCK; ++i) {
             if (f->s.left > f->s.length) {
                 b[i] = fade_read(f, f->s.read++);
@@ -150,11 +158,15 @@ static void fade_run(struct stream_fade *f, struct mix_frame *b) {
         return;
     }
     if (!f->s.goal && !f->s.delay) return;
-    bool signal = fade_signal(b);
+    bool signal = fade_signal(b, .0001f);
     if (signal)
         f->s.quiet = 0;
     else if (f->s.quiet < FADE_RING)
         f->s.quiet += STUDIO_BLOCK;
+    if (signal || fade_signal(b, 0))
+        f->s.silent = 0;
+    else if (f->s.silent < FADE_RING)
+        f->s.silent += STUDIO_BLOCK;
     unsigned pos = f->s.write - f->s.delay;
     fade_write(f, b);
     if (f->s.history < FADE_RING) f->s.history += STUDIO_BLOCK;
@@ -178,5 +190,13 @@ static void fade_run(struct stream_fade *f, struct mix_frame *b) {
             b[i].l += t * (y.l - b[i].l);
             b[i].r += t * (y.r - b[i].r);
         }
+    }
+    // After a sustained dropout has played through the entire lead,
+    // restart from live input. Keep the plan, but don't stretch queued
+    // silence back into the attack of the resumed song.
+    if (f->s.silent >= STUDIO_RATE / 4 && f->s.silent >= f->s.delay) {
+        f->s.delay = f->s.history = 0;
+        f->s.credit = 0;
+        f->s.stretch = f->s.restart;
     }
 }

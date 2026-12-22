@@ -62,10 +62,22 @@ static void pref_slider(struct app *a, int x, int y, int width, const char *titl
     ring(a, start + pos - 3, y - 7, 6, 14, 1, 1, RULE_STRONG);
     reg(a, start - 8, y - 15, len + 16, 30, PREF_SLIDER, id);
 }
+// Keep each label inside its own hit target, including at enlarged UI scales.
+static void pref_segment_label(struct app *a, int x, int baseline, int width, int px,
+                               const char *label, bool on) {
+    int lw = ui_coord(a, advance(a, label, label + strlen(label), pixels(a, px)) / (int)a->scale);
+    if (lw > width - 6 && px > 12) {
+        --px;
+        lw = ui_coord(a, advance(a, label, label + strlen(label), pixels(a, px)) / (int)a->scale);
+    }
+    int inset = clamp((width - lw) / 2, 3, width / 2);
+    text(a, x + inset, baseline, width - inset - 3, px, on ? WHITE : GRAY, label, on);
+}
 // A row of choices, one of them selected, like a segmented control.
 static void pref_choice(struct app *a, int x, int y, int width, const char *title, const char *const *labels,
                         int n, int selected, int first) {
-    int bar = clamp(n * 84, 150, width - 140), bx = x + width - bar;
+    int title_room = clamp(measure(a, title, title + strlen(title), 15) + 16, 104, 140);
+    int bar = clamp(n * 84, 150, width - title_room), bx = x + width - bar;
     text(a, x, y + 5, bx - x - 12, 15, WHITE, title, false);
     highlight(a, bx, y - 18, bar, 36, 3, PAINT(TEXT_INK, 14));
     ring(a, bx, y - 18, bar, 36, 3, 1, RULE_SOFT);
@@ -76,8 +88,7 @@ static void pref_choice(struct app *a, int x, int y, int width, const char *titl
             highlight(a, left, y - 15, len, 30, 2, PAINT(TEXT_INK, 40));
             box(a, left, y + 13, len, 2, 0, LIME);
         }
-        int lw = ui_coord(a, advance(a, labels[i], labels[i] + strlen(labels[i]), pixels(a, 13)) / (int)a->scale);
-        text(a, left + (len - lw) / 2, y + 5, len - 4, 13, on ? WHITE : GRAY, labels[i], on);
+        pref_segment_label(a, left, y + 5, len, 13, labels[i], on);
         reg(a, left, y - 18, len, 36, PREF_ACTION, first + i);
     }
 }
@@ -289,7 +300,7 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     pref_link(a, x + w - 109, y + 193, 109, ICON_SETTINGS, "Customize", PREF_ACTION, PR_COLORS);
     box(a, x, y + 221, w, 1, 0, FAINT);
     y += 246;
-    pref_switch(a, x, y, w, "Liquid Glass", a->glass != 0, PR_GLASS);
+    pref_switch(a, x, y, w, "Liquid Ass", a->glass != 0, PR_GLASS);
     if (a->glass) {
         int bar = y + 22;
         highlight(a, x, bar, w, 40, 3, PAINT(TEXT_INK, 14));
@@ -301,9 +312,7 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
                 highlight(a, left, bar + 4, len, 32, 2, PAINT(TEXT_INK, 40));
                 box(a, left, bar + 34, len, 2, 0, LIME);
             }
-            const int labelw[] = {46, 31, 47, 30, 42};
-            text(a, left + (len - labelw[i]) / 2, bar + 25, len, 13, on ? WHITE : GRAY, glass_styles[i],
-                 on);
+            pref_segment_label(a, left, bar + 25, len, 13, glass_styles[i], on);
             reg(a, left, bar, len, 40, PREF_ACTION, PR_LOOK + i + 2);
         }
         pref_slider(a, x, y + 86, w, "Intensity", a->intensity, PR_AMOUNT);
@@ -328,9 +337,7 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
                     highlight(a, left, rbar + 3, len, 30, 2, PAINT(TEXT_INK, 40));
                     box(a, left, rbar + 31, len, 2, 0, LIME);
                 }
-                int lw = ui_coord(a, advance(a, glass_recipes[i], glass_recipes[i] + strlen(glass_recipes[i]),
-                                             pixels(a, 12)) / (int)a->scale);
-                text(a, left + (len - lw) / 2, rbar + 23, len - 4, 12, on ? WHITE : GRAY, glass_recipes[i], on);
+                pref_segment_label(a, left, rbar + 23, len, 12, glass_recipes[i], on);
                 reg(a, left, rbar, len, 36, PREF_ACTION, PR_RECIPE + i);
             }
             text(a, x, y + 184, 120, 14, WHITE, p->glass_pro ? "Hide full optics" : "Full optics", true);
@@ -588,7 +595,8 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     int offset = scroll_offset(a, p->maximum, 1, 1);
     y -= offset;
     accent_bar(a, x, y + 12, 72);
-    text(a, x, y + 55, width - 302, p->small_titles ? 30 : 44, WHITE, "Preferences", true);
+    int title_px = width < 490 ? 26 : p->small_titles || width < 560 ? 30 : 44;
+    text(a, x, y + 55, width - 284, title_px, WHITE, "Preferences", true);
     rule_h(a, x, y + 70, width, RULE_SOFT);
     pref_link(a, x + width - 269, y + 38, 105, ICON_USER, "Profiles", OPEN_PANEL, PREF_PROFILES);
     pref_link(a, x + width - 154, y + 38, 149, ICON_RELOAD, "Restore defaults", OPEN_PANEL, PREF_RESET);

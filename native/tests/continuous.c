@@ -268,6 +268,37 @@ static void streams(void) {
     a.pending = false;
     player_action(&a, NEXT, 0);
     assert(transition == 4000);
+    // Cancel B during lookup, then immediately choose A again. The mock
+    // browser acknowledges cancellation synchronously.
+    assert(a.pending && !a.started);
+    browser.playing = browser.pending = false;
+    player_action(&a, PLAY, 0);
+    assert(!strcmp(command_sent, "toggle") && !a.pending && !a.playing);
+    player_select(&a, 0);
+    assert(!transition && !strcmp(selected, "123"));
+    a.started = a.playing = true;
+    a.pending = false;
+    a.duration = 120;
+    a.studio = (struct studio *)&transition; // only the stub sees this
+    transition = -1;
+    player_action(&a, SEEK, .25);
+    assert(!transition && !strcmp(command_sent, "seek") && command_value == 30);
+    transition = -1;
+    player_action(&a, VOLUME, 0);
+    assert(transition == -1 && !strcmp(command_sent, "volume") && !command_value);
+    player_action(&a, VOLUME, .1);
+    a.studio = NULL;
+    a.local.automix.skips = false;
+    player_action(&a, NEXT, 0);
+    assert(!transition && !strcmp(selected, "456"));
+    // The skip preference must still allow a natural end to crossfade.
+    player_select(&a, 0);
+    a.started = true;
+    a.pending = false;
+    a.auto_advance = true;
+    player_event(&a, FF_START, 0, false);
+    assert(transition == 4000 && !strcmp(selected, "456"));
+    a.local.automix.skips = true;
     a.started = a.playing = true;
     a.pending = false;
     player_action(&a, NEXT, 0);

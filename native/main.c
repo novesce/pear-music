@@ -1974,6 +1974,7 @@ static bool run(struct view *v) {
         if (epoch != a->snapshot_epoch) {
             editorial_forget(a);
             a->browser = (struct library_browser){0};
+            a->playlist_editable = a->playlist_complete = false;
             if (a->pages) a->pages->favorite_known = false;
             a->tabs[LIBRARY].n = a->tabs[LIBRARY].first = a->tabs[LIBRARY].selected = 0;
             a->next_offset = 0;
@@ -1998,6 +1999,19 @@ static bool run(struct view *v) {
             }
         }
         if (firefox_take_login(a->ff)) editorial_after_login(a);
+        struct playlist_change change;
+        if (firefox_take_playlist(a->ff, &change) && !reset && a->page == LIBRARY) {
+            char route[176];
+            snprintf(route, sizeof route, "playlists/%s/tracks", change.id);
+            bool tracks = !strcmp(a->library_route, route);
+            if (tracks || !strcmp(a->library_route, "playlists") || !strcmp(a->library_route, "editable")) {
+                if (tracks && *change.name) COPY(a->library_title, change.name);
+                ++a->library_generation;
+                a->getting_library = a->library_deferred = a->playlist_complete = false;
+                a->next_offset = 0;
+                refresh(a);
+            }
+        }
         controls_update(a);
         if (!a->guest) scrobble_update(a);
         if (a->tray) tray_update(a->tray);

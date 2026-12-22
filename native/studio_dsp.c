@@ -419,6 +419,9 @@ bool processor_run(struct processor *p, frame data[BLOCK], struct studio_report 
         bounded(&data[i]);
     if (p->apple && p->track) {
         bool mixing = p->stream.s.left > 0;
+        // The upstream volume change can arrive several blocks later.
+        // Don't store those samples for playback after unmute.
+        if (!p->stream.gain) memset(data, 0, BLOCK * sizeof *data);
         fade_run(&p->stream, data);
         if (mixing)
             for (int i = 0; i < BLOCK; i++) bounded(data + i);

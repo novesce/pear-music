@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <jpeglib.h>
+#include <semaphore.h>
+#include <time.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -15,14 +17,17 @@
 static struct app a;
 static struct controls prefs;
 static char dir[PATH_MAX], requested[880];
-static int downloads, releases;
+static int downloads, releases, first_download;
 static bool busy;
 static const struct song station = {.art = "https://is1-ssl.mzstatic.com/image/thumb/a/320x320AM.RSMA04.jpg"};
+static const struct song small = {.art = "https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg"};
+static const struct song templated = {.art = "https://is1-ssl.mzstatic.com/image/thumb/a/{w}x{h}bb.jpg"};
 static const struct song album = {.art = "https://is1-ssl.mzstatic.com/image/thumb/b/320x320bb.jpg"};
 
 bool fetch(struct app *app, const char *url, int id, unsigned version) {
     assert(app == &a && id >= 0 && id < ART && !version);
     if (busy) return false;
+    if (!downloads) first_download = id;
     COPY(requested, url);
     downloads++;
     return true;
@@ -61,6 +66,9 @@ static void complete(int slot, const unsigned char *data, size_t len) {
     assert(art_queue(&a, slot, data, len));
     while (a.covers[slot].pending) pump();
 }
+static void signal_batch(void *ctx) {
+    assert(!sem_post(ctx));
+}
 static unsigned char *jpeg(unsigned long *len) {
     struct jpeg_error_mgr err;
     struct jpeg_compress_struct c = {.err = jpeg_std_error(&err)};
@@ -80,6 +88,9 @@ static unsigned char *jpeg(unsigned long *len) {
     return data;
 }
 int main(void) {
+    assert(!cover_cooldown(408, 0) && !cover_cooldown(503, 0) && !cover_cooldown(0, 0));
+    assert(cover_cooldown(404, 0) == 300 && cover_cooldown(429, 0) == 30);
+    assert(cover_cooldown(429, 120) == 120 && cover_cooldown(503, INT64_MAX) == 86400);
     const char *tmp = getenv("TMPDIR");
     assert(snprintf(dir, sizeof dir, "%s/pear-covers-XXXXXX", tmp && *tmp == '/' ? tmp : "/tmp") < PATH_MAX);
     assert(mkdtemp(dir) && !chdir(dir));
@@ -90,19 +101,19 @@ int main(void) {
     assert(!downloads && !a.artwork);
     prefetch_cover(&a, station.art);
     assert(a.covers[0].ahead && a.covers[0].pending);
-    assert(!cover(&a, &station) && !a.covers[0].ahead);
+    assert(!cover(&a, &small) && !a.covers[0].ahead && !a.covers[1].pending);
     while (!downloads) pump();
     assert(downloads == 1 && !strcmp(requested, "https://is1-ssl.mzstatic.com/image/thumb/a/320x320bb.jpg"));
     complete(0, data, len);
     struct art *c = cover(&a, &station);
-    assert(c && c->ready && releases == 1);
+    assert(c && c->ready && releases == 1 && cover(&a, &templated) == c && downloads == 1);
     uint32_t pixel = c->pixels[0];
     finish();
 
     struct stat st;
     assert(!stat("covers-v1", &st) && !(st.st_mode & 0077));
     start();
-    assert(!cover(&a, &station));
+    assert(!cover(&a, &templated));
     while (a.covers[0].pending && !downloads) pump();
     c = cover(&a, &station);
     assert(!downloads && !releases && c && c->pixels[0] == pixel);
@@ -156,8 +167,12 @@ int main(void) {
     assert(!cover(&a, &album) && downloads == 1);
     complete(0, data, len);
     assert(cover(&a, &album) && access("covers-v1", F_OK));
-    finish();
+    a.snapshot_epoch++;
+    assert(!cover(&a, &album) && downloads == 2);
     prefs.view.no_history = false;
+    complete(1, data, len);
+    assert(cover(&a, &album) && access("covers-v1", F_OK));
+    finish();
     start();
     a.guest = true;
     prefetch_cover(&a, station.art);
@@ -175,9 +190,17 @@ int main(void) {
     }
     assert(a.covers[4].pending && !a.covers[5].pending);
     assert(!cover(&a, &station) && a.covers[5].pending);
+    // Hold UI completion processing until all six disk misses are ready.
+    sem_t batch;
+    assert(!sem_init(&batch, 0, 0));
+    struct art_render barrier = {.draw = signal_batch, .ctx = &batch};
+    assert(art_render(&a, &barrier));
+    struct timespec until = {.tv_sec = time(NULL) + 5};
+    assert(!sem_timedwait(&batch, &until));
     while (downloads < 6) pump();
-    assert(downloads == 6);
+    assert(downloads == 6 && first_download == 5);
     for (int i = 0; i < 6; i++) complete(i, data, len);
+    assert(!barrier.pending && !sem_destroy(&batch));
     clear_cache(&a);
     finish();
     assert(!symlink("other", "covers-v1"));
