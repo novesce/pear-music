@@ -21,6 +21,7 @@ struct studio_command {
         float gain;
     };
     int32_t remaining_ms;
+    struct mix_options mix; // TRANSITION takes a snapshot of the applied settings.
     uint32_t generation;
     uint8_t apple, scene, meter;
     uint8_t sing; // Sing: vocal reduction level 0-100 (sing_set), 0 is off

@@ -17,6 +17,7 @@
 static struct app app;
 static pid_t player, descendant, sibling, owner;
 static bool advertise, reject, mismatched, empty_inputs;
+static bool server_down, unplugged;
 static char record[] = "/tmp/pear-output-XXXXXX";
 extern int __real_execv(const char *, char *const []);
 static int (*volatile original)(const char *, char *const []) = __real_execv;
@@ -48,7 +49,12 @@ int __wrap_execv(const char *path, char *const args[])
     }
     if (strcmp(path, "/usr/bin/pactl") || strcmp(args[0], "pactl")) _exit(90);
     if (!strcmp(args[1], "-f") && !strcmp(args[2], "json") && !strcmp(args[3], "list")) {
+        if (server_down) _exit(1);
         if (!strcmp(args[4], "sinks")) {
+            if (unplugged) {
+                dprintf(1, "[{\"name\":\"two\"}]");
+                _exit(0);
+            }
             dprintf(1, "[{\"name\":\"one\",\"description\":\"Output A\"},"
                        "{\"name\":\"--switch\"},{\"name\":\"wrong name\"},"
                        "{\"name\":\"123\"},{\"name\":\"bad.monitor\"},"
@@ -161,6 +167,62 @@ static void warm_browser(int record_fd)
                           "401 pear-studio-ace\n402 pear-studio-ace\n"));
     app.local.pid = player;
 }
+static void reconnect(int record_fd)
+{
+    app.local.pid = 0;
+    assert(output_select(&app, 1, 0));
+    uint64_t revision = output_revision(&app);
+    unplugged = true;
+    assert(output_refresh(&app));
+    pump();
+    assert(output_count(&app) == 2 && output_active(&app) == -1);
+    assert(strstr(app.status, "unavailable") && !strcmp(output_selected(), "one"));
+    server_down = true;
+    assert(output_refresh(&app));
+    pump();
+    assert(output_count(&app) == 1 && !output_select(&app, 1, 0));
+    assert(output_revision(&app) == revision && !strcmp(output_selected(), "one"));
+    server_down = unplugged = false;
+    assert(output_refresh(&app));
+    pump();
+    assert(output_active(&app) == 1 && output_revision(&app) == revision);
+
+    // The worker is ready before the player has reconnected. Only the
+    // first list operation sees an empty server. Check the later moves.
+    app.local.pid = player;
+    app.have_song = app.playing = empty_inputs = true;
+    assert(output_override(&app, "pear-studio-cafe", 0));
+    empty_inputs = false;
+    pump();
+    assert(output_override_state(&app) == 1 && output_revision(&app) != revision);
+    assert(!output_lost(&app, "pear-studio-bad"));
+    assert(output_lost(&app, "pear-studio-cafe"));
+    assert(!output_overridden(&app) && !strcmp(output_selected(), "one"));
+    char moved[128] = {0};
+    assert(read(record_fd, moved, sizeof moved - 1) > 0);
+    assert(!strcmp(moved, "401 pear-studio-cafe\n402 pear-studio-cafe\n"));
+
+    // pactl can lose its connection before the worker reports the outage.
+    server_down = true;
+    assert(output_override(&app, "pear-studio-dec", 0));
+    server_down = false;
+    pump();
+    assert(output_override_state(&app) == 1 && output_lost(&app, "pear-studio-dec"));
+    memset(moved, 0, sizeof moved);
+    assert(read(record_fd, moved, sizeof moved - 1) > 0);
+    assert(!strcmp(moved, "401 pear-studio-dec\n402 pear-studio-dec\n"));
+
+    // A permanent loss must finish, without a fallback move or a retry loop.
+    empty_inputs = true;
+    assert(output_override(&app, "pear-studio-ffee", 0));
+    pump();
+    assert(output_override_state(&app) < 0 && output_lost(&app, "pear-studio-ffee"));
+    app.playing = app.have_song = empty_inputs = false;
+    app.local.pid = 0;
+    assert(output_select(&app, 0, 0));
+    assert(!read(record_fd, moved, sizeof moved));
+    app.local.pid = player;
+}
 static void private_modules(void)
 {
     // Exercise the optional Arch-only branch with empty fixtures. The
@@ -232,7 +294,7 @@ int main(void)
     close(hold[0]);
     app.storage = area_new(2 * MIB, false);
     app.ring = ring_open(false);
-    assert(app.ring && ring_timeout(app.ring, 10000, 999, false));
+    assert(app.ring && ring_timeout(app.ring, 15000, 999, false));
     assert(output_refresh(&app));
     pump();
     assert(output_count(&app) == 3 && !output_active(&app));
@@ -260,6 +322,7 @@ int main(void)
     assert(read(record_fd, output, sizeof(output) - 1) > 0);
     assert(!strcmp(output, "401 one\n402 one\n401 @DEFAULT_SINK@\n402 @DEFAULT_SINK@\n"));
     warm_browser(record_fd);
+    reconnect(record_fd);
     app.offline = true;
     assert(!output_discovering(&app) && !output_discover(&app,true));
     app.offline = false;
@@ -297,5 +360,5 @@ int main(void)
     wait_child(sibling);
     close(record_fd);
     assert(!unlink(record));
-    puts("Mocked output routing, child matching, network labels, RAOP discovery and cancellation passed.");
+    puts("Mocked output recovery, routing, child matching, network labels and RAOP discovery passed.");
 }

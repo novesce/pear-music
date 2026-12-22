@@ -3,11 +3,26 @@
 #include "../firefox.c"
 #include <assert.h>
 
+static bool hold_frame;
+static size_t unsent;
+
 CURLcode __wrap_curl_ws_send(CURL *ws, const void *data, size_t len, size_t *sent, curl_off_t size,
                              unsigned flags) {
     (void)ws;
     (void)size;
     assert(flags == CURLWS_TEXT);
+    if (hold_frame) {
+        hold_frame = false;
+        unsent = len;
+        *sent = 0;
+        return CURLE_AGAIN;
+    }
+    if (unsent) {
+        assert(len == unsent);
+        *sent = len > 4096 ? 4096 : len;
+        unsent -= *sent;
+        return CURLE_OK;
+    }
     json_t *cmd = json_loadb(data, len, JSON_REJECT_DUPLICATES, NULL);
     assert(cmd && *text(cmd, "method"));
     json_decref(cmd);
@@ -241,7 +256,127 @@ static void playlist_batches(void) {
     free(f);
 }
 
+static void playlist_reorders(void) {
+    struct ring *r = ring_open(false);
+    struct firefox *f = firefox_new(r, "/tmp/pear-simulated-reorder", "us");
+    int pair[2];
+    assert(r && f && !socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+    f->fd = pair[0];
+    f->verified = f->state.authorized = f->busy = true;
+    f->step = STATUS;
+    json_t *before = json_pack("[s,s]", "42", "i.mine");
+    json_t *after = json_pack("[s,s]", "i.mine", "42");
+    json_t *bad = json_pack("[s,s]", "42", "42");
+    assert(!firefox_playlist_reorder(f, "pl.catalog", before, after));
+    assert(!firefox_playlist_reorder(f, "p.mine", NULL, after));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, after));
+    assert(!firefox_playlist_reorder(f, "p.mine", before, bad));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, bad));
+    assert(!json_array_set_new(bad, 0, json_string("i.other")));
+    assert(!firefox_playlist_reorder(f, "p.mine", before, bad));
+    assert(!json_array_set_new(bad, 0, json_stringn("i.mine\0x", 8)));
+    assert(!firefox_playlist_reorder(f, "p.mine", before, bad));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, after));
+    assert(!json_array_set_new(bad, 0, json_integer(42)));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, after));
+    assert(!json_array_set_new(bad, 0, json_string("i.bad/id")));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, bad));
+    assert(!json_array_set_new(bad, 0, json_sprintf("i.%0127u", 1u)));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, bad));
+    assert(!json_array_set_new(bad, 0, json_string("123456789012345678901")));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, bad));
+    assert(!json_array_remove(bad, 0));
+    assert(!firefox_playlist_reorder(f, "p.mine", before, bad));
+    assert(!firefox_playlist_reorder(f, "p.mine", bad, bad));
+    json_decref(bad);
+    assert(!f->seq && !f->reorder.body && f->request == NONE);
+
+    // Snapshot the caller's order, including 128-byte library IDs, before
+    // returning. One blocked frame must outlive both caller-owned arrays.
+    json_t *ids = json_array(), *moved = json_array();
+    for (unsigned i = 0; i < 1201; ++i) {
+        char id[129];
+        snprintf(id, sizeof id, i % 2 ? "i.%0126u" : "%u", i + 1);
+        assert(!json_array_append_new(ids, json_string(id)));
+    }
+    for (size_t i = json_array_size(ids); i; --i)
+        assert(!json_array_append(moved, json_array_get(ids, i - 1)));
+    assert(firefox_playlist_reorder(f, "p.mine", ids, moved));
+    json_decref(ids);
+    json_decref(moved);
+    hold_frame = true;
+    receive(f, STATUS, "{\"authorized\":true}");
+    assert(f->large_tx && f->len == unsent && unsent > sizeof f->tx && !f->reorder.seq);
+    assert(f->submitted && !request(f) && f->seq == 1);
+    json_t *cmd = json_loadb(f->large_tx, f->len, JSON_REJECT_DUPLICATES, NULL);
+    json_t *params = json_object_get(cmd, "params");
+    assert(!strcmp(text(cmd, "method"), "script.callFunction") && yes(params, "awaitPromise"));
+    assert(strstr(text(params, "functionDeclaration"), "('PUT','/v1/me/library/playlists/p.mine/tracks',body)"));
+    json_t *args = json_object_get(params, "arguments"), *arg = json_array_get(args, 0);
+    assert(json_array_size(args) == 1 && !strcmp(text(arg, "type"), "string"));
+    json_t *payload = json_loads(text(arg, "value"), JSON_REJECT_DUPLICATES, NULL);
+    json_t *rows = json_object_get(payload, "data"), *expected = json_object_get(payload, "expected");
+    assert(json_object_size(payload) == 2 && json_array_size(rows) == 1201 && json_array_size(expected) == 1201);
+    for (unsigned i = 0; i < 1201; ++i) {
+        char id[129];
+        snprintf(id, sizeof id, i % 2 ? "i.%0126u" : "%u", i + 1);
+        json_t *row = json_array_get(rows, 1200 - i);
+        assert(!strcmp(json_string_value(json_array_get(expected, i)), id));
+        assert(!strcmp(text(row, "id"), id));
+        assert(!strcmp(text(row, "type"), i % 2 ? "library-songs" : "songs"));
+    }
+    json_decref(payload);
+    json_decref(cmd);
+    assert(socket_event(f, POLLOUT) && !unsent && !f->large_tx && !f->reorder.body);
+    assert(!f->busy && f->reorder.seq == 1 && f->seq == 1 && f->step == STANDBY && !f->timer);
+    assert(!firefox_playlist_reorder(f, "p.mine", before, after) && !firefox_login(f));
+    assert(!firefox_playlist_remove(f, "p.mine", "42") && !firefox_playlist_rename(f, "p.mine", "Title"));
+    // An independent GET can reuse the writer without changing the target.
+    int pages = 0;
+    assert(firefox_library(f, 0, page, &pages));
+    library_reply(f, f->seq);
+    assert(pages == 1 && f->reorder.seq == 1);
+    library_reply(f, 1);
+    struct playlist_change change;
+    assert(!f->reorder.seq && firefox_take_playlist(f, &change) && !strcmp(change.id, "p.mine"));
+    assert(strstr(f->state.message, "order updated"));
+
+    assert(firefox_playlist_reorder(f, "p.mine", before, after));
+    heart_reply(f, f->reorder.seq, "{\"ok\":false,\"status\":409}");
+    assert(!strcmp(f->state.message, "Playlist changed. Refresh and try again."));
+    assert(firefox_take_playlist(f, &change));
+    assert(firefox_playlist_reorder(f, "p.mine", before, after));
+    heart_reply(f, f->reorder.seq, "{\"ok\":false,\"status\":502}");
+    assert(strstr(f->state.message, "unconfirmed") && firefox_take_playlist(f, &change));
+    assert(firefox_playlist_reorder(f, "p.mine", before, after));
+    int expired = f->reorder.seq;
+    firefox_event(f, REORDER_CLOCK, -ETIME, false);
+    assert(strstr(f->state.message, "unconfirmed") && firefox_take_playlist(f, &change));
+    library_reply(f, expired);
+    assert(f->seq == expired && !f->reorder.seq && !firefox_take_playlist(f, &change));
+
+    // Simulated playback can still take a pause command before readback.
+    strcpy(f->song, "42");
+    f->state.playing = true;
+    assert(firefox_playlist_reorder(f, "p.mine", before, after));
+    assert(f->step == MEDIA && f->busy && f->seq != f->reorder.seq);
+    firefox_control(f, "pause", 0);
+    receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true}");
+    receive(f, STATUS, "{\"authorized\":true}");
+    assert(f->step == ACTION && f->busy && f->reorder.seq && strstr(f->tx, "control('pause'"));
+    assert(!firefox_playlist_reorder(f, "p.mine", before, after));
+    release_ws(f);
+    assert(!f->reorder.seq && f->request == NONE && firefox_take_playlist(f, &change));
+    json_decref(before);
+    json_decref(after);
+    close(pair[0]);
+    close(pair[1]);
+    firefox_free(f);
+    ring_close(r);
+}
+
 int main(void) {
+    playlist_reorders();
     playlist_batches();
     login_handoff();
     login_without_region();

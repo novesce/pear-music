@@ -377,11 +377,14 @@ test('cloud playlist rename, remove track, and reorder tracks stay strictly scop
     assert.deepEqual(JSON.parse(calls.at(-1).options.fetchOptions.body), {attributes:{name:'Late Night'}});
 
     // Reorder tracks (PUT)
-    const order = {data:[{type:'library-songs',id:'i.a1'},{type:'songs',id:'42'}]};
+    const order = {data:[{type:'library-songs',id:'i.a1'},{type:'songs',id:'42'}], expected:['42','i.a1']};
+    const replies = [{data:{data:order.data.slice().reverse()}}, {status:204}, {data:{data:order.data}}];
+    kit.reply = () => replies.shift();
     const reordered = await send('PUT', playlists + '/p.my_list/tracks', JSON.stringify(order));
     assert.deepEqual(reordered, {ok:true, data:{}});
-    assert.equal(calls.at(-1).options.method, 'PUT');
-    assert.deepEqual(JSON.parse(calls.at(-1).options.fetchOptions.body), order);
+    assert.equal(calls.at(-2).options.method, 'PUT');
+    assert.deepEqual(JSON.parse(calls.at(-2).options.fetchOptions.body), {data:order.data});
+    kit.reply = {response:{status:204}};
 
     // Remove track (DELETE)
     const removed = await send('DELETE', playlists + '/p.my_list/tracks?ids%5Blibrary-songs%5D=i.a1', null);
@@ -465,4 +468,92 @@ test('a rejected lyric locale falls back to plain syllable timing in the same se
     kit.reply = () => { kit.isAuthorized = false; return {status:400}; };
     assert.deepEqual(await send('GET', url), {ok:false, status:401});
     assert.equal(calls.length, 3);
+});
+
+function longPlaylist(size, intercept = () => {}) {
+    const {kit, calls, send, context} = fixture();
+    const route = playlists + '/p.long/tracks';
+    const ids = Array.from({length:size}, (_, i) => String(10000 + i));
+    const order = {expected:ids, data:[...ids].reverse().map(id => ({id,type:'songs'}))};
+    let written;
+    kit.reply = () => {
+        const call = calls.at(-1);
+        assert.equal(call.route, route);
+        if (call.options.method === 'PUT') {
+            assert.equal(written, undefined);
+            written = JSON.parse(call.options.fetchOptions.body);
+            assert.deepEqual(written, {data:order.data});
+            return intercept({put:true,kit}) ?? {status:204};
+        }
+        assert.equal(call.options.fetchOptions.cache, 'no-store');
+        const start = Number(call.params.offset);
+        const source = written ? written.data.map(t => t.id) : ids;
+        const end = Math.min(source.length, start + Number(call.params.limit));
+        const page = {
+            data:source.slice(start,end).map(id => ({
+                type:'library-songs', id:'i.' + id,
+                relationships:{catalog:{data:[{type:'songs',id}]}}
+            })),
+            meta:{total:source.length}
+        };
+        if (end < source.length) page.next = route + '?offset=' + end;
+        return intercept({page, start, after:!!written, kit}) ?? {status:200,data:page};
+    };
+    return {context, calls, order, run:() => send('PUT', route, JSON.stringify(order)),
+        writes:() => calls.filter(c => c.options.method === 'PUT').length};
+}
+
+test('long playlists validate the entire sequence twice around one replacement', async () => {
+    for (const size of [100,101,250,1001]) {
+        const p = longPlaylist(size);
+        assert.deepEqual(await p.run(), {ok:true,data:{}});
+        assert.equal(p.calls.length, 2*Math.ceil(size/100) + 1);
+        assert.equal(p.writes(), 1);
+    }
+});
+
+test('changing any reviewed ID or repeating one is rejected before contacting MusicKit', async () => {
+    for (const mutate of [
+        o => o.data.pop(), o => o.data[104].id = '4321', o => o.data[90] = o.data[100],
+        o => o.expected[17] = o.expected[3], o => o.data[9].type = 'albums'
+    ]) {
+        const p = longPlaylist(201);
+        mutate(p.order);
+        assert.deepEqual(await p.run(), {ok:false,status:400});
+        assert.equal(p.calls.length,0);
+    }
+});
+
+test('a changed late page, incomplete relationship or account change cancels without writing', async () => {
+    for (const mutate of [
+        page => page.data.reverse(), page => page.data.pop(), page => page.meta.total++,
+        page => page.incomplete = true, page => page.next = 'https://foreign.invalid' + page.next,
+        page => delete page.next, page => page.next = '?offset=100', page => page.data[0].type='music-videos'
+    ]) {
+        const p = longPlaylist(241, ({page,start}) => { if (start === 100) mutate(page); });
+        assert.deepEqual(await p.run(), {ok:false,status:409});
+        assert.equal(p.writes(),0);
+    }
+    const p = longPlaylist(145, ({start,kit}) => { if (start === 100) kit.storefrontId = 'gb'; });
+    assert.deepEqual(await p.run(), {ok:false,status:401});
+    assert.equal(p.writes(),0);
+});
+
+test('a stalled final validation page cannot dispatch after the preflight deadline', async () => {
+    let now = 0;
+    const p = longPlaylist(121, ({start}) => { if (start === 100) now = 70000; });
+    p.context.performance = {now:() => now};
+    assert.deepEqual(await p.run(), {ok:false,status:408});
+    assert.equal(p.writes(),0);
+});
+
+test('partial readback or failed replacement never triggers a second write', async () => {
+    for (const err of [false,true]) {
+        const p = longPlaylist(201, ({put,page,after,start}) => {
+            if (put && err) return {status:413};
+            if (after && start === 100) page.data.pop();
+        });
+        assert.deepEqual(await p.run(), {ok:false,status:err ? 413 : 502});
+        assert.equal(p.writes(),1);
+    }
 });

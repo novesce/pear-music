@@ -26,6 +26,7 @@ static int transition = -1;
 static double command_value;
 void download_cancel_pending_play(struct app *app) { (void)app; }
 bool song_id(const char *s) { return s && *s && strspn(s, "0123456789") == strlen(s); }
+void catalog_prepare_autoplay(struct app *app) { (void)app; }
 void catalog_autoplay(struct app *app) { (void)app; }
 void pear_transition(struct app *app, int ms) {
     assert(app == &a);
@@ -95,10 +96,13 @@ static void settings(void) {
     assert(!mix_import(&o, "{\"durationSec\":1,\"tempoSensitivity\":1.2}") && o.seconds == 4);
     assert(!mix_import(&o, "{\"durationSec\":1,\"durationSec\":2}"));
     assert(!mix_import(&o, "{\"arbitrary\":\"object\"}"));
+    assert(o.autoplay && mix_import(&o, "{\"exclusions\":{\"autoplay\":true}}") && !o.autoplay);
     json_t *obj = mix_save(o);
     assert(mix_load(&loaded, obj));
     json_t *roundtrip = mix_save(loaded);
-    assert(json_equal(obj, roundtrip));
+    assert(json_equal(obj, roundtrip) && !loaded.autoplay);
+    json_object_del(obj, "Autoplay"); // old settings
+    assert(mix_load(&loaded, obj) && loaded.autoplay);
     json_decref(obj);
     json_decref(roundtrip);
     assert(mix_stream_ms(o, true, "123", "456") == 4000);

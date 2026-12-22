@@ -398,7 +398,32 @@ int main(void) {
                              "{\"type\":\"songs\",\"id\":\"999\"},"
                              "{\"type\":\"library-songs\",\"id\":\"i.track1\"}]}"));
         assert(!apple_api_playlist_reorder_request("p.MyList_1", order, 0, url, sizeof url, body, sizeof body));
+        assert(!apple_api_playlist_reorder_request("p.MyList_1", order, 1, url, sizeof url, body, sizeof body));
+        assert(!apple_api_playlist_reorder_request("p.MyList_1", order, LIST_MAX + 1, url, sizeof url, body, sizeof body));
         assert(!apple_api_playlist_reorder_request("pl.public", order, 3, url, sizeof url, body, sizeof body));
+
+        char ids[257][21];
+        const char *tracks[LEN(ids)];
+        for (size_t i = 0; i < LEN(ids); ++i) {
+            snprintf(ids[i], sizeof ids[i], "i.track%zu", LEN(ids) - i);
+            tracks[i] = ids[i];
+        }
+        size_t capacity = LEN(ids) * 64;
+        char *full = malloc(capacity);
+        assert(full && apple_api_playlist_reorder_request("p.mine", tracks, LEN(ids), url, sizeof url, full, capacity));
+        json_t *obj = json_loads(full, JSON_REJECT_DUPLICATES, NULL);
+        json_t *data = json_object_get(obj, "data");
+        assert(json_object_size(obj) == 1 && json_array_size(data) == LEN(ids));
+        for (size_t i = 0; i < LEN(ids); ++i)
+            assert(!strcmp(json_string_value(json_object_get(json_array_get(data, i), "id")), tracks[i]));
+        json_decref(obj);
+        assert(!apple_api_playlist_reorder_request("p.mine", tracks, LEN(ids), url, sizeof url, full, strlen(full)));
+        assert(!*full);
+        tracks[256] = tracks[0];
+        assert(!apple_api_playlist_reorder_request("p.mine", tracks, LEN(ids), url, sizeof url, full, capacity));
+        tracks[256] = "i.bad/id";
+        assert(!apple_api_playlist_reorder_request("p.mine", tracks, LEN(ids), url, sizeof url, full, capacity));
+        free(full);
     }
     apple_api_close(&a);
     json_decref(mapped);

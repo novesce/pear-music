@@ -20,7 +20,10 @@ HOST = 'pear-null'
 STUDIO = 'pear-studio-1234567890abcdef'
 RATE = 48000
 FORM = ['--raw', '--format=float32le', '--rate=48000', '--channels=2', '--latency-msec=40']
-COMMAND = struct.Struct('=iiii4B10b4096s2x')
+# op, ms, remaining, mix_options (3 ints, 10 bools and alignment), generation.
+COMMAND = struct.Struct('=iiiiii10?2xi4B10b4096s2x')
+# One-second adaptive Apple Music overlap with tempo/loudness matching.
+MIX = (1,70,60,True,False,True,True,True,False,True,False,False,True)
 REPORT = struct.Struct('=i28B')
 CONFIGURE, TRANSITION, MONITOR, APPLE_TRACK, ACTIVE, ARM_FADE = 0, 1, 2, 3, 4, 7
 READY, LEVELS, LATENCY = 0, 1, 3
@@ -71,7 +74,8 @@ def sinks():
 
 
 def command(op, active=False, meter=False, bands=(0,)*10, ms=0, remaining=0, generation=0):
-    return COMMAND.pack(op,ms,remaining,generation,active,0,meter,0,*bands,b'')
+    settings = MIX if op == TRANSITION else (0,)*len(MIX)
+    return COMMAND.pack(op,ms,remaining,*settings,generation,active,0,meter,0,*bands,b'')
 
 
 def test():
@@ -112,7 +116,8 @@ def test():
                 sp.run(['/parent'],check=True,timeout=10)
                 wait(lambda: sinks()=={HOST},'Pear route cleanup')
                 assert pactl('get-default-sink')==HOST
-            for abrupt in (False,True):
+            for mode in ('audio', 'kill', 'follow-default', 'pinned'):
+                abrupt = mode == 'kill'
                 parent, child = socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
                 with parent, child:
                     # Python's close_fds runs after preexec_fn, so set fd 3
@@ -121,15 +126,35 @@ def test():
                     worker = start('python3','-c',
                                    'import os,sys; os.dup2(int(sys.argv[1]),3,inheritable=True);'
                                    'os.execv("/worker",["/worker",*sys.argv[2:]])',
-                                   str(fd),STUDIO,HOST, pass_fds=(fd,))
+                                   str(fd),STUDIO,'' if mode=='follow-default' else HOST, pass_fds=(fd,))
                     child.close()
                     parent.settimeout(6)
                     parent.sendall(command(CONFIGURE, active=True,bands=(1,2,3,4,5,6,5,4,3,2)))
                     ready = parent.recv(512)
                     assert len(ready)==REPORT.size and REPORT.unpack(ready)[0]==READY, (ready,worker.poll())
                     assert sinks()=={HOST,STUDIO} and pactl('get-default-sink')==HOST
+                    if mode in ('follow-default', 'pinned'):
+                        other = 'other_output'
+                        module = pactl('load-module','module-null-sink',f'sink_name={other}')
+                        try:
+                            wait(lambda: other in sinks(), 'second synthetic sink')
+                            pactl('set-default-sink',other)
+                            wait(lambda: pactl('get-default-sink')==other,'default sink switch')
+                            if mode == 'pinned':
+                                time.sleep(.2)
+                                parent.sendall(command(CONFIGURE,active=True))
+                                assert REPORT.unpack(parent.recv(512))[0]==READY
+                                parent.close()
+                            assert worker.wait(timeout=3)==0
+                            wait(lambda: STUDIO not in sinks(), 'studio sink cleanup')
+                            assert pactl('get-default-sink')==other
+                        finally:
+                            pactl('set-default-sink',HOST)
+                            pactl('unload-module',module)
+                            wait(lambda: sinks()=={HOST}, 'second synthetic sink cleanup')
+                        continue
                     # A rejected effect must preserve the previous graph and playback.
-                    invalid = COMMAND.pack(CONFIGURE,0,0,0,0,0,0,0,*([0]*10),b'/invalid.wav')
+                    invalid = COMMAND.pack(CONFIGURE,0,0,*([0]*len(MIX)),0,0,0,0,0,*([0]*10),b'/invalid.wav')
                     parent.sendall(invalid)
                     assert REPORT.unpack(parent.recv(512))[0]==2
                     parent.sendall(command(CONFIGURE,active=True,bands=(1,2,3,4,5,6,5,4,3,2)))
@@ -223,7 +248,7 @@ def test():
                     assert result==(-9 if abrupt else 0), result
                     wait(lambda: sinks()=={HOST},'studio sink cleanup')
                     assert pactl('get-default-sink')==HOST
-            print('Studio isolated PipeWire playback, spectrum, clean stop and forced-kill cleanup passed.')
+            print('Studio isolated PipeWire playback, spectrum, default switch, manual selection and cleanup passed.')
         except Exception:
             for kind in ['sinks','sources','sink-inputs','source-outputs','clients']:
                 try:

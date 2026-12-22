@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "panels.h"
+
 // Exercise both views using --test's private app and real renderer.
 static bool check_views(struct app *a, uint32_t *pixels) {
     struct controls *c = a->controls;
@@ -37,12 +39,73 @@ static bool check_views(struct app *a, uint32_t *pixels) {
     return c->sheet == HIDDEN && !c->view.hidden_widgets && a->page == WIDGET_BOARD;
 }
 
+// Start at desktop size, then shrink to the first width with a queue drawer.
+static bool check_narrow_views(struct app *a, int scale) {
+    struct controls *c = a->controls;
+    command(a, CMD_MIX);
+    compose(a);
+    move_choice(a, c->count - 1);
+    if (!ui_resize(a, 980 * scale, 632 * scale, scale)) return false;
+    compose(a);
+    if (c->shown >= c->count || !page_hit(a, MENU_CHOICE, c->cursor).w) return false;
+    menu_key(a, XKB_KEY_Up, 0, NULL);
+    compose(a);
+    if (!page_hit(a, MENU_CHOICE, c->cursor).w) return false;
+
+    // Open only the review. The track is readable, but not a third button.
+    c->target = (struct song){.name="Between the Stars (Live at the Royal Albert Hall)",
+                              .artist="The Night Ferries & The Northern Lights Orchestra"};
+    c->cloud_op = CLOUD_MOVE_UP;
+    c->row = 1;
+    COPY(c->cloud_name, "Night drives");
+    open_menu(a, CLOUD_EDIT_CONFIRM);
+    compose(a);
+    if (c->count < 3 || !page_hit(a, MENU_CHOICE, 0).w || !page_hit(a, MENU_CHOICE, 1).w ||
+        page_hit(a, MENU_CHOICE, 2).w) return false;
+    menu_key(a, XKB_KEY_Escape, 0, NULL);
+    compose(a);
+    struct hit row = page_hit(a, ROW, 0), artist = page_hit(a, SONG_ARTIST, 0);
+    struct hit drawer = page_hit(a, QUEUE_ROW, 0), more = page_hit(a, TRACK_MENU, 0);
+    struct hit tools = page_hit(a, COMMANDS, 0);
+    if (!row.w || !artist.w || !drawer.w || !more.w || !tools.w || row.x + row.w > drawer.x ||
+        tools.x + tools.w > drawer.x || artist.y <= row.y || artist.y + artist.h > row.y + row.h)
+        return false;
+    struct view v = {.a = a, .x = more.x + more.w / 2, .y = more.y + more.h / 2};
+    if (hit_at(&v).action != TRACK_MENU) return false;
+
+    // Keep the header actions visible and the last track fully on screen
+    // when the keyboard moves beyond the collapsed collection header.
+    a->page = LIBRARY;
+    COPY(a->library_route, "playlists/p.demo");
+    COPY(a->library_title, "Night drives");
+    struct list *l = &a->tabs[LIBRARY];
+    if (!list_reserve(l, 100)) return false;
+    l->n = 100;
+    ++l->revision;
+    l->selected = l->first = 0;
+    for (int i = 0; i < l->n; ++i) l->songs[i] = a->tabs[QUEUE].songs[i % 2];
+    compose(a);
+    struct hit rename = page_hit(a, OPEN_PANEL, CLOUD_RENAME_LIST);
+    if (!rename.w || rename.x + rename.w > drawer.x) return false;
+    l->first = 1;
+    compose(a);
+    l->selected = 98;
+    dispatch_key(&v, XKB_KEY_Down, 0, NULL);
+    compose(a);
+    bool last = l->selected == 99 && page_hit(a, TRACK_MENU, 99).h == more.h;
+    l->first = l->selected = 0;
+    a->library_title[0] = 0;
+    return last;
+}
+
 // Last offscreen test. Feed the real pointer handlers the drawer's hit map
 // at both scales, including a tiny movement before the drag threshold.
 static bool check_queue_drag(struct app *a) {
     a->page = QUEUE;
     a->have_song = a->mini = false;
     a->scroller = NULL;
+    a->hide_side = a->controls->view.compact_side = false;
+    a->controls->view.zoom = 100;
     a->controls->view.lyrics = false;
     a->controls->view.cider_queue_drawer = true;
     open_menu(a, HIDDEN);
@@ -72,7 +135,7 @@ static bool check_queue_drag(struct app *a) {
         q->first = q->selected = 0;
         q->n = 2;
         q->songs[0] = (struct song){.id="41", .name="First"};
-        q->songs[1] = (struct song){.id="42", .name="Second"};
+        q->songs[1] = (struct song){.id="42", .name="Second", .artist="The Night Ferries"};
         a->queued[0] = a->queued[1] = Q_REQUEST;
         compose(a);
         struct hit from = {0}, to = {0};
@@ -104,6 +167,7 @@ static bool check_queue_drag(struct app *a) {
         else dispatch_key(&v, XKB_KEY_z, 1, NULL);
         if (queue_can_undo(a) || q->n != 2 || strcmp(q->songs[0].id, "42") ||
             strcmp(q->songs[1].id, "41") || a->have_song) return false;
+        if (!check_narrow_views(a, scale)) return false;
     }
     return true;
 }

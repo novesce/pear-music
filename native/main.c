@@ -2343,7 +2343,9 @@ static bool check_preferences(struct app *a) {
     if (!p->cider_glass || p->glass_recipe != GLASS_RECIPE_CIDER) return false;
     compose(a);
     unsigned cider_lenses = a->count;
-    if (cider_lenses == 0 || cider_lenses >= full_lenses) return false;
+    // Flat panels are the expected fallback in the software renderer.
+    if (a->legacy ? (cider_lenses || full_lenses) : (!cider_lenses || cider_lenses >= full_lenses))
+        return false;
     a->page = saved_page;
     preferences_action(a, PR_RESET);
     if (a->glass != 2 || a->intensity != 70 || a->tint || a->diffusion != 50 || a->roundness != 50 ||

@@ -846,27 +846,33 @@ bool apple_api_playlist_remove_request(const char *playlist_id, const char *trac
 
 bool apple_api_playlist_reorder_request(const char *playlist_id, const char *const *track_ids, size_t count,
                                         char *url_out, size_t url_cap, char *body_out, size_t body_cap) {
-    if (!valid_private_playlist(playlist_id) || !track_ids || !count || count > 100 || !url_out ||
+    if (!valid_private_playlist(playlist_id) || !track_ids || count < 2 || count > LIST_MAX || !url_out ||
         !url_cap || !body_out || !body_cap)
         return false;
     int u = snprintf(url_out, url_cap, BASE "me/library/playlists/%s/tracks", playlist_id);
     if (u <= 0 || (size_t)u >= url_cap) return false;
-    json_t *arr = json_array();
-    if (!arr) return false;
+    json_t *arr = json_array(), *seen = json_object();
+    if (!arr || !seen) goto failed;
     for (size_t i = 0; i < count; i++) {
-        if (!valid_playlist_track(track_ids[i]) ||
-            json_array_append_new(arr, json_pack("{s:s,s:s}", "type",
-                                                 track_ids[i][0] == 'i' ? "library-songs" : "songs", "id",
-                                                 track_ids[i]))) {
-            json_decref(arr);
-            return false;
-        }
+        const char *id = track_ids[i];
+        if (!valid_playlist_track(id) || json_object_get(seen, id) || json_object_set(seen, id, json_true()))
+            goto failed;
+        const char *type = id[0] == 'i' ? "library-songs" : "songs";
+        if (json_array_append_new(arr, json_pack("{s:s,s:s}", "type", type, "id", id))) goto failed;
     }
+    json_decref(seen);
     json_t *obj = json_pack("{s:o}", "data", arr);
     if (!obj) return false;
     size_t n = json_dumpb(obj, body_out, body_cap - 1, JSON_COMPACT);
     json_decref(obj);
-    if (!n || n >= body_cap) return false;
+    if (!n || n >= body_cap) {
+        body_out[0] = 0; // Never leave a partial replacement in a short buffer.
+        return false;
+    }
     body_out[n] = 0;
     return true;
+failed:
+    json_decref(seen);
+    json_decref(arr);
+    return false;
 }

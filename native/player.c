@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "firefox.h"
 #include "queue.h"
+#include "stream_plan.h"
 #include "song_order.h"
 #include "studio.h"
 #include "download.h"
@@ -58,12 +59,10 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
             return;
         }
     } else {
-        struct mix_options o = a->local.automix;
-        bool allowed = a->remote && a->have_song && a->started && (a->playing || automatic) &&
-                       !a->pending && !s->video && !a->current.video && a->repeat != REPEAT_ONE &&
-                       firefox_state(a->ff)->authorized &&
-                       mix_allows(o, automatic, list, a->current.album, s->album);
-        int ms = mix_stream_ms(o, allowed, a->current.id, s->id);
+        bool ready = a->remote && a->have_song && a->started && (a->playing || automatic) &&
+                     !a->pending && firefox_state(a->ff)->authorized;
+        bool suggested = p == QUEUE && i >= 0 && a->queued[i] == Q_AUTO;
+        int ms = ready ? apple_mix_ms(a, s, automatic, list, suggested) : 0;
         if (!a->remote) local_stop(a);
         pear_transition(a, ms);
         a->remote = true;
@@ -72,16 +71,17 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
             s->video ? firefox_video(a->ff, s->id, player_gain(a, a->volume))
                      : firefox_play(a->ff, s->id, player_gain(a, a->volume));
         if (!ok) {
+            if (ms) pear_transition(a, 0);
             a->playing = a->pending = a->have_song = false;
             COPY(a->status, firefox_state(a->ff)->message);
             return;
         }
     }
+    forget_autoplay(a);
     a->local.mix_playlist = list;
     if (i < 0) {
         // A single linked track or station leaves the browsed list alone.
         queue_station(a, s);
-        a->autoplay_ticket++;
     } else {
         struct list *l = a->tabs + p;
         queue_start(a, p, i);
@@ -102,6 +102,10 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
 static void play(struct app *a, enum page p, int i, bool automatic) {
     struct list *l = a->tabs + p;
     if (i >= 0 && i < l->n) play_item(a, p, i, automatic, l->songs + i);
+}
+void player_continue_autoplay(struct app *a) {
+    int i = queue_step(a, 1, true);
+    if (i >= 0 && a->queued[i] == Q_AUTO) play(a, QUEUE, i, true);
 }
 void player_resume(struct app *a, const struct song *song, unsigned seconds) {
     // The linked song is its own source. The browser reports its actual
@@ -137,6 +141,7 @@ void player_select_from(struct app *a, enum page p, int i) {
 void player_select(struct app *a, int i) { player_select_from(a, a->page, i); }
 bool player_flac(struct app *a, const struct song *song, int fd) {
     cancel_resume(a);
+    forget_autoplay(a);
     struct song snapshot = *song;
     if (a->remote) firefox_control(a->ff, "stop", 0);
     if (a->studio) pear_transition(a, 0);
@@ -154,6 +159,7 @@ bool player_flac(struct app *a, const struct song *song, int fd) {
     return true;
 }
 void player_stop(struct app *a) {
+    forget_autoplay(a);
     queue_forget_undo(a);
     cancel_resume(a);
     download_cancel_pending_play(a);
@@ -184,6 +190,8 @@ void player_action(struct app *a, enum action action, double value) {
     a->dirty = true;
     if (queue_control(a, action, value)) return;
     if (action == NEXT || action == PREV || action == SEEK || action == LOGIN) cancel_resume(a);
+    if (a->autoplay.waiting && (action == PLAY || action == SEEK || action == NEXT || action == PREV))
+        forget_autoplay(a);
     if (action == STOP) {
         player_stop(a);
         return;
@@ -457,6 +465,11 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
         a->started = true;
         ++a->play_count;
     }
+    if (a->remote && a->playing && a->started && !a->pending && !a->auto_advance &&
+        a->controls && a->controls->view.autoplay && a->local.automix.enabled &&
+        a->local.automix.apple && a->local.automix.autoplay && queue_active(a) &&
+        queue_step(a, 1, true) < 0 && !a->current.video && song_id(a->current.id))
+        catalog_prepare_autoplay(a);
     if (a->auto_advance) {
         a->auto_advance = false;
         int next = queue_step(a, 1, true);

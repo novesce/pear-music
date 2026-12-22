@@ -300,6 +300,15 @@ struct app {
     int catalog_mode, catalog_albums_n;
     bool catalog_pending;
     unsigned autoplay_ticket;
+    // Catalog suggestions are invisible until natural end. Track identity and
+    // profile ownership are checked again before accepting an async reply.
+    struct autoplay_plan {
+        struct song songs[10];
+        char id[96], market[8];
+        unsigned play, epoch;
+        int count;
+        bool loading, waiting;
+    } autoplay;
     bool legacy; // drawing on the CPU without the GPU's glass
     unsigned catalog_ticket;
     struct {
@@ -397,6 +406,8 @@ void player_action(struct app *, enum action, double);
 double player_gain(const struct app *, double volume);
 void ui_flatten(struct app *, uint32_t *dst, bool bgr);
 bool auto_lyrics(const struct app *); // Preferences allow automatic LRCLIB lookups // background and overlay into one opaque frame // the slider through the volume curve
+void catalog_prepare_autoplay(struct app *);
+void player_continue_autoplay(struct app *);
 void catalog_autoplay(struct app *); // queue more of the artist when the music runs out
 bool player_seekable(const struct app *);
 bool ui_open(struct app *);

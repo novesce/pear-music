@@ -14,4 +14,4 @@ void studio_close(struct app *);
 void studio_update(struct app *);
 bool studio_event(struct app *, uint64_t, int, bool);
 const char *studio_status(const struct app *);
-enum { STUDIO_NOTICE = 14000, STUDIO_WATCHDOG, STUDIO_END };
+enum { STUDIO_NOTICE = 14000, STUDIO_WATCHDOG, STUDIO_RETRY, STUDIO_END };

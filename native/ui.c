@@ -1837,11 +1837,10 @@ static bool columns(const struct app *a, int w, int h, int *x, int *end) {
         return true;
     }
     if (queue_drawer_shown(a, w, h)) {
-        int edge = w - 36 - queue_drawer_width(w);
-        if (edge - *x >= 480) {
-            *end = edge;
-            return true;
-        }
+        // Unlike floating lyrics, the queue is always docked. The toolbar
+        // also relies on this edge to clear the window controls.
+        *end = w - 36 - queue_drawer_width(w);
+        return true;
     }
     return false;
 }
@@ -1899,6 +1898,12 @@ static int measure(struct app *a, const char *s, const char *stop, int size) {
     if (!s || stop <= s) return 0;
     bool bold = a->controls->view.bold;
     return text_shape(a->ui->te, s, (size_t)(stop - s), size, bold, false)->width;
+}
+// Measure at the rendered font size, then round up to whole layout units.
+static int label_width(struct app *a, const char *s, int size, bool bold) {
+    int scale = a->scale * zoom(a);
+    int width = text_shape(a->ui->te, s, strlen(s), pixels(a, size), bold || a->controls->view.bold, false)->width;
+    return (width * 100 + scale - 1) / scale;
 }
 // A round field, as Cider draws its search: a hairline edge at rest, and
 // while typing an accent ring around the whole field, a caret after the
@@ -2420,8 +2425,8 @@ static void hero(struct app *a, int x, int w, int h, int offset, const struct so
     ring(a, x, 78 - offset, w, h, 4, 1, RULE_STRONG);
     accent_bar(a, x, 78 - offset, clamp(w / 7, 56, 96));
 }
-// Columns of a song list, shared by its rows and their titles. Wide lists
-// make room for the album when the songs name one.
+// Columns of a song list, shared by its rows and their titles. Narrow
+// lists stack the artist below the title, wide ones can show the album.
 struct track_cols {
     int title, artist, album, time;
     bool timed;
@@ -2436,13 +2441,19 @@ static struct track_cols track_cols(const struct list *l, int x, int end) {
     }
     if (album && w >= 760)
         return (struct track_cols){x + 98, x + w * 42 / 100, x + w * 66 / 100, end - 150, timed};
+    if (w < 580)
+        return (struct track_cols){x + 98, x + 98, 0, end - 150, timed};
     return (struct track_cols){x + 98, x + w * 54 / 100, 0, end - 150, timed};
 }
 static void column_titles(struct app *a, int x, int end, int y) {
     struct track_cols c = track_cols(&a->tabs[a->page], x, end);
     text_tab(a, x + 16, y + 18, 32, 10, GRAY, "N°", true);
-    text(a, c.title, y + 18, c.artist - c.title - 11, 10, GRAY, "TITLE", true);
-    text(a, c.artist, y + 18, 90, 10, GRAY, "ARTIST", true);
+    if (c.title == c.artist)
+        text(a, c.title, y + 18, c.time - c.title - 11, 10, GRAY, "TITLE · ARTIST", true);
+    else {
+        text(a, c.title, y + 18, c.artist - c.title - 11, 10, GRAY, "TITLE", true);
+        text(a, c.artist, y + 18, 90, 10, GRAY, "ARTIST", true);
+    }
     if (c.album) text(a, c.album, y + 18, 90, 10, GRAY, "ALBUM", true);
     if (c.timed) text(a, c.time, y + 18, 60, 10, GRAY, "TIME", true);
     rule_h(a, x - 7, y + 27, end - x + 14, RULE_STRONG);
@@ -2465,17 +2476,28 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
             if (active) box(a, x - 7, ry + 6, 2, rh - 12, 0, LIME);
         }
         feedback(a, ROW, idx, x - 7, ry, w + 14, rh, 2);
+        if (idx == l->selected && (a->page == QUEUE || a->page == PLAYLISTS ||
+                                   (a->page == LIBRARY && !strncmp(a->library_route, "playlists/", 10))))
+            ring(a, x - 7, ry, w + 14, rh, 2, 1, LIME);
         rule_h(a, x - 7, ry + rh, w + 14, PAINT(TEXT_INK, CONTRAST ? 28 : 13));
         char num[16], duration[16] = "";
         snprintf(num, sizeof num, "%02d", idx + 1);
         text_tab(a, x + 10, y + 27, 26, 12, active ? LIME : GRAY, num, active);
         art(a, s, x + 38, y, 44, idx);
-        text(a, c.title, y + 28, c.artist - c.title - 11, 15, active ? LIME : WHITE, s->name, true);
-        text(a, c.artist, y + 27, (c.album ? c.album - 16 : c.time - 7) - c.artist, 13, GRAY, s->artist, false);
+        bool stacked = c.title == c.artist;
+        int title_end = stacked ? c.time : c.artist;
+        text(a, c.title, y + (stacked && *s->artist ? 19 : 28), title_end - c.title - 11, 15,
+             active ? LIME : WHITE, s->name, true);
+        int artist = text(a, c.artist, y + (stacked ? 37 : 27), (c.album ? c.album - 16 : c.time - 7) - c.artist,
+                          13, GRAY, s->artist, false);
         if (c.album) text(a, c.album, y + 27, c.time - 16 - c.album, 13, GRAY, s->album, false);
         reg(a, x - 7, ry, w + 14, rh, ROW, idx);
-        if (song_id(s->id) && *s->artist && !*s->collection && c.time > c.artist)
-            reg(a, c.artist, ry, (c.album ? c.album : c.time) - c.artist, rh, SONG_ARTIST, idx);
+        if (song_id(s->id) && *s->artist && !*s->collection && c.time > c.artist) {
+            if (stacked)
+                reg(a, c.artist, y + 23, artist + 4, 21, SONG_ARTIST, idx);
+            else
+                reg(a, c.artist, ry, (c.album ? c.album : c.time) - c.artist, rh, SONG_ARTIST, idx);
+        }
         if (s->duration > 0)
             stamp(duration, s->duration);
         else if (!strncmp(s->id, "ra.", 3))
@@ -5373,6 +5395,7 @@ static void queue_panel(struct app *a, int w, int h) {
     int start = active ? a->queue_index + 1 : 0;
     int remaining = q->n - start;
     if (a->have_song) {
+        feedback(a, COMMAND, CMD_DETAILS, lx, y, lw, 54, 7);
         art(a, &a->current, lx, y + 4, 48, 0);
         text(a, lx + 59, y + 15, lw - 62, 11, LIME, a->playing ? "Now playing" : "Paused", true);
         text(a, lx + 59, y + 33, lw - 62, 14, WHITE, a->current.name, true);
@@ -5432,7 +5455,8 @@ static void queue_panel(struct app *a, int w, int h) {
     int used = snprintf(eta, sizeof eta, "%d track%s", remaining, remaining == 1 ? "" : "s");
     if (known && seconds > 0 && a->speed > 0)
         snprintf(eta + used, sizeof eta - used, " · %.0f min left", ceil(seconds / (60 * a->speed)));
-    text_tab(a, lx + 2, foot_y + 21, lw - 46, 12, GRAY, eta, false);
+    feedback(a, TAB, QUEUE, lx, foot_y, lw - 40, 34, 6);
+    text_tab(a, lx + 4, foot_y + 21, lw - 46, 12, GRAY, eta, false);
     reg(a, lx, foot_y, lw - 40, 34, TAB, QUEUE);
     tool(a, lx + lw - 18, foot_y + 17, ICON_TIMER, a->controls->sleep ? LIME : GRAY, OPEN_PANEL, TIMER);
 }
@@ -5617,7 +5641,9 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
         cmd = CMD_REPEAT;
         break;
     case PREF_ACTION:
-        if (h.data == PR_CO_VOCAL_CANCEL)
+        if (h.data == PR_AUTOPLAY && h.w == 32)
+            name = a->controls->view.autoplay ? "Turn off autoplay" : "Turn on autoplay";
+        else if (h.data == PR_CO_VOCAL_CANCEL)
             name = a->controls->view.cider_vocal_cancel ? "Restore vocals" : "Reduce vocals";
         else if (h.data == PR_COMPACT && h.w == 32)
             name = a->controls->view.compact ? "Use taller rows" : "Use compact rows";
@@ -5745,8 +5771,9 @@ static bool tooltip(struct app *a, int w, int h) {
     // A gentle fade in, unless motion is reduced.
     float fade = now || !a->motion || a->motion->reduced ? 1 : port_clamp((float)(since - 600) / 120, 0, 1);
     if (fade < 1 && a->motion) a->motion->next = true;
-    int lw = measure(a, line, line + strlen(line), 12);
-    int kw = *keys ? measure(a, keys, keys + strlen(keys), 11) + 12 : 0;
+    int lw = label_width(a, line, 12, false) + 1;
+    int kw = *keys ? label_width(a, keys, 11, false) + 13 : 0;
+    lw = clamp(lw, 0, w - kw - 36);
     int bw = lw + kw + 20, bh = 26;
     int bx = clamp(cx - bw / 2, 8, w - bw - 8);
     // Beside a control at the window's left edge, as in the compact
@@ -5803,6 +5830,35 @@ static void save_plate(struct app *a, int x, int y, int w, int h, int head) {
     a->ui->menu = (struct menu_plate){a->overlay, plate, x0, y0, cols, rows, a->width, zoom(a),
                                       c->sheet, a->page, c->count, head, false};
 }
+// Keep the word beside the switch so its state is readable without colour.
+// The whole row remains the target, including its trailing control.
+static void choice_label(struct app *a, const struct choice *o, int left, int top, int right) {
+    const struct controls *c = a->controls;
+    const char *title = o->title;
+    bool selected = o->op == MIX_SET && *o->detail;
+    if (o->op == MIX_TOGGLE && (!strcmp(o->detail, "On") || !strcmp(o->detail, "Off"))) {
+        bool on = !strcmp(o->detail, "On");
+        float travel = motion_switch(a->motion, 0x4d00 + o->argument, on);
+        highlight(a, right - 36, top + 13, 36, 18, 3, on ? LIME : PAINT(TEXT_INK, 69));
+        box(a, right - 33 + (int)lroundf(18 * travel), top + 16, 12, 12, 2, on ? on_accent(LIME) : WHITE);
+        right -= 46;
+    } else if (!c->view.plain_menus && (selected || (c->sheet == AUTO_MIX && o->op == OPEN))) {
+        icon(a, right - 8, top + 22, 15, selected ? ICON_CHECK : ICON_RIGHT, selected ? LIME : GRAY);
+        right -= 26;
+    }
+    int room = right - left;
+    int len = *o->detail ? label_width(a, o->detail, 13, false) + 2 : 0;
+    // Keep review metadata together, and give long values (including
+    // non-Latin names) a full second line within the same 48 px stride.
+    bool track = o->op == TEXT_ONLY && o->icon == ICON_MUSIC;
+    bool two = len && (track || label_width(a, title, 15, true) + len + 16 > room);
+    bool heading = c->sheet == SONG_CREDITS && o->icon == ICON_LIST;
+    text(a, left, top + (two ? 18 : 27), room - (len && !two ? len + 16 : 0), 15,
+         heading ? LIME : WHITE, title, true);
+    if (len)
+        text(a, two ? left : right - len, top + (two ? 36 : 27), two ? room : len, 13,
+             selected ? LIME : GRAY, o->detail, false);
+}
 static void sheet(struct app *a, int w, int h, bool reuse) {
     struct controls *c = a->controls;
     float shade = a->motion ? a->motion->shade : c->sheet != HIDDEN;
@@ -5833,6 +5889,10 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     int high = timeline ? lyric_timeline_height(a, h) : head + shown * 48 + 24;
     int x = (w - panel) / 2, y = (h - high) / 2;
     if (a->motion) y += clamp(a->motion->lift, -y, y);
+    // Preserve a visible keyboard cursor when resizing shortens the list.
+    // Scrolling away from it intentionally must still work.
+    if (shown < c->shown && c->cursor >= c->top + shown && c->cursor < c->top + c->shown)
+        c->top = c->cursor - shown + 1;
     c->shown = shown;
     a->nhits = 0;
     reg(a, 0, 0, w, h, DISMISS, 0);
@@ -5929,16 +5989,25 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             continue;
         }
         const struct choice *o = c->items + n;
-        // Plain rows. Only the keyboard cursor and the pointer draw a fill.
-        if (n == c->cursor) highlight(a, x + 22, top, panel - 44, 43, inner, PAINT(TEXT_INK, 29));
-        feedback(a, MENU_CHOICE, n, x + 22, top, panel - 44, 43, inner);
+        // A stationary pointer can hover a different row from the one
+        // Enter would activate. Give only the keyboard cursor an outline.
+        if (o->op != TEXT_ONLY)
+            feedback(a, MENU_CHOICE, n, x + 22, top, panel - 44, 43, inner);
+        if (n == c->cursor) {
+            highlight(a, x + 22, top, panel - 44, 43, inner, PAINT(TEXT_INK, 22));
+            ring(a, x + 22, top, panel - 44, 43, inner, CONTRAST ? 2 : 1, LIME);
+        }
+        if (n && c->sheet == AUTO_MIX &&
+            (c->items[n - 1].op == MIX_SAVE || (c->items[n - 1].op == MIX_TOGGLE && o->op != MIX_TOGGLE) ||
+             (o->op == OPEN && o->argument == MIX_IMPORT)))
+            rule_h(a, x + 26, top - 3, panel - 52, RULE_SOFT);
         // Accent choices carry their colour as the argument and no icon.
         bool accent = c->sheet == ACCENT && o->icon == ICON_COUNT;
         if (accent || (c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS)) {
             box(a, x + 34, top + 11, 22, 22, 11, EDGE);
             box(a, x + 35, top + 12, 20, 20, 10, accent ? (uint32_t)o->argument : c->paint[n - 1]);
         } else if (!c->view.plain_menus)
-            icon(a, x + 45, top + 22, 18, o->icon, GRAY);
+            icon(a, x + 45, top + 22, 18, o->icon, o->op == MIX_SAVE ? LIME : GRAY);
         if (c->sheet == STUDIO && o->op == STUDIO_SING_LEVEL) {
             int inset_sing = c->view.plain_menus ? 27 : 0;
             int level = c->view.cider_vocal_level;
@@ -5955,14 +6024,9 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             reg(a, left - 8, top, span + 16, 43, PREF_SLIDER, PR_CO_VOCAL_LEVEL);
             continue;
         }
-        int len = *o->detail ? clamp((int)strlen(o->detail) * 8 + 9, 49, panel / 2 - 27) : 0;
-        if (len && (c->sheet == SONG_DETAILS || c->sheet == SONG_CREDITS))
-            len = clamp(measure(a, o->detail, o->detail + strlen(o->detail), 13) + 2, 12, panel / 2 - 27);
         int inset = c->view.plain_menus && !accent && !(c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS) ? 27 : 0;
-        bool heading = c->sheet == SONG_CREDITS && o->icon == ICON_LIST;
-        text(a, x + 65 - inset, top + 27, panel - 111 - len + inset, 15, heading ? LIME : WHITE, o->title, true);
-        if (len) text(a, x + panel - 38 - len, top + 27, len, 13, GRAY, o->detail, false);
-        reg(a, x + 22, top, panel - 44, 43, MENU_CHOICE, n);
+        choice_label(a, o, x + 65 - inset, top, x + panel - 38);
+        if (o->op != TEXT_ONLY) reg(a, x + 22, top, panel - 44, 43, MENU_CHOICE, n);
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
     if (!words && c->count > shown) {
@@ -6035,6 +6099,21 @@ static void collection_art(struct app *a, const struct list *l, int x, int y, in
         ring(a, tx, ty, half, half, r, 1, RULE_SOFT);
     }
 }
+static void collection_button(struct app *a, int x, int y, int width, int r, enum icon_id glyph,
+                              const char *label, enum action op, int arg) {
+    bool primary = op == ROW;
+    uint32_t ink = primary ? on_accent(LIME) : WHITE;
+    box(a, x, y, width, 38, r, primary ? LIME : PAINT(TEXT_INK, a->glass ? 20 : 28));
+    if (!primary) ring(a, x, y, width, 38, r, 1, RULE_STRONG);
+    feedback(a, op, arg, x, y, width, 38, r);
+    int inset = (width - label_width(a, label, 14, true)) / 2;
+    if (glyph != ICON_COUNT) {
+        icon(a, x + 28, y + 19, 16, glyph, primary ? ink : LIME);
+        inset = 46;
+    }
+    text(a, x + inset, y + 25, width - inset - 6, 14, ink, label, true);
+    reg(a, x, y, width, 38, op, arg);
+}
 static void collection_header(struct app *a, int x, int end, int y, int s) {
     const struct list *l = &a->tabs[a->page];
     bool artist = a->page == CATALOG && a->catalog_mode;
@@ -6051,7 +6130,7 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         art_rounded(a, &a->pages->latest, x, y, s, 12, 0);
     else
         collection_art(a, l, x, y, s, album);
-    int tx = x + s + 28, tw = end - tx;
+    int tx = x + s + (end - x < 580 ? 16 : 28), tw = end - tx;
     const char *title = names[a->page], *kind = fav_page ? "Apple Music · Personal Playlist" : "Playlist";
     if (a->page == LIBRARY) title = album ? l->songs[0].album : a->library_title;
     if (a->page == PLAYLISTS && playlist_active(a) >= 0) title = playlist_name(a, playlist_active(a));
@@ -6080,13 +6159,18 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
     if (empty) COPY(detail, artist ? "No playable songs in this region." : a->catalog_artist);
     // Play and Shuffle sit under the title, or as round buttons in the
     // top-right corner when Preferences ask and the header has room.
-    int pills = a->page == LIBRARY ? 237 : a->page == PLAYLISTS ? 119 : a->page == SMART ? 131
+    int pills = a->page == LIBRARY ? 241 : a->page == PLAYLISTS ? 119 : a->page == SMART ? 131
               : a->page == CATALOG ? 202 : a->page == HISTORY ? 90 : 0;
     bool corner = !empty && a->controls->view.header_right && tw >= pills + 320;
     int by = corner || empty ? y + s : y + s - 40;
     int font = a->controls->view.small_titles ? clamp(tw / 18, 24, 30) : clamp(tw / 14, 28, 44);
-    accent_bar(a, tx, by - 48 - font - 22, 56);
-    text(a, tx, by - 48 - font - 8, tw, 11, fav_page ? LIME : GRAY, kind, true);
+    if (tw < 340 && label_width(a, title, font, true) > tw) font = 24;
+    // Short headers can put the caption at the height of the action pills.
+    int caption = by - 70 - font;
+    if (caption >= y + 40 || tw >= pills + label_width(a, kind, 11, true) + 12) {
+        accent_bar(a, tx, caption, 56);
+        text(a, tx, caption + 14, tw, 11, fav_page ? LIME : GRAY, kind, true);
+    }
     text(a, tx, by - 46, tw, font, WHITE, title, true);
     // Cider-style metadata chips (song count + duration) on Favourite Songs
     if (fav_page) {
@@ -6130,33 +6214,24 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
     // Play from the top, or shuffle the whole list (rounded Cider pill buttons).
     if (!corner && !empty) {
         int br = fav_page ? 18 : 8;
-        box(a, tx, by, 116, 38, br, LIME);
-        feedback(a, ROW, 0, tx, by, 116, 38, br);
-        icon(a, tx + 28, by + 19, 16, ICON_PLAY, on_accent(LIME));
-        text(a, tx + 46, by + 25, 58, 14, on_accent(LIME), "Play", true);
-        reg(a, tx, by, 116, 38, ROW, 0);
-        int sx = tx + 128;
-        box(a, sx, by, 130, 38, br, PAINT(TEXT_INK, a->glass ? 20 : 28));
-        ring(a, sx, by, 130, 38, br, 1, RULE_STRONG);
-        feedback(a, SHUFFLE_PLAY, 0, sx, by, 130, 38, br);
-        icon(a, sx + 28, by + 19, 16, ICON_SHUFFLE, LIME);
-        text(a, sx + 46, by + 25, 74, 14, WHITE, "Shuffle", true);
-        reg(a, sx, by, 130, 38, SHUFFLE_PLAY, 0);
+        bool rename = a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12);
+        // Drop the decorative icons before losing a playlist action.
+        bool tight = (rename && tw < 380) || (fav_page && !a->offline && tw < 308);
+        int play_w = tight ? 68 : 116, shuffle_w = tight ? 86 : 130;
+        int sx = tx + play_w + (tight ? 8 : 12);
+        collection_button(a, tx, by, play_w, br, tight ? ICON_COUNT : ICON_PLAY, "Play", ROW, 0);
+        collection_button(a, sx, by, shuffle_w, br, tight ? ICON_COUNT : ICON_SHUFFLE, "Shuffle", SHUFFLE_PLAY, 0);
         if (fav_page && !a->offline) {
-            int fx = sx + 142;
+            int fx = sx + shuffle_w + 12;
             box(a, fx, by, 38, 38, 19, PAINT(TEXT_INK, a->glass ? 18 : 26));
             ring(a, fx, by, 38, 38, 19, 1, RULE_SOFT);
             feedback(a, FOCUS, 1, fx, by, 38, 38, 19);
             icon(a, fx + 19, by + 19, 15, ICON_SEARCH, WHITE);
             reg(a, fx, by, 38, 38, FOCUS, 1);
         }
-        if (a->page == LIBRARY && !strncmp(a->library_route, "playlists/p.", 12) && tw >= 380) {
-            int rx = sx + 140;
-            box(a, rx, by, 108, 38, br, PAINT(TEXT_INK, a->glass ? 20 : 28));
-            ring(a, rx, by, 108, 38, br, 1, RULE_STRONG);
-            feedback(a, OPEN_PANEL, CLOUD_RENAME_LIST, rx, by, 108, 38, br);
-            text(a, rx + 24, by + 25, 68, 14, WHITE, "Rename", true);
-            reg(a, rx, by, 108, 38, OPEN_PANEL, CLOUD_RENAME_LIST);
+        if (rename) {
+            int rx = sx + shuffle_w + (tight ? 8 : 10), rw = tight ? 94 : 108;
+            collection_button(a, rx, by, rw, br, ICON_COUNT, "Rename", OPEN_PANEL, CLOUD_RENAME_LIST);
         }
     }
     switch (a->page) {
@@ -6204,10 +6279,10 @@ static void collection(struct app *a, int x, int end, int h) {
     int s = clamp(w * 24 / 100 < (h - 180) * 36 / 100 ? w * 24 / 100 : (h - 180) * 36 / 100, 160, 232);
     int tall = s + 28, bottom = content_bottom(a, h);
     int rows = clamp((bottom - BAR - 32) / stride, 1, 32);
-    a->visible = rows;
     if (a->page == CATALOG && a->pages) {
         a->pages->section_view = pages_custom(a);
         if (a->pages->section_view) {
+            a->visible = rows;
             page_sections(a, x, end, bottom, s);
             return;
         }
@@ -6224,6 +6299,10 @@ static void collection(struct app *a, int x, int end, int h) {
     g->clip_bottom = bottom;
     collection_header(a, x, end, y, s);
     int heads = y + s + 20, rows_top = heads + 32;
+    // Keyboard navigation compares the song index to first + visible.
+    // At first == 0 the artwork takes space. After it scrolls away, model
+    // position 1 still starts at song index 0, so reserve that extra step.
+    a->visible = clamp(l->first ? rows - 1 : (bottom - rows_top) / stride, 1, rows);
     column_titles(a, x, end, heads);
     if (rows_top < bottom) {
         g->clip_top = rows_top;

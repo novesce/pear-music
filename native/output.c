@@ -20,7 +20,7 @@
 // The command line is always literal argv. Only the currently selected
 // player's process tree is eligible. Never change a server default.
 enum { DEVICE_LIMIT = 64, INPUT_LIMIT = 64, MAX_DEPTH = 8 };
-enum job { NONE, DEVICES, STREAMS, ANCESTRY, MOVE, VERSIONS };
+enum job { NONE, DEVICES, STREAMS, ANCESTRY, MOVE, VERSIONS, RECHECK };
 enum transport { LOCAL, NETWORK, AIRPLAY, CAST };
 struct device {
     char name[256], description[288];
@@ -48,6 +48,9 @@ struct output {
     char previous[256];
     bool overridden, previous_explicit, routing;
     int route_state;
+    uint64_t revision;
+    unsigned rechecks;
+    bool remote;
     pid_t warm_player;
     int warm_fd;
 };
@@ -125,6 +128,7 @@ static void done(struct app *a) {
     struct output *o = a->output;
     stop_command(a);
     if (o->job == ANCESTRY) ring_unwatch(a->ring, OUTPUT_PARENT);
+    if (o->job == RECHECK) ring_unwatch(a->ring, OUTPUT_RECHECK);
     drop(a, &o->player_fd);
     drop(a, &o->stream_fd);
     o->job = NONE;
@@ -161,6 +165,7 @@ void output_close(struct app *a) {
 }
 static bool fail(struct app *a) {
     enum job job = a->output->job;
+    if (job == DEVICES) a->output->count = 0;
     done(a);
     return notice(a, job == VERSIONS ? "Check the PipeWire packages or install pipewire-zeroconf."
                      : job == DEVICES
@@ -219,7 +224,9 @@ bool output_refresh(struct app *a) {
 }
 static bool move_player(struct app *a, pid_t firefox_child) {
     struct output *o = a->output;
+    o->remote = a->remote;
     o->player = a->remote ? firefox_child : a->local.pid;
+    o->rechecks = 0;
     o->next = o->moved = o->streams = o->failed = 0;
     notice(a, "Audio output selected for future playback.");
     if (o->player <= 1 || o->player == getpid()) return true;
@@ -232,6 +239,7 @@ bool output_select(struct app *a, int index, pid_t firefox_child) {
     if (!ensure(a) || index < 0 || index >= output_count(a)) return false;
     struct output *o = a->output;
     COPY(sink, index ? o->sinks[index - 1].name : "");
+    ++o->revision;
     o->airplay_selected = index && o->sinks[index - 1].kind == AIRPLAY;
     explicit_choice = true;
     return move_player(a, firefox_child);
@@ -239,22 +247,29 @@ bool output_select(struct app *a, int index, pid_t firefox_child) {
 const char *output_selected(void) {
     return sink;
 }
+uint64_t output_revision(const struct app *a) {
+    return a->output ? a->output->revision : 0;
+}
 bool output_overridden(const struct app *a) {
     return a->output && a->output->overridden;
 }
 int output_override_state(const struct app *a) {
     return output_overridden(a) ? a->output->route_state : -1;
 }
+bool output_lost(struct app *a, const char *name) {
+    if (!output_overridden(a) || !name || strcmp(name, sink)) return false;
+    struct output *o = a->output;
+    forget_warm_player(a);
+    done(a);
+    COPY(sink, o->previous);
+    explicit_choice = o->previous_explicit;
+    o->overridden = false;
+    ++o->revision;
+    return true;
+}
 bool output_override(struct app *a, const char *name, pid_t firefox_child) {
     if (!name) {
-        if (!output_overridden(a)) return false;
-        struct output *o = a->output;
-        forget_warm_player(a);
-        done(a);
-        COPY(sink, o->previous);
-        explicit_choice = o->previous_explicit;
-        o->overridden = false;
-        return move_player(a, firefox_child);
+        return output_lost(a, sink) && move_player(a, firefox_child);
     }
     const char *id = !strncmp(name, "pearcast-", 9)        ? name + 9
                      : !strncmp(name, "pear-studio-", 12)  ? name + 12
@@ -266,6 +281,7 @@ bool output_override(struct app *a, const char *name, pid_t firefox_child) {
     struct output *o = a->output;
     COPY(o->previous, sink);
     o->previous_explicit = explicit_choice;
+    ++o->revision;
     o->overridden = o->routing = explicit_choice = true;
     o->route_state = 0;
     COPY(sink, name);
@@ -287,21 +303,33 @@ bool output_override(struct app *a, const char *name, pid_t firefox_child) {
     }
     return true;
 }
+static void end_recheck(struct app *a) {
+    // A new player already inherited the private sink. Don't move the old one.
+    a->output->routing = false;
+    a->output->route_state = 1;
+    done(a);
+}
 void output_update(struct app *a, pid_t firefox_child) {
     struct output *o = a->output;
-    if (!o || !o->overridden || !o->warm_player) return;
+    if (!o || !o->overridden) return;
+    if (o->job == RECHECK &&
+        (a->remote != o->remote || (a->remote ? firefox_child : a->local.pid) != o->player))
+        end_recheck(a);
+    if (!o->warm_player) return;
     if (firefox_child != o->warm_player || o->route_state < 0) {
         forget_warm_player(a);
         return;
     }
     if (!a->remote || !a->have_song || !a->playing || a->pending || o->job != NONE) return;
-    // Consume the saved pidfd before the first request. No polling, and
-    // neither pause/resume nor a second song can re-arm this check.
+    // Consume the saved pidfd before the first request. Neither pause/resume
+    // nor a second song can re-arm this check.
     if (!alive(o->warm_fd)) {
         forget_warm_player(a);
         return;
     }
     o->player = o->warm_player;
+    o->remote = true;
+    o->rechecks = 0;
     o->player_fd = o->warm_fd;
     o->warm_player = 0;
     o->warm_fd = -1;
@@ -401,6 +429,20 @@ static bool inspect_parent(struct app *a, pid_t pid) {
     snprintf(path, sizeof path, "/proc/%d/stat", pid);
     return ring_read_file(a->ring, path, o->stat, sizeof(o->stat) - 1, OUTPUT_PARENT);
 }
+// A restart can break a list request or leave the player briefly absent.
+// Retain its original pidfd. Never replay a move or poll a healthy route.
+static bool recheck_streams(struct app *a) {
+    struct output *o = a->output;
+    static const unsigned delay[] = {250, 750, 1500};
+    if (!o->routing || o->failed || o->moved || !a->playing || !a->have_song ||
+        strncmp(sink, "pear-studio-", 12) || o->rechecks >= LEN(delay) || !alive(o->player_fd) ||
+        !ring_timeout(a->ring, delay[o->rechecks], OUTPUT_RECHECK, false))
+        return false;
+    stop_command(a);
+    ++o->rechecks;
+    o->job = RECHECK;
+    return true;
+}
 static void next_input(struct app *a) {
     struct output *o = a->output;
     drop(a, &o->stream_fd);
@@ -416,6 +458,7 @@ static void next_input(struct app *a) {
         // The playback notification can race a scan of a still-idle
         // browser. Let its one-shot check run before rejecting the route.
         bool waiting = a->remote && o->warm_player;
+        if (!waiting && recheck_streams(a)) return;
         o->route_state = (o->failed || (!o->moved && a->playing && !waiting)) ? -1 : 1;
         o->routing = false;
     }
@@ -605,7 +648,18 @@ bool output_event(struct app *a, uint64_t tag, int result, bool more) {
     if (!o) return false;
     if (tag >= OUTPUT_RAOP_DATA && tag < OUTPUT_END) return discovery_event(a, tag, result, more);
     if (o->job == NONE) return false;
+    if (tag == OUTPUT_RECHECK) {
+        if (o->job != RECHECK) return false;
+        if (!a->playing || !a->have_song || a->remote != o->remote ||
+            (!o->remote && a->local.pid != o->player) || !alive(o->player_fd)) {
+            end_recheck(a);
+            return true;
+        }
+        o->next = o->streams = 0;
+        return !launch(a, STREAMS);
+    }
     if (tag == OUTPUT_PARENT) {
+        if (o->job != ANCESTRY) return false;
         verify(a, result);
         return o->job == NONE;
     }
@@ -633,6 +687,7 @@ bool output_event(struct app *a, uint64_t tag, int result, bool more) {
         while (pid < 0 && errno == EINTR);
         if (pid != o->command || !WIFEXITED(status) || WEXITSTATUS(status)) {
             o->exited = pid != 0;
+            if (o->job == STREAMS && recheck_streams(a)) return false;
             if (o->job == MOVE) {
                 stop_command(a);
                 ++o->failed;
@@ -644,6 +699,7 @@ bool output_event(struct app *a, uint64_t tag, int result, bool more) {
         }
         o->exited = true;
     } else if (tag == OUTPUT_TIMEOUT) {
+        if (o->job == STREAMS && recheck_streams(a)) return false;
         fail(a);
         return true;
     }
@@ -670,7 +726,9 @@ bool output_event(struct app *a, uint64_t tag, int result, bool more) {
         if (o->job == DEVICES) {
             parse_sinks(o, list);
             done(a);
-            notice(a, o->count ? "" : "No additional devices found.");
+            notice(a, !o->overridden && output_active(a) < 0
+                          ? "Selected output unavailable. Reconnect it or choose another output."
+                          : o->count ? "" : "No additional devices found.");
         } else {
             parse_inputs(o, list);
             next_input(a);

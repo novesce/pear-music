@@ -35,7 +35,8 @@ extern const char js_Loudness[];
 extern const char js_Pages[];
 
 enum { MAX_READS = 8, STARTUP_MS = 60000 };
-enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, HEART_CLOCK, READ_CLOCK, LAST_TAG = READ_CLOCK + MAX_READS };
+enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, HEART_CLOCK, REORDER_CLOCK, READ_CLOCK,
+           LAST_TAG = READ_CLOCK + MAX_READS };
 enum step {
     IDLE,
     OPENING,
@@ -73,6 +74,12 @@ struct ff_read {
     void *opaque;
 };
 enum { PLAYLIST_BLOCK = 100 };
+struct playlist_reorder {
+    json_t *body; // Immutable JSON string, released once the frame owns a copy.
+    char id[130];
+    int seq;
+    unsigned timeout;
+};
 struct playlist_batch {
     char (*ids)[21];
     unsigned count, confirmed;
@@ -104,6 +111,7 @@ struct firefox {
     double media_sent_ms, sampled_wall_ms;
     char route[240], body[8000];
     struct playlist_batch batch;
+    struct playlist_reorder reorder;
     char rename_to[121];
     struct playlist_change changed_playlist;
     int64_t deadline, guest_since, button_since, play_by;
@@ -121,6 +129,7 @@ struct firefox {
     int interest;
     int seq;
     size_t received, sent, len;
+    char *large_tx;
     char tx[65536], rx[1024 * 1024];
 };
 
@@ -252,6 +261,26 @@ bool firefox_take_playlist(struct firefox *f, struct playlist_change *change) {
     return true;
 }
 
+// A mismatch before the PUT means the displayed order is stale. A lost
+// response after dispatch is ambiguous. Refresh in both cases, never retry.
+static void reorder_done(struct firefox *f, json_t *value) {
+    struct playlist_reorder *r = &f->reorder;
+    if (r->seq) ring_unwatch(f->ring, REORDER_CLOCK);
+    if (r->seq || f->submitted) {
+        json_t *page = json_object_get(value, "data");
+        if (yes(value, "ok") && json_is_object(page) && !json_object_size(page))
+            message(f, "Apple playlist order updated");
+        else if (json_integer_value(json_object_get(value, "status")) == 409)
+            message(f, "Playlist changed. Refresh and try again.");
+        else
+            message(f, "Edit unconfirmed. Check the playlist before retrying.");
+        COPY(f->changed_playlist.id, r->id);
+        f->changed_playlist.name[0] = 0;
+    }
+    json_decref(r->body);
+    *r = (struct playlist_reorder){0};
+}
+
 // Only a confirmed response advances the cursor. Never restart a write after
 // a lost response, even if the browser reconnects with the same account.
 static bool playlist_next(struct firefox *f, json_t *page) {
@@ -286,11 +315,12 @@ static void complete(struct firefox *f, json_t *page) {
                      "%u of %u tracks confirmed. Check the playlist before retrying.", b->confirmed, b->count);
         free(b->ids);
         *b = (struct playlist_batch){0};
-    } else if (f->request == PLAYLIST_RENAME || f->request == PLAYLIST_REORDER || f->request == PLAYLIST_REMOVE) {
+    } else if (f->request == PLAYLIST_REORDER) {
+        reorder_done(f, NULL);
+    } else if (f->request == PLAYLIST_RENAME || f->request == PLAYLIST_REMOVE) {
         changed = json_is_object(page) && !json_object_size(page);
         if (changed)
-            message(f, f->request == PLAYLIST_RENAME ? "Apple playlist renamed" :
-                       f->request == PLAYLIST_REORDER ? "Apple playlist order updated" : "Track removed from Apple playlist");
+            message(f, f->request == PLAYLIST_RENAME ? "Apple playlist renamed" : "Track removed from Apple playlist");
         else if (f->submitted) message(f, "Edit unconfirmed. Check the playlist before retrying.");
     }
     if (changed) {
@@ -319,6 +349,7 @@ static bool watch_io(struct firefox *f, int mask) {
 
 static void release_ws(struct firefox *f) {
     f->state.authorized = false;
+    if (f->reorder.seq) reorder_done(f, NULL);
     if (f->batch.confirmed || f->submitted) complete(f, NULL);
     if (f->heart_seq || f->step == HEART) heart_done(f, NULL);
     cancel_reads(f, false);
@@ -333,6 +364,8 @@ static void release_ws(struct firefox *f) {
     f->ws = NULL;
     f->multi = NULL;
     f->verified = f->busy = false;
+    free(f->large_tx);
+    f->large_tx = NULL;
     f->received = f->sent = f->len = 0;
     f->fd = -1;
 }
@@ -637,13 +670,17 @@ static bool spawn(struct firefox *f) {
 }
 
 static bool flush(struct firefox *f) {
+    const char *tx = f->large_tx ? f->large_tx : f->tx;
     while (f->sent < f->len) {
         size_t sent = 0;
-        CURLcode rc = curl_ws_send(f->ws, f->tx + f->sent, f->len - f->sent, &sent, 0, CURLWS_TEXT);
-        if (rc == CURLE_AGAIN) return watch_io(f, POLLIN | POLLOUT);
-        if (rc != CURLE_OK || !sent) return false;
+        CURLcode rc = curl_ws_send(f->ws, tx + f->sent, f->len - f->sent, &sent, 0, CURLWS_TEXT);
+        if (rc != CURLE_OK && rc != CURLE_AGAIN) return false;
         f->sent += sent;
+        if (rc == CURLE_AGAIN && f->sent < f->len) return watch_io(f, POLLIN | POLLOUT);
+        if (!sent) return false;
     }
+    free(f->large_tx);
+    f->large_tx = NULL;
     return f->watching || watch_io(f, POLLIN);
 }
 
@@ -655,12 +692,23 @@ static bool call(struct firefox *f, enum step step, const char *method, json_t *
     }
     do {
         f->seq = f->seq == INT_MAX ? 1 : f->seq + 1;
-    } while (read_by_id(f, f->seq) || f->seq == f->heart_seq);
+    } while (read_by_id(f, f->seq) || f->seq == f->heart_seq || f->seq == f->reorder.seq);
     json_t *request = json_pack("{s:i,s:s,s:o}", "id", f->seq, "method", method, "params", args);
     if (!request) return false;
     f->len = json_dumpb(request, f->tx, sizeof f->tx, JSON_COMPACT);
+    // The largest pair of 128-byte IDs, row syntax and BiDi string escapes
+    // fit in 320 bytes per track. Allocate only for the active frame.
+    if (f->len > sizeof f->tx) {
+        if (step == REQUEST && f->request == PLAYLIST_REORDER && f->len <= 80 * MIB)
+            f->large_tx = malloc(f->len);
+        if (!f->large_tx || json_dumpb(request, f->large_tx, f->len, JSON_COMPACT) != f->len) {
+            free(f->large_tx);
+            f->large_tx = NULL;
+            f->len = 0;
+        }
+    }
     json_decref(request);
-    if (!f->len || f->len > sizeof f->tx) return false;
+    if (!f->len) return false;
     f->sent = 0;
     f->step = step;
     f->busy = true;
@@ -860,10 +908,20 @@ static bool kit(struct firefox *f) {
 static bool tick(struct firefox *f);
 static bool standby(struct firefox *f);
 
-// One writer, multiple outstanding BiDi evaluations. Only detach a GET
-// after flush(), never a partial frame or an account mutation.
-static bool yield_read(struct firefox *f) {
+// Reuse the writer only after the whole frame has left it. The reorder's
+// preflight and readback can span thousands of pages. Keep its write lock
+// and watchdog separate so playback and independent GETs can continue.
+static bool yield_writer(struct firefox *f) {
     if (!f->busy || f->sent != f->len) return true;
+    if (f->step == REQUEST && f->request == PLAYLIST_REORDER) {
+        if (!ring_timeout(f->ring, f->reorder.timeout, REORDER_CLOCK, false)) return false;
+        f->reorder.seq = f->seq;
+        f->busy = f->submitted = false;
+        f->request = NONE;
+        stage_read(f);
+        if (f->song[0] || heart_waiting(f) || f->request != NONE) return tick(f);
+        return standby(f);
+    }
     if (f->step == HEART) {
         if (!ring_timeout(f->ring, 15000, HEART_CLOCK, false)) return false;
         f->heart_seq = f->seq;
@@ -883,6 +941,22 @@ static bool yield_read(struct firefox *f) {
     return standby(f);
 }
 
+// Pass a single quoted JSON string as a BiDi argument, outside the fixed
+// script source buffers. Only Session.js may turn it into one guarded PUT.
+static bool send_reorder(struct firefox *f) {
+    json_t *fn = json_sprintf(
+        "body=>(location.origin==='https://music.apple.com' && window===window.top && !window.opener)"
+        "?Promise.resolve((\n%s('PUT','/v1/me/library/playlists/%s/tracks',body)\n))"
+        ".then(value=>JSON.stringify(value)):null", js_Session, f->reorder.id);
+    if (!fn) return false;
+    json_t *args = json_pack("{s:o,s:{s:s},s:b,s:b,s:[{s:s,s:o}]}",
+                             "functionDeclaration", fn, "target", "context", f->context,
+                             "awaitPromise", 1, "userActivation", 1, "arguments",
+                             "type", "string", "value", f->reorder.body);
+    f->reorder.body = NULL;
+    return call(f, REQUEST, "script.callFunction", args) && yield_writer(f);
+}
+
 static bool request(struct firefox *f) {
     char code[40960];
     int n;
@@ -891,6 +965,7 @@ static bool request(struct firefox *f) {
         f->request == PLAYLIST_REMOVE || f->request == PLAYLIST_REORDER) {
         if (f->submitted) return false;
         f->submitted = true;
+        if (f->request == PLAYLIST_REORDER) return send_reorder(f);
     }
     if (f->request == SONGS && (!strcmp(f->route, "editable") || !strcmp(f->route, "favorite-playlists")))
         n = snprintf(code, sizeof code, "%s('GET','/v1/me/library/playlists?limit=100&offset=%u%s')",
@@ -917,9 +992,6 @@ static bool request(struct firefox *f) {
     else if (f->request == PLAYLIST_REMOVE)
         n = snprintf(code, sizeof code, "%s('DELETE','/v1/me/library/playlists/%s/tracks?ids%%5B%s%%5D=%s')",
                      js_Session, f->route, f->favorite[0] == 'i' ? "library-songs" : "songs", f->favorite);
-    else if (f->request == PLAYLIST_REORDER)
-        n = snprintf(code, sizeof code, "%s('PUT','/v1/me/library/playlists/%s/tracks',%s)", js_Session,
-                     f->route, f->body);
     else if (f->request == SONG_INFO)
         n = snprintf(code, sizeof code, "%s('%s','%s')", js_SongInfo,
                      country(f->region) ? f->region : f->market, f->favorite);
@@ -951,7 +1023,7 @@ static bool request(struct firefox *f) {
     else
         return false;
     if (n < 0 || (size_t)n >= sizeof code) return false;
-    return eval(f, REQUEST, code, false) && yield_read(f);
+    return eval(f, REQUEST, code, false) && yield_writer(f);
 }
 
 static bool send_heart(struct firefox *f) {
@@ -964,7 +1036,7 @@ static bool send_heart(struct firefox *f) {
     int n = snprintf(code, sizeof code, "%s('%s',%s,'%s',%s,%s)", js_Favorite, f->heart_id, operation,
                      country(f->region) ? f->region : "", f->heart_wanted == -1 ? "true" : "false",
                      f->heart_artist ? "true" : "false");
-    return n > 0 && (size_t)n < sizeof code && eval(f, HEART, code, false) && yield_read(f);
+    return n > 0 && (size_t)n < sizeof code && eval(f, HEART, code, false) && yield_writer(f);
 }
 static bool tick(struct firefox *f) {
     if (f->busy) return false;
@@ -1021,14 +1093,18 @@ static bool tick(struct firefox *f) {
 static bool wake_media(struct firefox *f) {
     if (!f->song[0] || f->step < KIT || f->step >= STANDBY) return true;
     f->wake = true;
-    return f->busy ? yield_read(f) : tick(f);
+    return f->busy ? yield_writer(f) : tick(f);
 }
 
 static bool standby(struct firefox *f) {
     f->warming = false;
     f->state.pending = false;
     f->step = STANDBY;
-    if (!timeout_ms(f, f->quick ? 120000 : 30000)) retire(f);
+    if (f->reorder.seq) {
+        // REORDER_CLOCK owns the deadline until the pending edit finishes.
+        if (f->timer) ring_unwatch(f->ring, CLOCK);
+        f->timer = false;
+    } else if (!timeout_ms(f, f->quick ? 120000 : 30000)) retire(f);
     return true;
 }
 
@@ -1100,7 +1176,7 @@ static bool check_session(struct firefox *f, json_t *status) {
         if (!was) message(f, "Signed in to Apple Music");
         if (heart_waiting(f)) return send_heart(f);
         if (f->request != NONE) return request(f);
-        if (has_reads(f) || f->heart_seq) return standby(f);
+        if (has_reads(f) || f->heart_seq || f->reorder.seq) return standby(f);
         if (f->warming) {
             // MusicKit already started the authorized region lookup. Don't
             // hold a user request behind it or poll through the idle period.
@@ -1355,7 +1431,7 @@ static bool heart_timeout(struct firefox *f) {
     if (!f->heart_recheck && f->heart_wanted >= 0 && f->verified && f->state.authorized && !f->login) {
         f->heart_recheck = true;
         message(f, "Checking Apple favorites…");
-        return f->busy ? yield_read(f) : tick(f);
+        return f->busy ? yield_writer(f) : tick(f);
     }
     heart_done(f, NULL);
     return true;
@@ -1367,6 +1443,13 @@ static bool reply(struct firefox *f, json_t *message_in) {
     json_t *r = json_object_get(message_in, "result");
     json_int_t id = json_integer_value(json_object_get(message_in, "id"));
     bool success = !strcmp(text(message_in, "type"), "success") && json_is_object(r);
+    if (f->reorder.seq && id == f->reorder.seq) {
+        json_t *value = success && f->state.authorized ? script_value(r) : NULL;
+        reorder_done(f, value);
+        json_decref(value);
+        if (f->step == STANDBY && !f->busy) standby(f);
+        return true;
+    }
     if (f->heart_seq && id == f->heart_seq) {
         json_t *value = success && f->state.authorized ? script_value(r) : NULL;
         if (!value || json_integer_value(json_object_get(value, "status")) == 409 ||
@@ -1467,7 +1550,7 @@ static bool socket_event(struct firefox *f, int mask) {
         int flags = ((mask & POLLIN) ? CURL_CSELECT_IN : 0) | ((mask & POLLOUT) ? CURL_CSELECT_OUT : 0);
         return connect_step(f, f->fd, flags);
     }
-    if (f->sent < f->len && (!flush(f) || !yield_read(f))) return false;
+    if (f->sent < f->len && (!flush(f) || !yield_writer(f))) return false;
     if (!(mask & POLLIN)) return !(mask & POLLHUP);
     while (f->ws) {
         size_t n = 0;
@@ -1504,6 +1587,13 @@ static void child_exit(struct firefox *f) {
 
 void firefox_event(struct firefox *f, uint64_t tag, int res, bool more) {
     if (!f || tag < CHILD || tag >= LAST_TAG) return;
+    if (tag == REORDER_CLOCK) {
+        if (f->reorder.seq && res == -ETIME) {
+            reorder_done(f, NULL);
+            if (f->step == STANDBY && !f->busy) standby(f);
+        }
+        return;
+    }
     if (tag == HEART_CLOCK) {
         if (f->heart_seq && !heart_timeout(f)) fail(f, "Could not verify Apple favorites.");
         return;
@@ -1611,7 +1701,7 @@ static bool ensure(struct firefox *f, bool login) {
         if (f->step != CLOSING) retire(f);
     } else if (f->step >= KIT) {
         if (f->step == STANDBY) f->deadline = millis() + 30000;
-        if (!(f->busy ? yield_read(f) : tick(f))) {
+        if (!(f->busy ? yield_writer(f) : tick(f))) {
             fail(f, "Could not contact Apple Music");
             return false;
         }
@@ -1650,7 +1740,8 @@ void firefox_fast_poll(struct firefox *f, bool active) {
 void firefox_idle_policy(struct firefox *f, bool quick) {
     if (!f) return;
     f->quick = quick;
-    if (!quick && !f->heart_id[0] && !has_reads(f) && (f->warming || f->step == STANDBY)) fail(f, "");
+    if (!quick && !f->heart_id[0] && !has_reads(f) && !f->reorder.seq &&
+        (f->warming || f->step == STANDBY)) fail(f, "");
 }
 
 static bool play_kind(struct firefox *f, const char *id, double volume, bool video) {
@@ -1688,7 +1779,7 @@ bool firefox_play(struct firefox *f, const char *id, double volume) {
     return play_kind(f, id, volume, false);
 }
 bool firefox_login(struct firefox *f) {
-    if (!f || f->draining || f->heart_id[0] ||
+    if (!f || f->draining || f->heart_id[0] || f->reorder.seq ||
         (f->request != NONE && !background_read(f->request))) return false;
     if (f->login && f->state.pending) return true;
     // Explicit sign-in takes precedence over background GETs. Never
@@ -1820,8 +1911,11 @@ bool firefox_page(struct firefox *f, const char *kind, const char *id, void (*do
     return kind && (!strcmp(kind, "artist") || !strcmp(kind, "album") || !strcmp(kind, "credit")) && numeric(id) &&
            enqueue_read(f, PAGE, kind, id, 0, done, opaque);
 }
+static bool can_write(const struct firefox *f) {
+    return f && f->request == NONE && !f->reorder.seq;
+}
 bool firefox_save(struct firefox *f, const char *id, bool video) {
-    if (!f || f->request != NONE || !numeric(id)) return false;
+    if (!can_write(f) || !numeric(id)) return false;
     strcpy(f->route, video ? "music-videos" : "songs");
     strcpy(f->favorite, id);
     f->request = SAVE;
@@ -1857,7 +1951,7 @@ static bool playlist_chunk(struct firefox *f, const char *name) {
 
 static bool playlist_write(struct firefox *f, const char *name, const char *playlist_id, json_t *songs) {
     size_t count = json_array_size(songs);
-    if (!f || f->request != NONE || !count || count > LIST_MAX) return false;
+    if (!can_write(f) || !count || count > LIST_MAX) return false;
     // Validate and snapshot the whole sequence before making the first POST.
     char (*ids)[21] = calloc(count, sizeof *ids);
     if (!ids) return false;
@@ -1890,7 +1984,7 @@ static bool valid_private_playlist_id(const char *id) {
 }
 
 static bool valid_library_song_id(const char *id) {
-    if (!id || !*id || strlen(id) > 20) return false;
+    if (!id || !*id || strlen(id) > 128) return false;
     if (numeric(id)) return true;
     return !strncmp(id, "i.", 2) && id[2] &&
            !id[2 + strspn(id + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")];
@@ -1903,7 +1997,7 @@ bool firefox_playlist_add(struct firefox *f, const char *id, json_t *songs) {
 }
 
 bool firefox_playlist_rename(struct firefox *f, const char *playlist_id, const char *new_name) {
-    if (!f || f->request != NONE || !valid_private_playlist_id(playlist_id) || !new_name || !*new_name ||
+    if (!can_write(f) || !valid_private_playlist_id(playlist_id) || !new_name || !*new_name ||
         strlen(new_name) > 120)
         return false;
     for (const unsigned char *p = (const unsigned char *)new_name; *p; p++)
@@ -1928,8 +2022,8 @@ bool firefox_playlist_rename(struct firefox *f, const char *playlist_id, const c
 }
 
 bool firefox_playlist_remove(struct firefox *f, const char *playlist_id, const char *track_id) {
-    if (!f || f->request != NONE || !valid_private_playlist_id(playlist_id) ||
-        !valid_library_song_id(track_id))
+    if (!can_write(f) || !valid_private_playlist_id(playlist_id) ||
+        !valid_library_song_id(track_id) || strlen(track_id) >= sizeof f->favorite)
         return false;
     strcpy(f->route, playlist_id);
     strcpy(f->favorite, track_id);
@@ -1938,35 +2032,54 @@ bool firefox_playlist_remove(struct firefox *f, const char *playlist_id, const c
     return ensure(f, false);
 }
 
-bool firefox_playlist_reorder(struct firefox *f, const char *playlist_id, json_t *songs) {
-    if (!f || f->request != NONE || !valid_private_playlist_id(playlist_id) ||
-        !json_array_size(songs) || json_array_size(songs) > 100)
-        return false;
+// Consume each original ID exactly once. Equal lengths alone would permit a
+// deletion and an insertion to masquerade as an order change.
+static bool playlist_permutation(json_t *original, json_t *desired) {
+    json_t *remaining = json_object(), *id;
+    if (!remaining) return false;
+    bool valid = false;
+    size_t i;
+    json_array_foreach(original, i, id) {
+        const char *s = json_string_value(id);
+        if (json_string_length(id) > 128 || !valid_library_song_id(s) || strlen(s) != json_string_length(id) ||
+            json_object_get(remaining, s) || json_object_set(remaining, s, json_true())) goto done;
+    }
+    json_array_foreach(desired, i, id) {
+        const char *s = json_string_value(id);
+        if (!s || json_string_length(id) > 128 || strlen(s) != json_string_length(id) ||
+            json_object_del(remaining, s)) goto done;
+    }
+    valid = !json_object_size(remaining);
+done:
+    json_decref(remaining);
+    return valid;
+}
+
+bool firefox_playlist_reorder(struct firefox *f, const char *playlist_id, json_t *original, json_t *desired) {
+    size_t count = json_array_size(original);
+    if (!can_write(f) || !valid_private_playlist_id(playlist_id) || count < 2 || count > LIST_MAX ||
+        json_array_size(desired) != count || !playlist_permutation(original, desired)) return false;
     json_t *rows = json_array(), *id;
     if (!rows) return false;
     size_t i;
-    json_array_foreach(songs, i, id) {
-        const char *s = json_string_value(id);
-        if (!s || !valid_library_song_id(s) || strlen(s) != json_string_length(id) ||
-            json_array_append_new(rows, json_pack("{s:s,s:s}", "type",
-                                                  s[0] == 'i' ? "library-songs" : "songs", "id", s))) {
+    json_array_foreach(desired, i, id) {
+        const char *type = json_string_value(id)[0] == 'i' ? "library-songs" : "songs";
+        if (json_array_append_new(rows, json_pack("{s:s,s:O}", "type", type, "id", id))) {
             json_decref(rows);
             return false;
         }
     }
-    json_t *body = json_pack("{s:o}", "data", rows);
+    json_t *body = json_pack("{s:o,s:O}", "data", rows, "expected", original);
     if (!body) return false;
     char *raw = json_dumps(body, JSON_COMPACT);
     json_decref(body);
     if (!raw) return false;
-    json_t *str = json_string(raw);
+    f->reorder.body = json_string_nocheck(raw);
     free(raw);
-    if (!str) return false;
-    size_t n = json_dumpb(str, f->body, sizeof f->body, JSON_ENCODE_ANY | JSON_ENSURE_ASCII);
-    json_decref(str);
-    if (!n || n >= sizeof f->body) return false;
-    f->body[n] = 0;
-    strcpy(f->route, playlist_id);
+    if (!f->reorder.body) return false;
+    strcpy(f->reorder.id, playlist_id);
+    // Two 100-track GET passes plus a single PUT, independent of playback.
+    f->reorder.timeout = 60000 + 4000 * ((count + 99) / 100);
     f->request = PLAYLIST_REORDER;
     f->submitted = false;
     return ensure(f, false);
@@ -2019,6 +2132,8 @@ void firefox_free(struct firefox *f) {
         finish_child(f);
     }
     free(f->batch.ids);
+    json_decref(f->reorder.body);
+    free(f->large_tx);
     struct area storage = f->storage;
     area_free(&storage);
 }

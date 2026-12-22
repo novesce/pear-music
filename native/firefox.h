@@ -62,7 +62,9 @@ bool firefox_playlist(struct firefox *, const char *name, json_t *songs);
 bool firefox_playlist_add(struct firefox *, const char *playlist_id, json_t *songs);
 bool firefox_playlist_rename(struct firefox *, const char *playlist_id, const char *new_name);
 bool firefox_playlist_remove(struct firefox *, const char *playlist_id, const char *track_id);
-bool firefox_playlist_reorder(struct firefox *, const char *playlist_id, json_t *songs);
+// Borrow both complete arrays of string IDs. Session.js checks the original
+// order against Apple before replacing it with the desired permutation.
+bool firefox_playlist_reorder(struct firefox *, const char *playlist_id, json_t *original, json_t *desired);
 bool firefox_song_details(struct firefox *, const char *id, void (*done)(void *, json_t *), void *opaque);
 bool firefox_variants(struct firefox *, const char *id, void (*done)(void *, json_t *), void *opaque);
 // Apple's TTML lyrics for a catalog song: {ttml} or NULL. words asks for

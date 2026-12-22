@@ -56,9 +56,24 @@
         Object.keys(obj).length === keys.length && keys.every(k => Object.hasOwn(obj, k));
     const tracks = list => only(list, 'data') && Array.isArray(list.data) && list.data.length > 0 &&
         list.data.length <= 100 && list.data.every(t => only(t, 'type', 'id') && t.type === 'songs' && typeof t.id === 'string' && number.test(t.id));
-    const editableTracks = list => only(list, 'data') && Array.isArray(list.data) && list.data.length > 0 &&
-        list.data.length <= 100 && list.data.every(t => only(t, 'type', 'id') && typeof t.id === 'string' &&
-            ((t.type === 'songs' && number.test(t.id)) || (t.type === 'library-songs' && libSong.test(t.id))));
+    // A PUT replaces the complete sequence. The native client supplies the
+    // reviewed order separately. Neither the precondition nor any identity
+    // outside that order may reach the write endpoint.
+    const maxTracks = 262144;
+    let reorder;
+    function validReorder(list) {
+        if (!only(list, 'data', 'expected') || !Array.isArray(list.data) || !Array.isArray(list.expected) ||
+            list.data.length < 2 || list.data.length > maxTracks || list.expected.length !== list.data.length)
+            return false;
+        const remaining = new Set(list.expected);
+        if (remaining.size !== list.expected.length) return false;
+        for (const t of list.data) {
+            if (!only(t, 'type', 'id') || typeof t.id !== 'string' ||
+                !((t.type === 'songs' && number.test(t.id)) || (t.type === 'library-songs' && libSong.test(t.id))) ||
+                !remaining.delete(t.id)) return false;
+        }
+        return true;
+    }
     function renamePayload(obj) {
         if (!only(obj, 'attributes')) return false;
         const a = obj.attributes;
@@ -89,11 +104,10 @@
         fetchOptions.body = JSON.stringify(data);
         fetchOptions.headers = {'Content-Type':'application/json'};
     } else if (method === 'PUT' && playlistTracks.test(route)) {
-        if (query || typeof body !== 'string' || body.length > 1048576) return fail(400);
-        let data;
-        try { data = JSON.parse(body); } catch { return fail(400); }
-        if (!editableTracks(data)) return fail(400);
-        fetchOptions.body = JSON.stringify(data);
+        if (query || typeof body !== 'string' || body.length > 80 * 1024 * 1024) return fail(400);
+        try { reorder = JSON.parse(body); } catch { return fail(400); }
+        if (!validReorder(reorder)) return fail(400);
+        fetchOptions.body = JSON.stringify({data:reorder.data});
         fetchOptions.headers = {'Content-Type':'application/json'};
     } else if (method === 'DELETE' && playlistTracks.test(route)) {
         if (body !== null ||
@@ -339,6 +353,48 @@
             }
             return {ok: true, data: {shelves}};
         }
+        // Re-read the live relationship, including later pages. Match catalog
+        // IDs the same way as catalog.c, even when rows use library IDs.
+        // Consume a cursor only as a checked count, never as a URL to fetch.
+        // Leave time for dispatch and readback inside the native watchdog.
+        // A throttled page must not wake up and write a timed-out edit.
+        const clock = () => globalThis.performance?.now?.() ?? Date.now();
+        const deadline = reorder && clock() + 30000 + 2000 * Math.ceil(reorder.data.length / 100);
+        async function matchesOrder(after) {
+            let offset = 0;
+            while (offset < reorder.data.length) {
+                if (!current() || (!after && clock() >= deadline)) return false;
+                const response = await kit.api.music(route,
+                    {limit:'100',offset:String(offset),include:'catalog'}, {fetchOptions:{method:'GET',cache:'no-store'}});
+                const status = statusOf(response), page = response?.data;
+                if (!current() || (status !== undefined && !(status >= 200 && status < 300)) ||
+                    page?.errors?.length || page?.incomplete || !Array.isArray(page?.data) || !page.data.length ||
+                    page.data.length > 100 || offset + page.data.length > reorder.data.length ||
+                    (page.meta?.total != null && page.meta.total !== reorder.data.length)) return false;
+                for (const row of page.data) {
+                    if (row?.type !== 'songs' && row?.type !== 'library-songs') return false;
+                    const expected = after ? reorder.data[offset].id : reorder.expected[offset];
+                    const catalog = row.type === 'songs' ? row : row.relationships?.catalog?.data?.[0];
+                    const catalogId = catalog?.type === 'songs' && typeof catalog.id === 'string' && number.test(catalog.id)
+                        ? catalog.id : row.attributes?.playParams?.catalogId;
+                    if ((libSong.test(expected) ? row.id : catalogId) !== expected) return false;
+                    ++offset;
+                }
+                if (page.next == null) return offset === reorder.data.length;
+                if (typeof page.next !== 'string' || page.next.length > 4096) return false;
+                const next = new URL(page.next, location.origin + route);
+                const cursors = next.searchParams.getAll('offset');
+                if ((next.origin !== location.origin && next.origin !== 'https://api.music.apple.com') ||
+                    next.pathname !== route || cursors.length !== 1 || cursors[0] !== String(offset)) return false;
+            }
+            return false; // next advertised more rows than the reviewed playlist
+        }
+        if (reorder) {
+            const unchanged = await matchesOrder(false);
+            if (!current()) return fail(401);
+            if (clock() >= deadline) return fail(408);
+            if (!unchanged) return fail(409);
+        }
         // MusicKit v3 takes URL parameters separately from fetch options.
         // Never retry a mutation or follow an arbitrary response link.
         // The Apple Music page reads the HTTP method directly from options.
@@ -364,6 +420,12 @@
         const page = result?.data;
         const status = statusOf(result);
         if (status !== undefined && !(status >= 200 && status < 300) || page?.errors?.length) return failed(status);
+        if (reorder) {
+            // A timeout or mismatching readback is ambiguous. Never retry a
+            // mutation, and never tell the user that a partial write succeeded.
+            if (!(status >= 200 && status < 300) || !await matchesOrder(true)) return fail(502);
+            return current() ? {ok:true, data:{}} : fail(401);
+        }
         if (method !== 'GET' && route !== playlists)
             return status >= 200 && status < 300 ? {ok:true, data:{}} : fail(502);
         if (!Array.isArray(page?.data) || page.data.length > Number(params.limit ?? 100)) return fail(502);

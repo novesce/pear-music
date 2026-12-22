@@ -454,6 +454,7 @@ bool mix_load(struct mix_options *o, json_t *obj) {
         !setting_bool(obj, "Apple", &m.apple, false) || !setting_bool(obj, "Skips", &m.skips, false) ||
         !setting_bool(obj, "Albums", &m.albums, false) ||
         !setting_bool(obj, "Playlists", &m.playlists, false) ||
+        !setting_bool(obj, "Autoplay", &m.autoplay, false) ||
         !setting_bool(obj, "Live", &m.live, false) || !setting_bool(obj, "Dj", &m.dj, false) ||
         !setting_bool(obj, "Energy", &m.energy, false))
         return false;
@@ -461,10 +462,10 @@ bool mix_load(struct mix_options *o, json_t *obj) {
     return true;
 }
 json_t *mix_save(struct mix_options o) {
-    return json_pack("{s:b,s:i,s:b,s:b,s:b,s:b,s:b,s:b,s:b,s:i,s:i,s:b}", "Enabled", o.enabled,
+    return json_pack("{s:b,s:i,s:b,s:b,s:b,s:b,s:b,s:b,s:b,s:i,s:i,s:b,s:b}", "Enabled", o.enabled,
                      "Seconds", o.seconds, "Adaptive", o.adaptive, "Apple", o.apple, "Skips", o.skips,
                      "Albums", o.albums, "Playlists", o.playlists, "Live", o.live, "Dj", o.dj, "Tempo",
-                     o.tempo, "Loudness", o.loudness, "Energy", o.energy);
+                     o.tempo, "Loudness", o.loudness, "Energy", o.energy, "Autoplay", o.autoplay);
 }
 static bool percent(json_t *obj, const char *key, int *field) {
     json_t *v = json_object_get(obj, key);
@@ -505,6 +506,7 @@ bool mix_import(struct mix_options *o, const char *json) {
               percent(d, "loudnessSensitivity", &m.loudness) &&
               setting_bool(exclude, "albums", &m.albums, true) &&
               setting_bool(exclude, "playlists", &m.playlists, true) &&
+              setting_bool(exclude, "autoplay", &m.autoplay, true) &&
               setting_bool(exclude, "liveAlbums", &m.live, true) &&
               setting_bool(exclude, "djMixes", &m.dj, true);
     m.adaptive = dj || (!cross && m.adaptive);

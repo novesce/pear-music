@@ -37,6 +37,8 @@ bool apple_api_playlist_rename_request(const char *playlist_id, const char *new_
                                        size_t url_cap, char *body_out, size_t body_cap);
 bool apple_api_playlist_remove_request(const char *playlist_id, const char *track_id, char *url_out,
                                        size_t url_cap);
+// Build one complete Apple PUT payload in caller-owned storage (up to LIST_MAX
+// unique IDs). The original-order precondition stays local to Session.js.
 bool apple_api_playlist_reorder_request(const char *playlist_id, const char *const *track_ids, size_t count,
                                         char *url_out, size_t url_cap, char *body_out, size_t body_cap);
 #endif

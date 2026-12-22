@@ -12,7 +12,7 @@ struct ring;
 enum { MIX_STREAM_SECONDS = 10 };
 struct mix_options {
     int seconds, tempo, loudness;
-    bool adaptive, energy, enabled, apple, skips, albums, playlists, live, dj;
+    bool adaptive, energy, enabled, apple, skips, albums, playlists, live, dj, autoplay;
 };
 #define MIX_DEFAULTS                                                                                   \
     ((struct mix_options){.seconds = 4,                                                                \
@@ -21,7 +21,8 @@ struct mix_options {
                           .adaptive = true,                                                            \
                           .apple = true,                                                               \
                           .skips = true,                                                               \
-                          .playlists = true})
+                          .playlists = true,                                                           \
+                          .autoplay = true})
 bool mix_load(struct mix_options *, json_t *object);
 json_t *mix_save(struct mix_options);
 bool mix_import(struct mix_options *, const char *json);

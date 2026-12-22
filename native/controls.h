@@ -143,7 +143,8 @@ enum sheet {
     REMOTE_ADDRESS,
     WIDGET_EDIT,
     BROWSER_OPTIONS,
-    CLOUD_EDIT_CONFIRM
+    CLOUD_EDIT_CONFIRM,
+    CLOUD_POSITION
 };
 struct choice {
     char title[132], detail[128];
@@ -170,7 +171,8 @@ struct controls {
     struct song target;
     char cloud_id[130], cloud_name[240];
     unsigned cloud_generation, cloud_epoch, cloud_revision, cloud_queue_revision;
-    int cloud_count, cloud_op;
+    int cloud_count, cloud_op, cloud_to;
+    uint64_t cloud_order;
     bool cloud_queue;
     struct song cloud_song;
 

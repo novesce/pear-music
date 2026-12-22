@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panels.h"
+#include "stream_plan.h"
 #include "style_import.h"
 #include "desktop.h"
 #include "a11y.h"
@@ -1120,6 +1121,7 @@ void preferences_action(struct app *a, int id) {
             break;
         case PR_AUTOPLAY:
             p->autoplay = !p->autoplay;
+            if (!p->autoplay) forget_autoplay(a);
             break;
         case PR_MEDIA_KEYS:
             p->share_media_keys = !p->share_media_keys;

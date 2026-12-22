@@ -239,7 +239,171 @@ static void consecutive(void) {
     processor_free(p);
 }
 
+// Build a full lead through processor_run, then measure the actual first
+// frame on the right, the spacing of subsequent attacks and the lyric clock.
+// A is on the left. The nominal overlap starts two seconds into its tail.
+enum { RESERVE = 2 * STUDIO_RATE, LEAD = 6 * STUDIO_RATE, OFFSET = STUDIO_RATE / 5,
+       PICKUP = STUDIO_RATE / 10 };
+static float pulse(int frame, int bpm, int accent) {
+    int beat = 60 * STUDIO_RATE / bpm;
+    frame += 8 * beat;
+    if (frame % beat >= STUDIO_RATE / 40) return 0;
+    return (frame / beat) % 4 == accent ? .6f : .2f;
+}
+
+struct measured {
+    int first;
+    float middle, peak;
+};
+static struct measured transition(struct mix_options mix, int a, int b, bool bar, float level,
+                                  int wait) {
+    struct processor *p = processor_new();
+    struct studio_report r;
+    struct mix_frame data[STUDIO_BLOCK];
+    assert(p && processor_command(p, &(struct studio_command){.op = CONFIGURE, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){.op = APPLE_TRACK, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){
+        .op = ARM_FADE, .ms = 4000, .remaining_ms = 106000}));
+    for (int t = -108 * STUDIO_RATE; t < 0; t += STUDIO_BLOCK) {
+        fill(data, .125f, 0);
+        if (a && t >= -LEAD)
+            for (int i = 0; i < STUDIO_BLOCK; ++i)
+                data[i].l = .01f + pulse(t + LEAD - RESERVE - OFFSET + i, a, bar ? 1 : -1);
+        processor_run(p, data, &r);
+    }
+    assert(processor_command(p, &(struct studio_command){
+        .op = TRANSITION, .generation = 1, .ms = 4000, .mix = mix}));
+    assert(processor_command(p, &(struct studio_command){.op = ARM_FADE, .generation = 1}));
+    struct measured m = {.first = -1};
+    int delay = 0, attacks = 0;
+    int pickup = bar ? PICKUP : 0;
+    bool last = false;
+    for (int t = 0; t < LEAD; t += STUDIO_BLOCK) {
+        for (int i = 0; i < STUDIO_BLOCK; ++i) {
+            int at = t + i - wait;
+            float y = at < 0 ? 0 : b ? pulse(at - pickup, b, bar ? 0 : -1) : level;
+            // Put a very soft pickup and a rest before the downbeat.
+            if (at >= 0 && at < pickup) y = at < STUDIO_BLOCK ? .00001f : 0;
+            data[i] = level < 0 ? (struct mix_frame){.125f, 0} : (struct mix_frame){0, y};
+        }
+        if (processor_run(p, data, &r)) {
+            assert(r.kind == LATENCY && r.generation == 1);
+            delay = r.delay_ms;
+            assert(delay * 48 <= t + STUDIO_BLOCK - wait);
+        }
+        for (int i = 0; i < STUDIO_BLOCK; ++i) {
+            float x = data[i].l, y = data[i].r;
+            assert(isfinite(x) && isfinite(y) && fabsf(x) <= 1 && fabsf(y) <= 1);
+            m.peak = fmaxf(m.peak, x);
+            if (y && !last) {
+                if (m.first < 0) m.first = t + i;
+                if (b && t + i >= m.first + pickup) {
+                    assert(t + i == m.first + pickup + attacks * (60 * STUDIO_RATE / b));
+                    ++attacks;
+                }
+            }
+            last = y != 0;
+            if (t + i + 1 == (m.first + LEAD) / 2) m.middle = y;
+            if (t + i == LEAD - 1 && level >= 0) assert(x == 0 && (b || y == level));
+        }
+    }
+    if (level >= 0) assert(delay == (m.first - wait) / 48);
+    if (b) assert(attacks >= 4);
+    processor_free(p);
+    return m;
+}
+
+static void musical(void) {
+    struct mix_options mix = MIX_DEFAULTS;
+    mix.loudness = 0;
+    int nominal = RESERVE + OFFSET;
+    int tempi[] = {80, 100, 128};
+    for (unsigned i = 0; i < sizeof tempi / sizeof tempi[0]; ++i) {
+        int bpm = tempi[i];
+        struct measured m = transition(mix, bpm, bpm, false, 0, 0);
+        assert(abs(m.first - nominal) <= STUDIO_BLOCK);
+    }
+    // Strong first beat of B belongs on the next accented beat, not the
+    // first available unaccented kick. Different tempi must not snap.
+    struct measured bar = transition(mix, 120, 120, true, 0, 0);
+    assert(abs(bar.first + PICKUP - nominal - STUDIO_RATE / 2) <= STUDIO_BLOCK);
+    assert(transition(mix, 120, 100, false, 0, 0).first == RESERVE);
+    mix.adaptive = false;
+    assert(transition(mix, 120, 120, false, 0, 0).first == RESERVE);
+    mix.adaptive = true;
+    mix.tempo = 0;
+    assert(transition(mix, 120, 120, false, 0, 0).first == RESERVE);
+
+    struct measured dry = transition(mix, 0, 0, false, .5f, 0);
+    assert(dry.first == RESERVE && fabs(dry.middle - .5 * M_SQRT1_2) < .0001);
+    mix.loudness = 100;
+    struct measured loud = transition(mix, 0, 0, false, .5f, 0);
+    assert(loud.first == RESERVE + STUDIO_RATE && fabsf(loud.middle / dry.middle - .7f) < .001f);
+    struct measured quiet = transition(mix, 0, 0, false, .02f, 0);
+    assert(quiet.first == RESERVE && fabs(quiet.middle - 1.3 * .02 * M_SQRT1_2) < .0001);
+    // Spend only the zero blocks. Preserve the first very quiet frame.
+    struct measured soft = transition(mix, 0, 0, false, 1e-6f, 90 * STUDIO_BLOCK);
+    assert(soft.first == RESERVE && fabs(soft.middle - 1e-6 * M_SQRT1_2) < 1e-10);
+    // Correlated stereo material must not gain 3 dB in the middle.
+    assert(fabsf(transition(mix, 0, 0, false, -1, 0).peak - .125f) < .0001f);
+    mix.energy = true;
+    assert(fabsf(transition(mix, 0, 0, false, .02f, 0).middle / quiet.middle - 1.12f) < .001f);
+}
+
+// No reserve is left after a slow load. If the new player then stalls,
+// the tail is the only real audio available. It should cover the interruption
+// without moving the end, repeating the marker or accumulating lyric lag.
+static void late_stall(void) {
+    struct processor *p = processor_new();
+    struct mix_frame b[STUDIO_BLOCK];
+    struct studio_report r;
+    assert(p && processor_command(p, &(struct studio_command){.op = CONFIGURE, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){.op = APPLE_TRACK, .apple = true}));
+    assert(processor_command(p, &(struct studio_command){
+        .op = ARM_FADE, .ms = 2000, .remaining_ms = 72000}));
+    for (int n = 0; n < 13500; ++n) {
+        fill(b, .25f, 0);
+        if (n == 13425) b[0].l = -.25f;
+        processor_run(p, b, &r);
+    }
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .generation = 1, .ms = 2000}));
+    int markers = 0;
+    for (int n = 0; n < 760; ++n) {
+        // 2.4 s wait, 320 ms of B, then 960 ms of digital silence.
+        bool wait = n < 450 || (n >= 510 && n < 690);
+        fill(b, 0, wait ? 0 : .25f);
+        assert(!processor_run(p, b, &r));
+        for (int i = 0; i < STUDIO_BLOCK; ++i) {
+            if (b[i].l < 0) ++markers;
+            if (n >= 640 && n < 690) assert(fabsf(b[i].l) == .25f && !b[i].r);
+            if (n >= 750) assert(!b[i].l && b[i].r == .25f);
+        }
+    }
+    assert(markers == 1);
+    // With a three-second lead B can arrive halfway through the final
+    // 256-frame taper. A must not jump back to unity for the remaining 128.
+    assert(processor_command(p, &(struct studio_command){
+        .op = ARM_FADE, .generation = 1, .ms = 1000, .remaining_ms = 54000}));
+    for (int n = 0; n < 10500; ++n) {
+        fill(b, .25f, 0);
+        processor_run(p, b, &r);
+    }
+    assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .generation = 2, .ms = 1000}));
+    for (int n = 0; n < 562; ++n) {
+        fill(b, 0, 0);
+        processor_run(p, b, &r);
+    }
+    assert(b[STUDIO_BLOCK - 1].l == .125f);
+    fill(b, 0, .25f);
+    processor_run(p, b, &r);
+    assert(b[0].l > .12f && b[0].l <= .125f && b[0].r > 0);
+    assert(!b[127].l && b[127].r == .25f);
+    processor_free(p);
+}
+
 int main(void) {
+    musical();
+    late_stall();
     consecutive();
     crossfade();
     load_jitter(4, 0);

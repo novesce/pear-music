@@ -370,11 +370,17 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
             fade_arm(&p->stream, c->ms, c->remaining_ms);
         }
         return true;
-    case TRANSITION:
+    case TRANSITION: {
         p->generation = c->generation;
         p->reported = 0;
-        fade_begin(&p->stream, p->apple && p->track ? c->ms : 0);
+        struct mix_options mix = c->mix;
+        // Legacy commands have no settings. A configured zero sensitivity
+        // is intentional and must survive this handoff.
+        if (!mix.seconds && !mix.enabled && !mix.adaptive && !mix.tempo && !mix.loudness && !mix.energy)
+            mix = MIX_DEFAULTS;
+        fade_begin(&p->stream, p->apple && p->track ? c->ms : 0, mix);
         return true;
+    }
     case RESET_TRACK:
         p->generation = c->generation;
         p->reported = 0;
@@ -447,8 +453,11 @@ bool processor_run(struct processor *p, frame data[BLOCK], struct studio_report 
     }
     if (p->apple && p->track && !p->stream.gain) memset(data, 0, BLOCK * sizeof *data);
     unsigned delay = p->stream.s.delay / (RATE / 1000);
+    // Report the final hold (including a sub-block beat adjustment) exactly.
+    // Otherwise the threshold for ongoing changes can leave lyrics early.
+    bool steady = p->stream.s.delay == p->stream.s.goal || (p->stream.s.left && p->stream.s.mixed);
     if (!ready && (delay > p->reported + 15 || delay + 15 < p->reported ||
-                   (!delay && p->reported))) {
+                   (delay != p->reported && (steady || !delay)))) {
         report->kind = LATENCY;
         report->generation = p->generation;
         report->delay_ms = p->reported = delay;

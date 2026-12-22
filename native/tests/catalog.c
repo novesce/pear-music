@@ -5,6 +5,7 @@
 #include "firefox.h"
 #include "library.h"
 #include "controls.h"
+#include "stream_plan.h"
 #include <time.h>
 #include <assert.h>
 #include <fcntl.h>
@@ -15,7 +16,8 @@
 #include <unistd.h>
 
 static struct app a;
-static int requests;
+static int requests, suggestions, continued;
+static unsigned suggested_version;
 static bool direct, browsing, importing;
 static char route_name[176];
 static unsigned requested_offset;
@@ -31,6 +33,11 @@ void navigate(struct app *app, enum page page) {
 }
 bool fetch(struct app *app, const char *url, int request, unsigned version) {
     assert(app == &a && request == CATALOG_LOOKUP && version);
+    if (strstr(url, "lookup?id=771&")) {
+        ++suggestions;
+        suggested_version = version;
+        return true;
+    }
     assert(strstr(url, a.catalog_mode ? "lookup?id=123&entity=song" : "lookup?id=456&entity=song"));
     return true;
 }
@@ -769,6 +776,79 @@ static void snapshots(void) {
     puts("Concurrent hubs, late library pages, private disk previews, revalidation and cache invalidation passed.");
 }
 
+void player_continue_autoplay(struct app *app) {
+    assert(app == &a && a.tabs[QUEUE].n == 2 && a.queued[1] == Q_AUTO);
+    ++continued;
+}
+static void prepare_suggestions(void) {
+    static struct controls prefs;
+    lists_close(&a);
+    memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
+    a.controls = &prefs;
+    a.have_song = a.started = a.remote = prefs.view.autoplay = true;
+    a.speed = 1;
+    a.local.automix = MIX_DEFAULTS;
+    a.local.automix.enabled = true;
+    a.local.automix.skips = false;
+    a.current = (struct song){.id="771",.name="Last",.artist_id="771"};
+    queue_station(&a, &a.current);
+    suggestions = continued = 0;
+    catalog_prepare_autoplay(&a);
+    catalog_prepare_autoplay(&a);
+    assert(suggestions == 1 && a.autoplay.loading && !planned_fade(&a));
+}
+static void suggestion_reply(void) {
+    const unsigned char result[] = "{\"results\":["
+        "{\"wrapperType\":\"track\",\"kind\":\"song\",\"trackId\":771,\"trackName\":\"Last\"},"
+        "{\"wrapperType\":\"track\",\"kind\":\"song\",\"trackId\":999,\"trackName\":\"Next\"},"
+        "{\"wrapperType\":\"track\",\"kind\":\"song\",\"trackId\":999,\"trackName\":\"Next\"}]}";
+    catalog_lookup(&a, suggested_version, result, sizeof result-1);
+}
+static void autoplay(void) {
+    prepare_suggestions();
+    suggestion_reply();
+    assert(!continued && a.tabs[QUEUE].n == 1 && a.autoplay.count == 1);
+    assert(planned_fade(&a) == 4000);
+    a.local.automix.autoplay = false;
+    assert(!planned_fade(&a));
+    a.local.automix.autoplay = true;
+    a.speed = 2;
+    assert(!planned_fade(&a));
+    a.speed = 1;
+    catalog_autoplay(&a);
+    assert(continued == 1 && suggestions == 1 && planned_fade(&a) == 4000);
+    suggestion_reply();
+    assert(continued == 1);
+
+    prepare_suggestions();
+    catalog_autoplay(&a); // natural end before the lookup finishes
+    assert(!continued && suggestions == 1);
+    suggestion_reply();
+    assert(continued == 1);
+
+    for (int i = 0; i < 5; ++i) {
+        prepare_suggestions();
+        catalog_autoplay(&a);
+        if (!i) ++a.snapshot_epoch;
+        if (i == 1) ++a.play_count;
+        if (i == 2) a.controls->view.autoplay = false;
+        if (i == 3) assert(queue_suggest(&a, &(struct song){.id="800",.name="Other"}));
+        if (i == 4) forget_autoplay(&a);
+        suggestion_reply();
+        assert(!continued && a.tabs[QUEUE].n == 1 + (i == 3));
+    }
+    prepare_suggestions();
+    catalog_lookup(&a, suggested_version, NULL, 0);
+    catalog_prepare_autoplay(&a);
+    assert(suggestions == 1 && !a.autoplay.loading);
+    catalog_autoplay(&a);
+    assert(suggestions == 2);
+    suggestion_reply();
+    assert(continued == 1);
+    lists_close(&a);
+    puts("Autoplay lead, natural end, exclusions and stale request guards passed.");
+}
 int main(void) {
     const char *tmp = getenv("TMPDIR");
     assert(snprintf(dir, sizeof dir, "%s/pear-chart-XXXXXX", tmp && *tmp == '/' ? tmp : "/tmp") < PATH_MAX);
@@ -818,6 +898,7 @@ int main(void) {
     navigation();
     playlist_access();
     favorite_flags();
+    autoplay();
     puts("Live playlist permissions, duplicate positions, incomplete refresh and stale replies passed.");
     puts("Favorite collections, editable playlists, sparse scans and playlist fallback passed.");
     puts("Public chart cold start, disk hit, stale refresh, region and account isolation passed.");

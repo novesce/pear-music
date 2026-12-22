@@ -307,10 +307,11 @@ work. Cider itself is optional.
 Enable Auto Mix and choose **Apply settings**. A continuous local queue can
 overlap songs for 1–10 seconds, with beat detection, tempo sensitivity,
 energy and loudness controls. **When to mix** adjusts skips, playlists,
-albums, live recordings and DJ mixes. **Import Cider Auto Mix settings**
+albums, live recordings, DJ mixes and Autoplay suggestions. **Import Cider Auto Mix settings**
 accepts JSON. Review the draft before applying it.
 
-For **Apple Music crossfade**, enable both switches and apply the settings.
+For **Apple Music crossfade**, enable **Auto Mix** and **Apple Music
+crossfade**, then apply the settings.
 Queue two different songs. Turn on **Within an album** to include consecutive
 songs on the same album. At normal playback speed, Audio Studio builds a
 short lead by gently stretching the outgoing audio without changing pitch.
@@ -320,14 +321,29 @@ The scrubber and lyrics follow the sound you hear.
 Choose a transition length from 1 to 10 seconds. Pear targets that overlap
 plus two seconds of extra audio to cover loading. If the next song loads
 early, Pear holds its intro until the outgoing ending fits the transition.
-It then mixes the two at equal power using a single authorized player and a
-temporary stereo buffer in Pear’s private PipeWire route. A late seek, early skip, quiet
-outro or slow load can shorten the overlap or leave a gap. Pause holds the
-buffer. Seek, stop and cancelled loads clear it. A sustained block of
-digital silence can consume the lead, including silence in the recording. Previews, radio, videos and repeat-one skip
-the effect. Beat detection and tempo and energy controls apply to local mixes.
+When **Beat detection** is on, Pear compares the buffered ending and
+intro. It can shorten the overlap to line up compatible beats or strong
+four-beat accents. **Tempo sensitivity** controls how readily it trusts a
+pulse. If the rhythm is unclear, it keeps a timed crossfade. **Loudness
+matching** softens abrupt changes in level and can shorten a loud entrance.
+**Energy boost** adds a small lift in the middle.
+
+With Autoplay enabled, Pear looks up suggestions while the last song is
+playing. They join the queue only when it ends. Disable **Autoplay
+suggestions** in **When to mix** to keep Autoplay without this overlap.
+
+Pear uses a single authorized player and a temporary stereo buffer in its
+private PipeWire route. A late seek, early skip, quiet outro or slow load
+can shorten the overlap or leave a gap. Pause holds the buffer. Seek,
+stop and cancelled loads clear it. Sustained silence can use up the lead.
+Previews, radio, videos and repeat-one skip the effect.
 
 ### Audio Studio · Ctrl+E
+
+When **System default** is selected, Studio follows desktop output changes.
+For a specific output, Pear tries to reconnect to that device after a
+disconnect. Choose a different output to cancel the retries. If recovery
+times out, reconnect your device and reapply the effects.
 
 Drag the ten EQ sliders or choose a preset and apply. View the live spectrum,
 try the measured headphone scene for Apple stereo, or load a stereo WAV
@@ -527,6 +543,13 @@ pairing. Artwork may load from Apple's image servers. This page cannot
 control playback. Turn both switches off to close the LAN listener. The
 phone service never accepts the desktop API token or serves the desktop API.
 
+### Apple Music streaming quality
+
+**Check available catalog formats** describes what Apple publishes for a song.
+The player badge shows the format Pear plays. A Lossless or Hi-Res Lossless
+catalog entry does not enable ALAC in Pear’s Firefox player. Apple Music
+subscription playback in Pear currently uses AAC or Apple's headphone mix.
+
 ### Editing Apple playlists
 
 Select **Apple playlists** in the library and open a playlist that Apple
@@ -535,9 +558,16 @@ removal or move. Pear refreshes the list after Apple confirms a change.
 Editing requires the live Firefox library. Cached previews and separate
 direct API accounts cannot grant permission.
 
-A move replaces the entire sequence, so Pear offers it only for a complete
-list of at most 100 distinct catalog tracks. Removal by ID also requires a
-complete list and a unique match. Repeat appearances stay visible.
+Use **Move to position…** for long moves. Enter a position starting at 1
+and review the move before confirming. Load every page of the playlist
+first. Pear can reorder more than 100 tracks when every entry is a
+distinct catalog song. Removal by ID also requires a complete list and a
+unique match. Repeat appearances stay visible.
+
+A move replaces the whole order in one request. Pear checks the live order
+before writing, then reads it back. Avoid simultaneous edits in another
+player during this operation. Apple may reject a large request. If the
+result is unconfirmed, refresh and check the list before trying again.
 
 You can create a private Apple playlist from the queue or append to an
 editable playlist. Pear checks the entire selection before sending ordered
@@ -547,7 +577,7 @@ before retrying. Pear never resends an unconfirmed group automatically.
 
 ### Not yet available
 
-Bulk cloud playlist reordering above 100 tracks, full accessibility (AT-SPI), and Cider's
+Full accessibility (AT-SPI) and Cider's
 closed cloud services (Taproom licensing, `exp-rise.cider.sh` FM/Cloud
 Parties/Community Lyrics/Marketplace, and macOS Apple Intelligence) are not
 implemented. Native system tray integration (`StatusNotifierItem` +

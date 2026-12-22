@@ -23,6 +23,7 @@ struct worker {
     pa_stream *in, *out;
     struct processor *dsp, *prepared;
     struct studio_command pending;
+    struct studio_report latency;
     pthread_t designer;
     int designed;
     bool preparing;
@@ -85,7 +86,14 @@ static void on_audio(pa_stream *s, size_t bytes, void *data) {
             if (w->used < sizeof w->block) continue;
             w->used = 0;
             struct studio_report msg = {0};
-            if (processor_run(w->dsp, w->block, &msg))
+            // Meter frames are expendable. Keep the latest latency until
+            // accepted: a missed final hold can otherwise offset every lyric.
+            bool update = processor_run(w->dsp, w->block, &msg);
+            if (update && msg.kind == LATENCY) w->latency = msg;
+            if (w->latency.kind == LATENCY) {
+                if (send(CONTROL, &w->latency, sizeof msg, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof msg)
+                    w->latency = (struct studio_report){0};
+            } else if (update)
                 send(CONTROL, &msg, sizeof msg, MSG_DONTWAIT | MSG_NOSIGNAL);
             if (pa_stream_write(w->out, w->block, sizeof w->block, NULL, 0, PA_SEEK_RELATIVE) < 0) {
                 quit(w);
@@ -109,10 +117,28 @@ static void monitor_info(pa_context *ctx, const pa_source_info *info, int end, v
 static void server_info(pa_context *ctx, const pa_server_info *info, void *data) {
     (void)ctx;
     struct worker *w = data;
-    if (!info || !info->default_sink_name || strlen(info->default_sink_name) >= sizeof w->target)
+    // A pinned stream cannot move. Let the parent rebuild the private
+    // route with the new system default and clear queued, stale audio.
+    if (!info || !info->default_sink_name || strlen(info->default_sink_name) >= sizeof w->target ||
+        (*w->target && strcmp(w->target, info->default_sink_name)))
         quit(w);
     else
         strcpy(w->target, info->default_sink_name);
+}
+static void server_changed(pa_context *ctx, pa_subscription_event_type_t event, uint32_t index,
+                           void *data) {
+    (void)index;
+    if ((event & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) != PA_SUBSCRIPTION_EVENT_SERVER) return;
+    pa_operation *op = pa_context_get_server_info(ctx, server_info, data);
+    if (op) pa_operation_unref(op);
+    else quit(data);
+}
+static void subscription_ready(pa_context *ctx, int success, void *data) {
+    (void)ctx;
+    if (!success) quit(data);
+}
+static void context_changed(pa_context *ctx, void *data) {
+    if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(ctx))) quit(data);
 }
 static bool wait_operation(struct worker *w, pa_operation *op) {
     if (!op) return false;
@@ -174,6 +200,8 @@ static void handle(pa_mainloop_api *api, pa_io_event *e, int fd, pa_io_event_fla
         if (!w->preparing) report(FAILED);
         return;
     }
+    if (c.op == RESET_TRACK || c.op == TRANSITION || c.op == APPLE_TRACK)
+        w->latency = (struct studio_report){0};
     if (c.op == RESET_TRACK) {
         w->used = 0;
         pa_operation *op = pa_stream_flush(w->in, NULL, NULL);
@@ -254,8 +282,16 @@ int main(int argc, char **argv) {
         if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(w.context)) ||
             pa_mainloop_iterate(w.loop, 1, NULL) < 0)
             return 1;
-    if (!*w.target && !wait_operation(&w, pa_context_get_server_info(w.context, server_info, &w)))
-        return 1;
+    pa_context_set_state_callback(w.context, context_changed, &w);
+    if (!*w.target) {
+        // Subscribe before resolving the name. A manual selection stays
+        // pinned even when another device becomes the desktop default.
+        pa_context_set_subscribe_callback(w.context, server_changed, &w);
+        if (!wait_operation(&w, pa_context_subscribe(w.context, PA_SUBSCRIPTION_MASK_SERVER,
+                                                     subscription_ready, &w)) ||
+            !wait_operation(&w, pa_context_get_server_info(w.context, server_info, &w)))
+            return 1;
+    }
     if (!*w.target || !strncmp(w.target, "pear-studio-", 12) || !strncmp(w.target, "pearcast-", 9))
         return 1;
     pid_t node = sink(argv[1]);
@@ -268,7 +304,7 @@ int main(int argc, char **argv) {
     }
     if (!w.seen || !streams(&w)) return 1;
     while (!w.ready)
-        if (pa_mainloop_iterate(w.loop, 1, NULL) < 0) return 1;
+        if (w.failed || pa_mainloop_iterate(w.loop, 1, NULL) < 0) return 1;
     w.designed = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (w.designed < 0 || !api->io_new(api, w.designed, PA_IO_EVENT_INPUT, apply_effect, &w)) return 1;
     if (!api->io_new(api, CONTROL, PA_IO_EVENT_INPUT, handle, &w)) return 1;

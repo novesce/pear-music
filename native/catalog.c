@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "library_browser.h"
 #include "queue.h"
+#include "stream_plan.h"
 #include "firefox.h"
 #include "pages.h"
 #include "page_cache.h"
@@ -892,12 +893,64 @@ static bool lookup(struct app *a, const char *id, const char *entity, int limit,
     if (step >= STEP_AUTO_RESOLVE) return fetch(a, url, CATALOG_LOOKUP, a->autoplay_ticket * 8 + step);
     return a->catalog_pending = fetch(a, url, CATALOG_LOOKUP, a->catalog_ticket * 8 + step);
 }
-// Autoplay keeps the music going with more of the last song's artist.
+// Resolve the next songs while the final track still has time to build
+// a crossfade. No change to the visible queue until natural end.
+static void autoplay_failed(struct app *a) {
+    struct autoplay_plan *p = &a->autoplay;
+    p->loading = false;
+    if (p->waiting) {
+        COPY(a->status, "Autoplay found nothing new to play.");
+        p->waiting = false;
+        a->dirty = true;
+    }
+}
+static void autoplay_begin(struct app *a, bool waiting) {
+    forget_autoplay(a);
+    struct autoplay_plan *p = &a->autoplay;
+    COPY(p->id, a->current.id);
+    COPY(p->market, a->market);
+    p->play = a->play_count;
+    p->epoch = a->snapshot_epoch;
+    p->waiting = waiting;
+    if (!autoplay_current(a) || !song_id(p->id)) return;
+    // Catalog pages sometimes already have the artist's numeric ID.
+    bool known = song_id(a->current.artist_id);
+    p->loading = known ? lookup(a, a->current.artist_id, "song", 50, STEP_AUTO_SONGS)
+                       : lookup(a, p->id, NULL, 0, STEP_AUTO_RESOLVE);
+    if (!p->loading) autoplay_failed(a);
+}
+void catalog_prepare_autoplay(struct app *a) {
+    // A failed speculative request gets just one retry, at natural end.
+    if (!autoplay_current(a) && !a->offline) autoplay_begin(a, false);
+}
+static void autoplay_commit(struct app *a) {
+    struct autoplay_plan *p = &a->autoplay;
+    if (!autoplay_current(a) || !p->waiting) return;
+    int added = 0;
+    for (int i = 0; i < p->count; ++i)
+        if (queue_suggest(a, p->songs + i)) ++added;
+    forget_autoplay(a);
+    if (!added) {
+        COPY(a->status, "Autoplay found nothing new to play.");
+        return;
+    }
+    a->status[0] = 0;
+    player_continue_autoplay(a);
+}
 void catalog_autoplay(struct app *a) {
-    a->autoplay_ticket++;
-    COPY(a->status, lookup(a, a->current.id, NULL, 0, STEP_AUTO_RESOLVE) ? "Autoplay: finding more music…"
-                                                                       : "Autoplay could not reach the catalog.");
+    if (!queue_active(a) || a->offline) return;
     a->dirty = true;
+    struct autoplay_plan *p = &a->autoplay;
+    if (autoplay_current(a) && p->count) {
+        p->waiting = true;
+        autoplay_commit(a);
+        return;
+    }
+    COPY(a->status, "Finding more music…");
+    if (autoplay_current(a) && p->loading)
+        p->waiting = true;
+    else
+        autoplay_begin(a, true);
 }
 static void autoplay_songs(struct app *a, json_t *items) {
     struct song pool[60];
@@ -912,6 +965,7 @@ static void autoplay_songs(struct app *a, json_t *items) {
         if (!song_id(s->id) || !strcmp(s->id, a->current.id)) continue;
         bool queued = false;
         for (int k = 0; k < a->tabs[QUEUE].n && !queued; k++) queued = !strcmp(a->tabs[QUEUE].songs[k].id, s->id);
+        for (int k = 0; k < n && !queued; ++k) queued = !strcmp(pool[k].id, s->id);
         if (queued) continue;
         COPY(s->name, str(v, "trackName"));
         COPY(s->artist, str(v, "artistName"));
@@ -920,18 +974,17 @@ static void autoplay_songs(struct app *a, json_t *items) {
         s->duration = seconds(get(v, "trackTimeMillis"));
         if (*s->name) n++;
     }
-    int added = 0;
-    while (n && added < 10) {
+    struct autoplay_plan *p = &a->autoplay;
+    p->loading = false;
+    while (n && p->count < (int)LEN(p->songs)) {
         int k = (int)queue_random(a, (unsigned)n);
-        if (queue_suggest(a, &pool[k])) added++;
+        p->songs[p->count++] = pool[k];
         pool[k] = pool[--n];
     }
-    if (!added) {
-        COPY(a->status, "Autoplay found nothing new to play.");
-        return;
-    }
-    a->status[0] = 0;
-    player_action(a, NEXT, 0);
+    if (!p->count)
+        autoplay_failed(a);
+    else if (p->waiting)
+        autoplay_commit(a);
 }
 void catalog_show(struct app *a, const char *id, int how) {
     if (!song_id(id)) {
@@ -980,6 +1033,10 @@ void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, 
     int step = (int)(version % 8);
     if (version / 8 != (step >= STEP_AUTO_RESOLVE ? a->autoplay_ticket : a->catalog_ticket)) return;
     a->dirty = true;
+    if (step >= STEP_AUTO_RESOLVE && (!a->autoplay.loading || !autoplay_current(a))) {
+        forget_autoplay(a);
+        return;
+    }
     if (step < STEP_AUTO_RESOLVE) a->catalog_pending = false;
     json_t *root = len ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL) : NULL;
     lookup_results(a, step, get(root, "results"));
@@ -988,6 +1045,7 @@ void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, 
 static void lookup_results(struct app *a, int step, json_t *items) {
     json_t *first = json_array_get(items, 0);
     if (!json_is_object(first)) {
+        if (step >= STEP_AUTO_RESOLVE) return autoplay_failed(a);
         // An artist without albums or videos is no error: the page says so.
         if (step == STEP_ARTIST_ALBUMS) {
             pages_albums(a, NULL);
@@ -1040,7 +1098,7 @@ static void lookup_results(struct app *a, int step, json_t *items) {
         break;
     case STEP_AUTO_RESOLVE:
         id_of(id, first, "artistId");
-        if (!*id || !lookup(a, id, "song", 50, STEP_AUTO_SONGS)) COPY(a->status, "Autoplay found nothing to play.");
+        if (!*id || !lookup(a, id, "song", 50, STEP_AUTO_SONGS)) autoplay_failed(a);
         break;
     case STEP_AUTO_SONGS:
         autoplay_songs(a, items);
