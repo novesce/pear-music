@@ -152,7 +152,7 @@ $(BUILD)/theme-test: tests/theme.c $(BASE_TEST) $(BUILD)/theme.o $(BUILD)/deskto
 $(BUILD)/updater-test: tests/updater.c $(BASE_TEST) $(BUILD)/updater.o
 $(BUILD)/apple_api-test: tests/apple_api.c $(BASE_TEST) $(BUILD)/apple_api.o
 $(BUILD)/cider-test: tests/cider.c $(BASE_TEST) $(BUILD)/cider.o $(BUILD)/cider_runtime.o $(BUILD)/lyrics.o
-$(BUILD)/style_import-test: tests/style_import.c style_import.h | $(BUILD)
+$(BUILD)/style_import-test: tests/style_import.c style_import.h theme.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -ljansson
 $(BUILD)/frame_clock-test: tests/frame_clock.c frame_clock.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@

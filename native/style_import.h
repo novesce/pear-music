@@ -3,6 +3,7 @@
 // can also contain account, audio, shortcut and plugin settings. Construct
 // a new allowlisted projection rather than copying any of those fields.
 #pragma once
+#include "theme.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <jansson.h>
@@ -141,7 +142,7 @@ static inline json_t *style_project(const json_t *src, bool profile) {
     // Match Settings.UpgradeAccent only for the legacy default palette.
     if (!accent || (!profile && !json_object_get(src, "accentVersion") && accent == 0xffd3adffu &&
                     !memcmp(colors, dark, sizeof dark)))
-        accent = 0xff64ceb5u; // PORT_PEAR
+        accent = PORT_PEAR;
     if (json_object_set_new(out, "accent", json_integer(accent)) ||
         json_object_set_new(out, "colors", json_array()))
         goto fail;
@@ -153,6 +154,29 @@ static inline json_t *style_project(const json_t *src, bool profile) {
 fail:
     json_decref(out);
     return NULL;
+}
+
+// Native settings store the accent twice. Only migrate the accent slots,
+// never a background or text color that happens to be the same shade.
+static inline bool style_upgrade_green(json_t *style) {
+    const json_int_t previous = 0xff64ceb5; // #B5CE64
+    json_t *colors = json_object_get(style, "colors");
+    bool changed = false;
+    if (json_integer_value(json_object_get(style, "accent")) == previous)
+        changed = !json_object_set_new(style, "accent", json_integer(PORT_PEAR));
+    if (json_integer_value(json_array_get(colors, ACCENT_INK)) == previous)
+        changed |= !json_array_set_new(colors, ACCENT_INK, json_integer(PORT_PEAR));
+    return changed;
+}
+
+static inline bool style_upgrade_accents(json_t *settings) {
+    if (json_integer_value(json_object_get(settings, "pearAccentVersion")) >= 1) return false;
+    bool changed = style_upgrade_green(settings);
+    size_t i;
+    json_t *profile;
+    json_array_foreach(json_object_get(settings, "appearanceProfiles"), i, profile)
+        changed |= style_upgrade_green(json_object_get(profile, "style"));
+    return changed;
 }
 
 // Preserve native choices on migration, including the duplicated accent in

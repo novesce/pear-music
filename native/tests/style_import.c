@@ -46,7 +46,35 @@ static void check_versions(const char *path, json_t *source) {
     assert(!style_read_theme(path));
     json_decref(v);
 }
+static void green_migration(void) {
+    const json_int_t old = 0xff64ceb5, custom = 0xff64ceb4;
+    json_t *settings = json_pack("{s:I,s:[I,I],s:[{s:{s:I}},{s:{s:[I]}},{s:{s:I}}]}",
+                                 "accent", old, "colors", old, old, "appearanceProfiles",
+                                 "style", "accent", old, "style", "colors", old, "style", "accent", custom);
+    assert(settings && style_upgrade_accents(settings));
+    json_t *colors = json_object_get(settings, "colors");
+    assert(json_integer_value(json_object_get(settings, "accent")) == PORT_PEAR);
+    assert(json_integer_value(json_array_get(colors, 0)) == PORT_PEAR);
+    assert(json_integer_value(json_array_get(colors, 1)) == old);
+    json_t *profiles = json_object_get(settings, "appearanceProfiles");
+    json_t *p = json_object_get(json_array_get(profiles, 0), "style");
+    assert(json_integer_value(json_object_get(p, "accent")) == PORT_PEAR);
+    p = json_object_get(json_array_get(profiles, 1), "style");
+    assert(json_integer_value(json_array_get(json_object_get(p, "colors"), 0)) == PORT_PEAR);
+    p = json_object_get(json_array_get(profiles, 2), "style");
+    assert(json_integer_value(json_object_get(p, "accent")) == custom);
+    assert(!style_upgrade_accents(settings));
+    json_object_set_new(settings, "pearAccentVersion", json_integer(1));
+    json_object_set_new(settings, "accent", json_integer(old));
+    json_array_set_new(colors, 0, json_integer(old));
+    assert(!style_upgrade_accents(settings));
+    assert(json_integer_value(json_object_get(settings, "accent")) == old);
+    assert(json_integer_value(json_array_get(colors, 0)) == old);
+    json_decref(settings);
+}
+
 int main(void) {
+    green_migration();
     char home[] = "/tmp/pear-style-XXXXXX";
     assert(mkdtemp(home) && !chdir(home));
     assert(!setenv("XDG_CONFIG_HOME", home, 1) && !setenv("HOME", home, 1));

@@ -37,7 +37,7 @@ bool pear_proxy_valid(const char *url) {
 static int clamp(int n, int lo, int hi) { return n < lo ? lo : n > hi ? hi : n; }
 const char *const glass_styles[] = {"Regular", "Clear", "Frosted", "Vivid", "Crystal"};
 const char *const glass_recipes[] = {"Apple 26", "Liquid", "Glass", "Clear Ice", "Prism", "Cider"};
-const uint32_t swatches[] = {0xff64ceb5, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
+const uint32_t swatches[] = {PORT_PEAR, 0xffd3adff, 0xff99beff, 0xff7fd4f8,
                              0xffbee186, 0xffffce8f, 0xffffacc1};
 static const int diffusion[] = {50, 20, 85, 45, 0};
 struct glass_recipe_spec {
@@ -191,6 +191,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     if (initial) {
         if (!a->guest && !a->native_test && !json_object_get(j, "savedLook") && style_import(j))
             a->controls->changed = true;
+        if (style_upgrade_accents(j)) a->controls->changed = true;
         p->scroll_speed = number(j, "scrollSpeed", SCROLL_MIN, 100, SCROLL_DEFAULT);
         p->remember = json_is_true(json_object_get(j, "rememberVolume"));
         if (p->remember && json_is_number(json_object_get(j, "volume"))) {
@@ -433,6 +434,8 @@ static void snapshot(struct app *a, json_t *j) {
 void preferences_write(struct app *a, json_t *j) {
     struct preferences *p = &a->controls->view;
     snapshot(a, j);
+    // An explicit choice of the previous green after upgrading must stick.
+    json_object_set_new(j, "pearAccentVersion", json_integer(1));
     json_object_set_new(j, "scrollSpeed", json_integer(p->scroll_speed));
     json_object_set_new(j, "historyEnabled", json_boolean(!p->no_history));
     json_object_set_new(j, "rememberVolume", json_boolean(p->remember));

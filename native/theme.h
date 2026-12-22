@@ -3,6 +3,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <jansson.h>
+
+// Opaque ABGR, displayed as #76B900.
+#define PORT_PEAR 0xff00b976u
+
 enum paint { ACCENT_INK, WINDOW_FILL, SIDE_FILL, PANEL_FILL, PLAYER_FILL, TEXT_INK, MUTED_INK, PAINTS };
 struct colors {
     uint32_t original[PAINTS], value[PAINTS];

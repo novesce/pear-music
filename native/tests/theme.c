@@ -86,6 +86,11 @@ int main(void) {
     assert(a.ring);
     COPY(a.root, dir);
 
+    theme_read(&a, NULL);
+    assert(a.accent == abgr(0x76, 0xb9, 0x00));
+    assert(theme_select_name(&a, "Default"));
+    assert(ctrl.theme.original[ACCENT_INK] == a.accent && a.accent == PORT_PEAR);
+
     assert(theme_create_custom(&a, "midnight-glass", "Midnight Glass", css));
     assert(!theme_create_custom(&a, "../evil", "Bad", css));
 

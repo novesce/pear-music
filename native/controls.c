@@ -641,7 +641,7 @@ void open_menu(struct app *a, enum sheet type) {
         break;
     }
     case CUSTOM_COLOR:
-        text_entry(a, "Custom accent", "Hex color, e.g. #b5ce64");
+        text_entry(a, "Custom accent", "Hex color, e.g. #76B900");
         break;
     case SMART_LISTS:
         COPY(c->title, "Smart playlists");

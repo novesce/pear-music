@@ -117,7 +117,6 @@ static inline int cue_at(const int *times, int length, double seconds)
         }
         return low - 1;
     }
-#define PORT_PEAR 0xff64ceb5u
 #define PORT_ROSE 0xffd3adffu
 static inline double linear_rgb(unsigned component) {
     double x=component/255.0;

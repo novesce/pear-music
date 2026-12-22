@@ -177,7 +177,7 @@
     }
 
     const styles = create('style', `
-        :root{color-scheme:dark;--keyColor:#b5ce64;--background:#19181f;--text-primary:#fcf6fb;--text-secondary:#c8c1ce}
+        :root{color-scheme:dark;--keyColor:#76b900;--background:#19181f;--text-primary:#fcf6fb;--text-secondary:#c8c1ce}
         body{margin:0;background:var(--background);color:var(--text-primary);font:15px system-ui,sans-serif}
         #pear-actions{display:flex;flex-wrap:wrap;gap:8px;padding:14px;background:#25232d}
         #pear-pane{padding:20px;position:relative;overflow-wrap:anywhere}
