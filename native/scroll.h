@@ -2,6 +2,7 @@
 #pragma once
 #include "controls.h"
 #include "motion.h"
+#include "pages.h"
 #include <time.h>
 
 // Keep the model in song indices, but paint and hit-test the same pixel offset.
@@ -143,6 +144,7 @@ static inline void scroll_momentum(struct scroll_motion *s, double now) {
     }
 }
 static inline int *scroll_model(struct app *a) {
+    if (a->page == CATALOG && a->pages && a->pages->section_view) return &a->pages->scroll;
     return a->page == PREFS_PAGE ? &a->controls->view.scroll : &a->tabs[a->page].first;
 }
 

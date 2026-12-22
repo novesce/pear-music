@@ -25,8 +25,13 @@ LDFLAGS += -Wl,--gc-sections,-O1,--as-needed,-z,relro,-z,now,-z,noexecstack
 # Package builds can use a static JPEG archive across distributions with
 # different JPEG sonames. Source builds keep the host's default shared library.
 JPEG_LIBS ?= $(shell pkg-config --libs libjpeg)
-LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm
-SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c airplay2.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c fm.c community.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c editorial.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c updater.c $(wildcard vk*.c)
+LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) -lm -ldl
+SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c airplay2.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c fm.c community.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c editorial.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c updater.c $(wildcard vk*.c) lyric_timeline.c songinfo.c page_layout.c pages.c http.c remote.c mcp_bridge.c remote_tls.c
+# Invented complex-script titles and lyrics for PEAR_SNAPSHOT_SCRIPTS.
+SRC += script_sample.c
+SRC += touch.c player_screen.c
+$(BUILD)/player_screen.o: $(BUILD)/xdg-shell-client-protocol.h
+SRC += replay.c replay_panel.c
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
 ifeq ($(DBUS),1)
 DEPS += dbus-1
@@ -101,7 +106,9 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio ring queue local folder library lyrics spicy_lyrics discord mix download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views
+SUITES := text blend frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
+SUITES += touch player_screen widget_board
+SUITES += replay replay_panel
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
 binaries: all $(TESTS) $(BUILD)/ff-test $(BUILD)/gpu-test
@@ -119,12 +126,19 @@ $(BUILD)/text-test: tests/text.c $(BUILD)/text.o $(BUILD)/assets.o
 $(BUILD)/mix-test: tests/mix.c $(LOCAL_TEST)
 $(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(BUILD)/catalog.o $(BUILD)/library.o $(BUILD)/queue.o
 $(BUILD)/download-test: tests/download.c $(LOCAL_TEST) $(BUILD)/download.o $(BUILD)/catalog.o $(BUILD)/library.o
-$(BUILD)/lyrics-test: tests/lyrics.c $(BASE_TEST) $(BUILD)/lyrics.o
+$(BUILD)/lyrics-test: tests/lyrics.c $(BASE_TEST) $(BUILD)/lyrics.o $(BUILD)/lyric_timeline.o
+$(BUILD)/songinfo-test: tests/songinfo.c $(BASE_TEST) $(BUILD)/songinfo.o $(BUILD)/catalog.o
 $(BUILD)/spicy_lyrics-test: tests/spicy_lyrics.c $(BUILD)/spicy_lyrics.o
 $(BUILD)/apple_api-test: LDFLAGS += -Wl,--wrap=execv
 $(BUILD)/catalog-test: tests/catalog.c $(BASE_TEST) $(BUILD)/catalog.o
+$(BUILD)/page_layout-test: tests/page_layout.c $(BUILD)/page_layout.o
+$(BUILD)/pages-test: tests/pages.c $(BASE_TEST) $(BUILD)/pages.o $(BUILD)/page_layout.o
 $(BUILD)/deeplink-test: tests/deeplink.c $(BASE_TEST) $(BUILD)/deeplink.o
-$(BUILD)/rpc-test: tests/rpc.c $(BASE_TEST) $(BUILD)/rpc.o $(BUILD)/cider.o $(BUILD)/cider_runtime.o $(BUILD)/lyrics.o $(BUILD)/theme.o $(BUILD)/desktop.o
+RPC_TEST := $(BASE_TEST) $(BUILD)/mcp_bridge.o $(BUILD)/rpc.o $(BUILD)/http.o $(BUILD)/remote.o $(BUILD)/remote_tls.o $(BUILD)/room.o $(BUILD)/cider.o $(BUILD)/cider_runtime.o $(BUILD)/lyrics.o $(BUILD)/theme.o $(BUILD)/desktop.o
+$(BUILD)/rpc-test: tests/rpc.c $(RPC_TEST)
+$(BUILD)/remote-test: tests/remote.c $(RPC_TEST)
+$(BUILD)/mcp_bridge-test: tests/mcp_bridge.c $(RPC_TEST)
+$(BUILD)/http-test: tests/http.c $(BUILD)/http.o
 $(BUILD)/a11y-test: tests/a11y.c $(BASE_TEST) $(BUILD)/a11y.o
 $(BUILD)/popover-test: tests/popover.c $(BASE_TEST) $(BUILD)/popover.o $(BUILD)/wlr-layer-shell.o $(BUILD)/xdg.o $(BUILD)/shm.o $(BUILD)/text.o $(BUILD)/assets.o $(BUILD)/desktop.o $(BUILD)/motion_cover.o
 $(BUILD)/theme-test: tests/theme.c $(BASE_TEST) $(BUILD)/theme.o $(BUILD)/desktop.o
@@ -141,9 +155,13 @@ $(BUILD)/glass_math-test: tests/glass_math.c $(BUILD)/glass_math.o $(BUILD)/port
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 $(BUILD)/blend-test: tests/blend.c blend.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
+$(BUILD)/level-test: tests/level.c level.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h seekbar.h controls.h app.h preferences.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/smart-test: tests/smart.c $(BASE_TEST) $(BUILD)/smart.o
+$(BUILD)/replay-test: tests/replay.c $(BUILD)/replay.o
+$(BUILD)/replay_panel-test: tests/replay_panel.c $(BUILD)/replay_panel.o $(BUILD)/replay.o $(BUILD)/runtime.o
 $(BUILD)/keys-test: tests/keys.c $(BUILD)/keys.o
 $(BUILD)/gecko-test: tests/gecko.c $(BUILD)/gecko.o $(BASE_TEST)
 $(BUILD)/gecko-test: LDFLAGS += -Wl,--wrap=execve
@@ -152,16 +170,17 @@ $(BUILD)/cast-test: LDFLAGS += -Wl,--wrap=execv
 $(BUILD)/airplay2-test: tests/airplay2.c $(BUILD)/airplay2.o $(BUILD)/output.o $(BASE_TEST)
 $(BUILD)/airplay2-test: LDFLAGS += -Wl,--wrap=execv
 $(BUILD)/continuous-test: tests/continuous.c $(LOCAL_TEST) $(BUILD)/player.o $(BUILD)/queue.o
-$(BUILD)/studio-test: tests/studio.c $(BASE_TEST) $(BUILD)/studio_dsp.o $(BUILD)/kemar.o $(BUILD)/mix.o
+$(BUILD)/studio-test: tests/studio.c $(BASE_TEST) $(BUILD)/studio_dsp.o $(BUILD)/sing.o $(BUILD)/kemar.o $(BUILD)/mix.o
+$(BUILD)/sing-test: tests/sing.c $(BASE_TEST) $(BUILD)/studio_dsp.o $(BUILD)/sing.o $(BUILD)/kemar.o $(BUILD)/mix.o
 $(BUILD)/kemar.o: ../decoder/assets/kemar-7.1.4.f32le
-$(BUILD)/studio_dsp.o: CFLAGS += -fopenmp-simd -fcx-limited-range
+$(BUILD)/studio_dsp.o $(BUILD)/sing.o: CFLAGS += -fopenmp-simd -fcx-limited-range
 .PHONY: workers
 workers: $(BUILD)/pear-cider-worker $(BUILD)/pear-studio-worker $(BUILD)/studio-route-test
 $(BUILD)/studio-route-test: tests/studio-route.c $(BASE_TEST) $(BUILD)/studio.o $(BUILD)/output.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 $(BUILD)/pear-cider-worker: cider_worker.c ../src/Cider/host.js | $(BUILD)
 	$(CC) -D_GNU_SOURCE $(CFLAGS) $(LDFLAGS) $< -o $@ -ldl
-$(BUILD)/pear-studio-worker: studio_worker.c $(BUILD)/studio_dsp.o $(BUILD)/kemar.o $(BUILD)/mix.o $(BUILD)/runtime.o
+$(BUILD)/pear-studio-worker: studio_worker.c $(BUILD)/studio_dsp.o $(BUILD)/sing.o $(BUILD)/kemar.o $(BUILD)/mix.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lpulse -pthread -lm
 $(BUILD)/plugins-test: tests/plugins.c $(BASE_TEST) $(BUILD)/plugins.o $(BUILD)/assets.o
 $(BUILD)/discord-test: tests/discord.c $(BASE_TEST) $(BUILD)/discord.o
@@ -173,7 +192,10 @@ $(BUILD)/community-test: tests/community.c $(BASE_TEST) $(BUILD)/community.o $(B
 $(BUILD)/scrobble-test: tests/scrobble.c $(BASE_TEST) $(BUILD)/scrobble.o
 $(BUILD)/cider_views-test: tests/cider_views.c cider_views_gen.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
-$(filter-out $(BUILD)/blend-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test,$(TESTS)):
+$(BUILD)/touch-test: tests/touch.c $(BUILD)/touch.o
+$(BUILD)/player_screen-test: tests/player_screen.c
+$(BUILD)/widget_board-test: tests/widget_board.c
+$(filter-out $(BUILD)/blend-test $(BUILD)/level-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test,$(TESTS)):
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 pgo-generate:
 	rm -rf $(BUILD)/pgo
@@ -185,7 +207,7 @@ pgo-use:
 	$(MAKE) -B all PROFILE="-fprofile-use=$(abspath $(BUILD))/pgo -fprofile-correction"
 clean:
 	rm -rf $(BUILD)
--include $(OBJ:.o=.d) $(BUILD)/studio_dsp.d
+-include $(OBJ:.o=.d) $(BUILD)/studio_dsp.d $(BUILD)/sing.d
 $(BUILD)/gpu-test: tests/gpu.c $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lvulkan -lwayland-client
 $(BUILD)/local-test: tests/local.c $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o

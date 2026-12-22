@@ -467,9 +467,9 @@ static bool sl_is_extending_mark(uint32_t cp) {
            (cp >= 0x064b && cp <= 0x065f) ||
            cp == 0x0670 || (cp >= 0x06d6 && cp <= 0x06ed) ||
            // Thai combining vowels & tone marks (critical: fixes broken Thai lyrics!)
-           cp == 0x0e31 || (cp >= 0x0e34 && cp <= 0x0e3a) || (cp >= 0x0e47 && cp <= 0x0e4e) ||
+           cp == 0x0e31 || cp == 0x0e33 || (cp >= 0x0e34 && cp <= 0x0e3a) || (cp >= 0x0e47 && cp <= 0x0e4e) ||
            // Lao combining vowels & tone marks
-           cp == 0x0eb1 || (cp >= 0x0eb4 && cp <= 0x0ebc) || (cp >= 0x0ec8 && cp <= 0x0ecd) ||
+           cp == 0x0eb1 || cp == 0x0eb3 || (cp >= 0x0eb4 && cp <= 0x0ebc) || (cp >= 0x0ec8 && cp <= 0x0ecd) ||
            // Devanagari / Bengali / Gurmukhi / Gujarati / Oriya / Tamil / Telugu / Kannada / Malayalam / Sinhala
            (cp >= 0x0900 && cp <= 0x0903) || (cp >= 0x093a && cp <= 0x094f) || (cp >= 0x0951 && cp <= 0x0957) ||
            (cp >= 0x0962 && cp <= 0x0963) ||

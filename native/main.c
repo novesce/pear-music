@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "controls.h"
+#include "replay_panel.h"
 #define PEAR_CIDER_VIEWS_NAV_TABLE
 #include "cider_views_gen.h"
 #include "motion.h"
@@ -12,7 +13,9 @@
 #include <time.h>
 #include "library.h"
 #include "lyrics.h"
+#include "lyric_timeline.h"
 #include "spicy_lyrics.h"
+#include "songinfo.h"
 #include "queue.h"
 #include "shm.h"
 #include "discord.h"
@@ -28,15 +31,22 @@
 #include "room.h"
 #include "fm.h"
 #include "editorial.h"
+#include "pages.h"
 #include "scrobble.h"
 #include "deeplink.h"
 #include "desktop.h"
 #include "popover.h"
 #include "a11y.h"
 #include "motion_cover.h"
+#include "mcp_bridge.h"
+#include "remote.h"
 #include "rpc.h"
 #include "tray.h"
 #include "updater.h"
+#include "script_sample.h"
+#include "touch.h"
+#include "player_screen.h"
+#include "widget_board.h"
 #ifdef PEAR_DBUS
 #include "media.h"
 #endif
@@ -112,6 +122,8 @@ struct view {
     } feedback[8];
     struct motion motion;
     struct hit fader;
+    struct player_screen screen;
+    struct touch_seat touch; // the touchscreen and the finger on it
     struct wl_keyboard *keyboard;
     struct wl_surface *surface;
     struct wl_callback *sync, *frame;
@@ -138,6 +150,14 @@ struct view {
 static void adjust_fader(struct view *v) {
     struct controls *c = v->a->controls;
     struct app *a = v->a;
+    if (v->fader.action == LYRIC_BLOCK && c->sheet == LYRIC_TIMELINE) {
+        lyric_timeline_move(a, ui_coord(a, v->x));
+        return;
+    }
+    if (v->fader.action == PAGE_DRAG) {
+        pages_drag_move(a, ui_coord(a, v->y));
+        return;
+    }
     // Drag anywhere along the time or volume bar, as with a native slider.
     // Volume follows live. Time previews until release (release_fader).
     if (v->fader.action == SEEK || v->fader.action == VOLUME) {
@@ -153,7 +173,9 @@ static void adjust_fader(struct view *v) {
         }
         return;
     }
-    if (v->fader.action == PREF_SLIDER && v->a->page == PREFS_PAGE && c->sheet == HIDDEN) {
+    if (v->fader.action == PREF_SLIDER &&
+        ((v->a->page == PREFS_PAGE && c->sheet == HIDDEN) ||
+         (c->sheet == STUDIO && v->fader.data == PR_CO_VOCAL_LEVEL))) {
         preferences_adjust(v->a, &v->fader, ui_coord(v->a, v->x), ui_coord(v->a, v->y));
         return;
     }
@@ -173,6 +195,9 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     a->dirty = true;
     a->controls->view.filtering = false;
     switch (h.action) {
+    case REPLAY_ACTION:
+        replay_action(a, h.data);
+        break;
     case PREF_ACTION:
         preferences_action(a, h.data);
         break;
@@ -206,6 +231,10 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         break;
     case MINIMIZE:
         xdg_toplevel_set_minimized(v->top);
+        break;
+    case WIDGET_PLAY:
+        if (a->page == WIDGET_BOARD && (unsigned)h.data < W_COUNT * CAP)
+            player_select_from(a, widget_page(h.data / CAP), h.data % CAP);
         break;
     case ROW:
         if (!cloud_pick(a, h.data) && !catalog_expand(a, h.data)) player_select(a, h.data);
@@ -370,8 +399,29 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case EDITORIAL_TOGGLE_CHART:
         if (a->editorial) a->editorial->new_show_chart = !a->editorial->new_show_chart;
         break;
+    case PAGE_ACTION:
+        pages_action(a, h.data);
+        break;
+    case PAGE_ITEM:
+        pages_item(a, h.data);
+        break;
+    case PAGE_DRAG:
+        v->fader = h;
+        pages_drag(a, h.data, ui_coord(a, v->y));
+        break;
+    case ARTIST_STATION:
+        if (a->page == CATALOG && a->catalog_mode)
+            player_station(a, a->catalog_artist_id, a->catalog_title);
+        break;
     case CATALOG_ARTIST:
         catalog_show(a, a->catalog_artist_id, CATALOG_ARTIST_ID);
+        break;
+    case LYRIC_TOOL:
+        if (a->controls->sheet == LYRIC_TIMELINE) lyric_timeline_tool(a, h.data);
+        break;
+    case LYRIC_BLOCK:
+        v->fader = h;
+        lyric_timeline_press(a, h.data, ui_coord(a, v->x));
         break;
     case LYRICS_LINE:
         if (h.data == -1) {
@@ -470,6 +520,10 @@ static uint32_t pointer_shape(const struct view *v) {
         return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE;
     }
     struct hit h = hit_at(v);
+    if (h.action == LYRIC_BLOCK || v->fader.action == LYRIC_BLOCK)
+        return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE;
+    if (v->fader.action == PAGE_DRAG) return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING;
+    if (h.action == PAGE_DRAG) return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB;
     if (h.action == PREF_ACTION && h.data == PR_FILTER) return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT;
     if ((h.action == FOCUS && h.data == 1) || (h.action == PANEL_BLOCK && h.data == 1))
         return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT;
@@ -497,6 +551,13 @@ static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fi
     (void)p;
     (void)t;
     struct view *v = d;
+    if (v->screen.window.pointer) {
+        if (!v->screen.window.touching) {
+            v->screen.window.x = wl_fixed_to_int(x);
+            v->screen.window.y = wl_fixed_to_int(y);
+        }
+        return;
+    }
     if (v->pointer_in_popover) {
         popover_pointer_motion(v->a->popover, wl_fixed_to_int(x), wl_fixed_to_int(y));
         return;
@@ -510,6 +571,12 @@ static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fi
 static void enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x,
                   wl_fixed_t y) {
     struct view *v = d;
+    if (s && s == v->screen.window.surface) {
+        v->inside = false;
+        v->screen.window.pointer = true;
+        point(d, p, serial, x, y);
+        return;
+    }
     if (v->a->popover && s && s == popover_surface(v->a->popover)) {
         v->pointer_in_popover = true;
         v->inside = false;
@@ -526,6 +593,10 @@ static void enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
 // Seek once, where the time bar was released. Losing the pointer cancels.
 static void release_fader(struct view *v, bool commit) {
     struct app *a = v->a;
+    if (v->fader.action == LYRIC_BLOCK)
+        lyric_timeline_release(a, commit && a->controls->sheet == LYRIC_TIMELINE);
+    if (v->fader.action == PAGE_DRAG)
+        pages_drag_end(a, commit && a->page == CATALOG && a->controls->sheet == HIDDEN);
     if (v->fader.action == SEEK && a->seekbar.dragging) {
         if (commit && a->duration > 0 && a->seekbar.scrub >= 0) {
             seekbar_release(&a->seekbar, a->duration, seekbar_now());
@@ -541,6 +612,11 @@ static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
     (void)p;
     (void)serial;
     struct view *v = d;
+    if (v->screen.window.pointer) {
+        v->screen.window.pointer = false;
+        if (!v->screen.window.touching) v->screen.window.pressed = NO_ACTION;
+        return;
+    }
     if (v->pointer_in_popover || (v->a->popover && s && s == popover_surface(v->a->popover))) {
         v->pointer_in_popover = false;
         popover_pointer_leave(v->a->popover);
@@ -557,25 +633,18 @@ static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
 // Drags, text fields and the window act on press. Everything else acts on
 // release over the control that was pressed, so sliding off cancels it.
 static bool acts_on_press(enum action act) {
-    switch (act) {
-    case SEEK:
-    case VOLUME:
-    case PREF_SLIDER:
-    case GAIN_SLIDER:
-    case TITLEBAR:
-    case FOCUS:
-    case PANEL_BLOCK:
-    case DISMISS:
-        return true;
-    default:
-        return false;
-    }
+    return action_drags(act) || act == TITLEBAR || act == FOCUS || act == PANEL_BLOCK || act == DISMISS;
 }
 static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t button,
                   uint32_t state) {
     (void)p;
     (void)time;
     struct view *v = d;
+    if (v->screen.window.pointer) {
+        if (button == BTN_LEFT && !v->screen.window.touching)
+            screen_button(v->a, state == WL_POINTER_BUTTON_STATE_PRESSED);
+        return;
+    }
     if (v->pointer_in_popover) {
         popover_pointer_button(v->a->popover, button, state == WL_POINTER_BUTTON_STATE_PRESSED);
         return;
@@ -764,6 +833,7 @@ static const struct wl_pointer_listener mouse = {
     .enter = enter, .leave = leave, .motion = point, .button = click, .axis = axis,
     .frame = axis_frame, .axis_source = axis_source, .axis_stop = axis_stop,
     .axis_discrete = axis_discrete, .axis_value120 = axis_value120};
+#include "touch_view.h"
 static void keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int fd, uint32_t size) {
     (void)k;
     struct view *v = d;
@@ -786,6 +856,7 @@ static void focus(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface 
     (void)s;
     (void)keys;
     struct view *v = d;
+    v->screen.window.keyboard = surface && surface == v->screen.window.surface;
     if (v->a->popover && surface && surface == popover_surface(v->a->popover)) {
         v->keyboard_in_popover = true;
     } else {
@@ -797,6 +868,7 @@ static void blur(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surface *
     (void)k;
     (void)s;
     struct view *v = d;
+    v->screen.window.keyboard = false;
     if (v->keyboard_in_popover || (v->a->popover && surface && surface == popover_surface(v->a->popover))) {
         v->keyboard_in_popover = false;
         popover_keyboard_leave(v->a->popover);
@@ -822,6 +894,10 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     plugins_serial(a, v->seat, serial);
     code += 8;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(v->state, code);
+    if (v->screen.window.keyboard) {
+        screen_key(a, sym);
+        return;
+    }
     if (v->keyboard_in_popover) {
         popover_key(a->popover, sym);
         return;
@@ -839,6 +915,7 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     int nbytes = xkb_state_key_get_utf8(v->state, code, utf, sizeof utf);
     if (nbytes < 0 || (size_t)nbytes >= sizeof utf) utf[0] = 0;
     if (menu_key(a, sym, mods, utf)) return;
+    if (a->page == CATALOG && !a->typing && pages_key(a, sym)) return;
     if (mods == 3 && xkb_keysym_to_lower(sym) == XKB_KEY_q)
         a->finished = true;
     else if (sym == XKB_KEY_Escape) {
@@ -921,7 +998,7 @@ static void capabilities(void *d, struct wl_seat *seat, uint32_t caps) {
         bind_cursor(v);
         bind_gestures(v);
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && v->pointer) {
-        v->inside = false;
+        v->inside = v->screen.window.pointer = false;
         v->scroll = (struct scroll_input){0};
         v->pressed = (struct hit){0};
         release_fader(v, false);
@@ -932,10 +1009,12 @@ static void capabilities(void *d, struct wl_seat *seat, uint32_t caps) {
         wl_pointer_release(v->pointer);
         v->pointer = NULL;
     }
+    touch_capabilities(v, seat, caps);
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !v->keyboard) {
         v->keyboard = wl_seat_get_keyboard(seat);
         wl_keyboard_add_listener(v->keyboard, &keyboard, v);
     } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && v->keyboard) {
+        v->screen.window.keyboard = false;
         wl_keyboard_release(v->keyboard);
         v->keyboard = NULL;
     }
@@ -1012,6 +1091,8 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
     if (!strcmp(type, "wl_compositor") && version >= 4 && !v->compositor) {
         v->compositor = wl_registry_bind(r, name, &wl_compositor_interface, version >= 6 ? 6 : 4);
         popover_set_wayland(v->a->popover, v->compositor, v->shm);
+    } else if (!strcmp(type, "wl_output")) {
+        screen_global(&v->screen, r, name, version);
     } else if (!strcmp(type, "wl_shm") && !v->shm) {
         v->shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
         popover_set_wayland(v->a->popover, v->compositor, v->shm);
@@ -1036,6 +1117,9 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
         v->seat = wl_registry_bind(r, name, &wl_seat_interface, version < 8 ? version : 8);
         wl_seat_add_listener(v->seat, &seat_listen, v);
     }
+    v->screen.compositor = v->compositor;
+    v->screen.wm = v->wm;
+    v->screen.shm = v->shm;
     plugins_global(v->a, r, name, type, version);
     popover_global(v->a->popover, r, name, type, version);
     if (v->direct) gpu_global(r, name, type, version);
@@ -1043,6 +1127,7 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *ty
 static void unglobal(void *d, struct wl_registry *r, uint32_t n) {
     (void)r;
     struct view *v = d;
+    screen_remove(v->a, n);
     popover_global_remove(v->a->popover, n);
     if (v->cursor_manager && n == v->manager_name) {
         clear_cursor(v);
@@ -1116,10 +1201,17 @@ static void closed(void *d, struct xdg_toplevel *t) {
 }
 static const struct xdg_surface_listener configure_listen = {.configure = configure};
 static const struct xdg_toplevel_listener top_listen = {.configure = resized, .close = closed};
-static void output(void *d, struct wl_surface *s, struct wl_output *o) {
-    (void)d;
+static void output_enter(void *d, struct wl_surface *s, struct wl_output *o) {
     (void)s;
-    (void)o;
+    struct player_screen *p = &((struct view *)d)->screen;
+    for (unsigned i = 0; i < LEN(p->outputs); i++)
+        if (p->outputs[i].object == o) p->outputs[i].here = true;
+}
+static void output_leave(void *d, struct wl_surface *s, struct wl_output *o) {
+    (void)s;
+    struct player_screen *p = &((struct view *)d)->screen;
+    for (unsigned i = 0; i < LEN(p->outputs); i++)
+        if (p->outputs[i].object == o) p->outputs[i].here = false;
 }
 static void scaled(void *d, struct wl_surface *s, int32_t scale) {
     (void)s;
@@ -1134,8 +1226,8 @@ static void transformed(void *d, struct wl_surface *s, uint32_t t) {
     (void)s;
     (void)t;
 }
-static const struct wl_surface_listener surface_listen = {.enter = output,
-                                                          .leave = output,
+static const struct wl_surface_listener surface_listen = {.enter = output_enter,
+                                                          .leave = output_leave,
                                                           .preferred_buffer_scale = scaled,
                                                           .preferred_buffer_transform = transformed};
 static void ready(void *d, struct wl_callback *cb, uint32_t id);
@@ -1383,6 +1475,7 @@ static void dispose(struct view *v) {
     if (v->presentation) wp_presentation_destroy(v->presentation);
     raster_stop();
     if (v->gpu) gpu_close(v->gpu);
+    screen_dispose(v->a);
     soft_close(v->soft);
     if (v->shm) wl_shm_destroy(v->shm);
     gpu_globals_close();
@@ -1392,6 +1485,7 @@ static void dispose(struct view *v) {
     clear_gestures(v);
     if (v->gestures) zwp_pointer_gestures_v1_destroy(v->gestures);
     if (v->pointer) wl_pointer_release(v->pointer);
+    touch_dispose(v);
     if (v->seat) wl_seat_destroy(v->seat);
     if (v->decoration) zxdg_toplevel_decoration_v1_destroy(v->decoration);
     if (v->decorations) zxdg_decoration_manager_v1_destroy(v->decorations);
@@ -1408,9 +1502,11 @@ static void dispose(struct view *v) {
 static void event(struct app *a, uint64_t tag, int res, bool more) {
     if (tag >= LIBRARY_READ && tag < LIBRARY_END)
         library_event(a, tag, res);
-    else if (tag >= LRC_READ && tag < LRC_END)
+    else if (tag >= LRC_READ && tag < LRC_END) {
         lyrics_event(a, tag, res);
-    else if (tag >= DISCORD_START && tag < DISCORD_END)
+        if (tag == LRC_WRITE && a->controls->sheet == LYRIC_TIMELINE)
+            COPY(a->controls->hint, a->status);
+    } else if (tag >= DISCORD_START && tag < DISCORD_END)
         discord_event(a, tag, res, more);
     else if (tag >= PLUGINS_START && tag < PLUGINS_END) {
         plugins_event(a, tag, res);
@@ -1486,6 +1582,8 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         a->fps_held = false;
     } else if (tag == TIP_TIMER) {
         a->dirty |= a->tip.action != NO_ACTION;
+    } else if (tag == TOUCH_HOLD) {
+        touch_timer(active_view);
     } else if (tag == SLEEP_END || tag == READ_PREFS)
         controls_event(a, tag, res);
     else if (tag == THEME_WATCH_TAG)
@@ -1506,6 +1604,7 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
 static bool run(struct view *v) {
     struct app *a = v->a;
     active_view = v;
+    a->screen = &v->screen;
     a->motion = &v->motion;
     a->scroller = &v->scroller;
     a->sheet_scroller = &v->sheet_scroller;
@@ -1531,8 +1630,11 @@ static bool run(struct view *v) {
         a->popover = popover_open(a);
         a->motion_cover = motion_cover_open(a);
     }
-    if (!a->guest && !a->native_test && a->controls && a->controls->view.rpc_enabled)
-        a->rpc = rpc_open(a, RPC_DEFAULT_PORT, a->controls->view.rpc_token);
+    if (!a->guest && !a->native_test && a->controls && a->controls->view.rpc_enabled &&
+        !rpc_enable(a, true)) {
+        a->controls->view.rpc_enabled = false;
+        COPY(a->status, "Control API unavailable. Check port 10767 and data folder permissions.");
+    }
     if (!a->guest) {
         a->fm = fm_open(a);
         fm_sync_radio_tab(a);
@@ -1561,11 +1663,13 @@ static bool run(struct view *v) {
         if (a->rpc) rpc_update(a->rpc);
         if (a->fm && a->dirty) fm_update_presence(a);
         if (a->editorial) editorial_tick(a);
+        if (a->page == CATALOG) pages_fetch(a, motion_ms());
         if (a->cast) cast_update_metadata(a);
         if (a->airplay2) airplay2_update_playback(a);
 #ifdef PEAR_DBUS
         if (v->media && a->dirty) media_publish(v->media);
 #endif
+        screen_present(a);
         if (!present(v)) return false;
         if (wl_display_prepare_read(v->display) != 0) continue;
         if (wl_display_flush(v->display) < 0) {
@@ -1612,9 +1716,9 @@ static bool run(struct view *v) {
     return v->frames > 0;
 }
 #include <png.h>
-static bool snapshot(struct app *a, const uint32_t *pixels) {
+static bool snapshot(struct app *a, const uint32_t *pixels, unsigned w, unsigned h) {
     png_image im = {
-        .version = PNG_IMAGE_VERSION, .width = a->width, .height = a->height, .format = PNG_FORMAT_RGBA};
+        .version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGBA};
     size_t len = 0;
     if (!png_image_write_to_memory(&im, NULL, &len, 0, pixels, 0, NULL)) return false;
     unsigned char *data = take(&a->storage, len);
@@ -1830,7 +1934,7 @@ static bool check_motion(struct app *a, uint32_t *saved) {
 
 // Raster helpers split rows across cores. Not one pixel may change.
 static bool check_parallel(struct app *a) {
-    static const enum page pages[] = {TOP, DISCOVER, PREFS_PAGE};
+    static const enum page pages[] = {TOP, DISCOVER, PREFS_PAGE, WIDGET_BOARD};
     size_t n = (size_t)a->width * a->height;
     uint32_t *serial = malloc(n * sizeof *serial);
     if (!serial) return false;
@@ -1879,8 +1983,16 @@ static bool check_progress(struct app *a) {
     }
     return true;
 }
+#include "tests/pages_view.h"
+#include "tests/views.h"
 static bool offscreen(struct view *v, bool picture) {
     struct app *a = v->a;
+    // Replay snapshots use only replay.log under the requested XDG data root.
+    const char *replay = picture ? getenv("PEAR_SNAPSHOT_REPLAY") : NULL;
+    if (replay && !strcmp(replay, "card")) {
+        uint32_t *card = take(&a->storage, REPLAY_CARD_W * REPLAY_CARD_H * sizeof *card);
+        return card && replay_card_draw(a, card) && snapshot(a, card, REPLAY_CARD_W, REPLAY_CARD_H);
+    }
     float rect[] = {10, 20, 100, 60}, style[] = {10, 8, .9f, 1};
     struct lens lens;
     pear_pack_lens(&lens, rect, style);
@@ -1910,7 +2022,18 @@ static bool offscreen(struct view *v, bool picture) {
     v->gpu = gpu_open(NULL, NULL, v->device);
     unsigned w = picture ? 1240 * v->scale : 929, h = picture ? 860 * v->scale : 667;
     if (!v->gpu || !gpu_resize(v->gpu, w, h) || !ui_resize(a, w, h, picture ? v->scale : 1)) return false;
-    if (picture) {
+    const char *fixture = picture ? getenv("PEAR_SNAPSHOT_PAGE") : NULL;
+    if (fixture) {
+        json_t *j = json_load_file(fixture, JSON_REJECT_DUPLICATES, NULL);
+        bool loaded = pages_snapshot(a, j);
+        json_decref(j);
+        if (!loaded) {
+            fprintf(stderr, "Invalid catalog page fixture\n");
+            return false;
+        }
+        if (getenv("PEAR_SNAPSHOT_PAGE_EDIT")) pages_action(a, PAGE_OP(PA_EDIT, 0));
+        if (getenv("PEAR_SNAPSHOT_PAGE_AT")) a->pages->scroll = atoi(getenv("PEAR_SNAPSHOT_PAGE_AT"));
+    } else if (picture) {
         if (a->page == SEARCH || a->page == TOP || a->page == DISCOVER) refresh(a);
         if (!ring_timeout(a->ring, 19000, TEST_END, false)) return false;
         for (;;) {
@@ -1967,21 +2090,30 @@ static bool offscreen(struct view *v, bool picture) {
         fprintf(stderr, "Catalog page: %d songs, %d albums. %s\n", a->tabs[CATALOG].n, a->catalog_albums_n, a->status);
         if (getenv("PEAR_SNAPSHOT_ALBUMS")) open_menu(a, ARTIST_ALBUMS);
     }
+    // PEAR_SNAPSHOT_SCRIPTS=1 shows invented titles and word-timed lyrics in
+    // Thai, Arabic, Hebrew, Hindi, Japanese and Korean; =lines times lines only.
+    const char *scripts = picture ? getenv("PEAR_SNAPSHOT_SCRIPTS") : NULL;
+    if (scripts) script_sample_songs(a);
     if (picture && getenv("PEAR_SNAPSHOT_FAVORITES") && a->tabs[a->page].n) {
         a->tabs[FAVORITES] = a->tabs[a->page];
         a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;
         a->page = FAVORITES;
     }
     if (picture && getenv("PEAR_SNAPSHOT_WELCOME")) open_menu(a, WELCOME);
+    // PEAR_SNAPSHOT_REMOTE=1 opens Remote control; =on shows it serving.
+    const char *remote = picture ? getenv("PEAR_SNAPSHOT_REMOTE") : NULL;
+    if (remote && !strcmp(remote, "on")) remote_snapshot(a);
+    else if (remote) open_menu(a, REMOTE_PANEL);
     const char *at = picture ? getenv("PEAR_SNAPSHOT_LYRICS") : NULL;
-    if (at && a->tabs[a->page].n) {
+    if (at && (a->tabs[a->page].n || a->offline)) {
         static const char *const sample[] = {
             "Streetlights hum a quiet tune", "", "We walked until the city slept",
             "Counting windows like the stars", "Every one a story kept",
             "Hold the night a little longer", "Before the morning finds us here",
             "Every word I meant to tell you", "Falls like rain and disappears"};
         static const double times[] = {12, 15.5, 22, 25.5, 29, 32.5, 36, 39.5, 43};
-        a->current = a->tabs[a->page].songs[0];
+        a->current = a->tabs[a->page].n ? a->tabs[a->page].songs[0]
+                                           : (struct song){.id = "42", .name = "Sample track"};
         a->have_song = a->playing = true;
         a->duration = 200;
         a->guest = false; // lyrics keep no storage for guests
@@ -1995,6 +2127,7 @@ static bool offscreen(struct view *v, bool picture) {
         }
         // PEAR_SNAPSHOT_LYRIC_FILE=/path.ttml|.lrc shows that file instead.
         const char *file = getenv("PEAR_SNAPSHOT_LYRIC_FILE");
+        if (!file && scripts) file = script_sample_lyrics(a, strcmp(scripts, "lines"));
         if (file && lyrics_load(a, file)) {
             uint64_t tag;
             int result;
@@ -2017,6 +2150,11 @@ static bool offscreen(struct view *v, bool picture) {
             a->local.kbps = 320;
         }
         if (getenv("PEAR_SNAPSHOT_IMMERSIVE")) open_menu(a, IMMERSIVE);
+        const char *editor = getenv("PEAR_SNAPSHOT_TIMELINE");
+        if (editor) {
+            open_menu(a, LYRIC_TIMELINE);
+            if (!strcmp(editor, "tap")) lyric_timeline_tool(a, TIMELINE_TAP);
+        }
         if (getenv("PEAR_BENCH_LYRICS")) {
             // Redraw through two lines' worth of fill, 120 frames a second.
             struct timespec t0, t1;
@@ -2030,6 +2168,33 @@ static bool offscreen(struct view *v, bool picture) {
             fprintf(stderr, "Lyrics %ux%u: %.3f ms per redraw\n", w, h, ms / 240);
             a->position = atof(at);
         }
+    }
+    if (picture && getenv("PEAR_SNAPSHOT_BOARD")) {
+        navigate(a, WIDGET_BOARD);
+        if (a->offline && !strcmp(getenv("PEAR_SNAPSHOT_BOARD"), "sample")) {
+            static const char *const titles[] = {"Amber sky", "Window seat", "Slow orbit", "Night train"};
+            for (int card = 0; card < W_COUNT; card++) {
+                int page = widget_page(card);
+                if (page < 0) continue;
+                struct list *list = &a->tabs[page];
+                list->n = LEN(titles);
+                for (int j = 0; j < list->n; j++) {
+                    COPY(list->songs[j].name, titles[(j + card) % LEN(titles)]);
+                    COPY(list->songs[j].artist, j % 2 ? "The Night Ferries" : "North shore");
+                }
+            }
+        }
+    }
+    if (picture && getenv("PEAR_SNAPSHOT_SCREEN")) {
+        if (a->offline && !strcmp(getenv("PEAR_SNAPSHOT_SCREEN"), "playing")) {
+            COPY(a->current.name, "Slow orbit");
+            COPY(a->current.artist, "The Night Ferries");
+            COPY(a->current.album, "Northern skies");
+            a->have_song = a->playing = true;
+            a->position = 81;
+            a->duration = 218;
+        }
+        open_menu(a, SCREEN_HERE);
     }
     // PEAR_SNAPSHOT_TIP=x,y rests the pointer there long enough for a tooltip.
     int tx, ty;
@@ -2046,6 +2211,8 @@ static bool offscreen(struct view *v, bool picture) {
         a->pointer_x = tx;
         a->pointer_y = ty;
     }
+    if (picture && a->offline && getenv("PEAR_SNAPSHOT_SONGINFO"))
+        songinfo_snapshot(a, getenv("PEAR_SNAPSHOT_SONGINFO"), getenv("PEAR_SNAPSHOT_CREDITS") != NULL);
     // PEAR_SNAPSHOT_THEME=Sumi|Washi selects a built-in palette for snapshots.
     if (picture && getenv("PEAR_SNAPSHOT_THEME"))
         theme_select_name(a, getenv("PEAR_SNAPSHOT_THEME"));
@@ -2092,6 +2259,10 @@ static bool offscreen(struct view *v, bool picture) {
             a->page = n % PAGES;
             a->glass = n % 7;
             if (n >= PAGES) open_menu(a, views[n - PAGES]);
+            if (n == CATALOG && !check_pages_view(a)) {
+                fprintf(stderr, "Catalog page controls failed\n");
+                return false;
+            }
             if (n == PREFS_PAGE && !check_scroll(a)) {
                 fprintf(stderr, "Scroll handling failed\n");
                 return false;
@@ -2105,7 +2276,7 @@ static bool offscreen(struct view *v, bool picture) {
         // Legacy mode draws no lenses: glass shows as flat panels.
         bool lensed = a->glass && !a->legacy;
         if (!a->nhits || a->count > 12 || (!lensed && a->count) ||
-            (lensed && !a->count && a->controls->sheet != IMMERSIVE)) return false;
+            (lensed && !a->count && a->controls->sheet != IMMERSIVE && a->controls->sheet != SCREEN_HERE)) return false;
         if (!picture && a->controls->sheet == STUDIO) {
             int faders = 0;
             for (int i = 0; i < a->nhits; i++)
@@ -2151,7 +2322,11 @@ static bool offscreen(struct view *v, bool picture) {
     }
     if (picture) {
         if (getenv("PEAR_BENCH_DISCOVER") && !benchmark_discover(a)) return false;
-        return snapshot(a, pixels);
+        return snapshot(a, pixels, w, h);
+    }
+    if (!check_views(a, pixels)) {
+        fprintf(stderr, "Player surface or widget controls failed\n");
+        return false;
     }
     // Check responsive Discover panels before bringing up the real session.
     struct list *discover = &a->tabs[DISCOVER];
@@ -2201,6 +2376,10 @@ static bool offscreen(struct view *v, bool picture) {
         fprintf(stderr, "Motion or progress damage did not match a full redraw\n");
         return false;
     }
+    if (!touch_check(a)) {
+        fprintf(stderr, "Touch input did not act as expected\n");
+        return false;
+    }
     if (!check_parallel(a)) {
         fprintf(stderr, "Raster helpers drew different pixels from one thread\n");
         return false;
@@ -2213,7 +2392,7 @@ static bool offscreen(struct view *v, bool picture) {
 static void usage(void) {
     fprintf(stderr, "Usage: pear-native [--market us] [--search TERM] [--play TERM] [--folder PATH] [--offline] "
                     "[--gpu NAME] [--dmabuf] [--sqpoll] [--] [TRACK...]\n"
-                    "Runtime: --install-gecko, --scheduled-gecko.\n"
+                    "Runtime: --install-gecko, --scheduled-gecko, --mcp (MCP over stdio for AI apps).\n"
                     "Views: --preferences, --glass, --top, --tools, --mix, --studio, --plugins, --cast. "
                     "Tests: --test, "
                     "--snapshot [--scale 2] (PNG to stdout), --smoke "
@@ -2222,6 +2401,7 @@ static void usage(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "--install-gecko") || !strcmp(argv[1], "--scheduled-gecko")))
         return gecko_cli(!strcmp(argv[1], "--scheduled-gecko"));
+    if (argc == 2 && !strcmp(argv[1], "--mcp")) return mcp_bridge_main();
     int code = 1, signal_fd = -1;
     int startup = -1;
     bool enable_sq = !getenv("PEAR_NO_SQPOLL"), smoke = false, picture = false, use_curl = false;
@@ -2306,6 +2486,7 @@ int main(int argc, char **argv) {
             goto out;
         }
     }
+    if (picture && getenv("PEAR_SNAPSHOT_PAGE")) a->offline = true;
     if (a->tabs[FILES].n || folder) a->page = FILES;
     if (getenv("PEAR_FRAME_STATS")) v.stats = calloc(1, sizeof *v.stats);
     const char *bench = smoke ? getenv("PEAR_BENCH_SCROLL") : NULL;
@@ -2344,6 +2525,12 @@ int main(int argc, char **argv) {
         perror("Native io_uring startup");
         goto out;
     }
+    const char *replay_view = picture ? getenv("PEAR_SNAPSHOT_REPLAY") : NULL;
+    if (!a->guest || replay_view) {
+        char path[PATH_MAX + 16];
+        snprintf(path, sizeof path, "%s/replay.log", a->root);
+        replay_open(a, path);
+    }
     if (!plugins_open(a)) goto out;
     if (tools)
         open_menu(a, ACTIONS);
@@ -2361,6 +2548,16 @@ int main(int argc, char **argv) {
         a->controls->view.scroll = 349;
     } else if (startup >= 0)
         command(a, startup);
+    if (replay_view) {
+        a->offline = true;
+        navigate(a, REPLAY);
+        if (!strcmp(replay_view, "year")) replay_action(a, RB_YEAR);
+        if (!strcmp(replay_view, "all")) replay_action(a, RB_ALL);
+        if (!strcmp(replay_view, "months")) replay_action(a, RB_MONTHS);
+        if (!strcmp(replay_view, "years")) replay_action(a, RB_YEARS);
+        if (!strcmp(replay_view, "goal")) replay_action(a, RB_GOAL);
+        if (!strcmp(replay_view, "share")) replay_action(a, RB_SHARE);
+    }
     if (!a->offline) {
         use_curl = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
         if (!use_curl || !start_net(a)) goto out;
@@ -2444,6 +2641,7 @@ out:
     dispose(&v);
     if (a->ring) {
         room_stop(a);
+        replay_close(a);
         scrobble_close(a);
         discord_close(a);
         gecko_close(a);

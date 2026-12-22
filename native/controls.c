@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define PEAR_CONTROL_TABLE
 #include "controls.h"
+#include "replay_panel.h"
 #include "library.h"
 #include "lyrics.h"
+#include "lyric_timeline.h"
 #include "discord.h"
 #include "download.h"
 #include "firefox.h"
@@ -11,13 +13,18 @@
 #include "cider.h"
 #include "apple_api.h"
 #include "room.h"
+#include "rpc.h"
 #include "fm.h"
 #include "editorial.h"
 #include "queue.h"
 #include "scrobble.h"
 #include "output.h"
 #include "panels.h"
+#include "songinfo.h"
+#include "player_screen.h"
+#include "widget_board.h"
 #include "studio.h"
+#include "sing.h"
 #include "cast.h"
 #include "cast_wire.h"
 #include "airplay2.h"
@@ -142,7 +149,7 @@ static void collection(struct app *a, int i) {
 static void detail(struct app *a) {
     struct controls *c = a->controls;
     if (a->have_song && current_song(a, &c->target))
-        open_menu(a, INFO);
+        open_menu(a, song_id(c->target.id) && !c->target.video && !c->target.path ? SONG_DETAILS : INFO);
     else if (!a->have_song)
         show(a, "Choose a song to inspect");
 }
@@ -417,8 +424,26 @@ void open_menu(struct app *a, enum sheet type) {
     case PREF_SCALE:
         preferences_dialog(a, type);
         break;
+    case WIDGET_EDIT: {
+        static const char *const labels[W_COUNT] = {"Up next", "Quick controls", "Recently played", "Favorites"};
+        COPY(c->title, "Edit widgets");
+        COPY(c->hint, "Choose which widgets to show. Press Esc when done.");
+        for (int i = 0; i < W_COUNT; i++) {
+            bool hidden = c->view.hidden_widgets & (1u << i);
+            option(a, hidden ? ICON_PLUS : ICON_CHECK, labels[i], hidden ? "Hidden" : "Visible", WIDGET_TOGGLE, i);
+        }
+        button(a, ICON_CLOSE, "Done", GO, WIDGET_BOARD);
+        break;
+    }
+    case SCREEN_PICK:
+        screen_menu(a);
+        break;
+    case SCREEN_HERE:
+        break;
     case ACTIONS:
         COPY(c->title, "Music tools");
+        button(a, ICON_VIDEO, "Full-screen player", OPEN, SCREEN_PICK);
+        button(a, ICON_COMMAND, "Widget board", GO, WIDGET_BOARD);
         cmd(a, ICON_MUSIC, CMD_LYRICS);
         cmd(a, ICON_SOUND, CMD_MIX);
         cmd(a, ICON_LINK, CMD_CIDER);
@@ -463,6 +488,8 @@ void open_menu(struct app *a, enum sheet type) {
             button(a, ICON_QUEUE, "Add to queue", QUEUE_OP, ENQUEUE);
         }
         if (song_id(c->target.id) && !c->target.video && !c->target.path) {
+            button(a, ICON_MUSIC, "Song details", OPEN, SONG_DETAILS);
+            button(a, ICON_RADIO, "Start station from song", CREATE_STATION, 0);
             if (a->page != CATALOG || a->catalog_mode) button(a, ICON_MUSIC, "Go to album", GO_ALBUM, 0);
             if (a->page != CATALOG || !a->catalog_mode) button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
         }
@@ -485,7 +512,6 @@ void open_menu(struct app *a, enum sheet type) {
                     option(a, ICON_DOWNLOAD, "Download FLAC", "Match an unprotected source",
                            DOWNLOAD_TRACK, 0);
                     button(a, ICON_PLUS, "Add to Apple Library", ADD_APPLE_LIB, 0);
-                    button(a, ICON_RADIO, "Create station from artist", CREATE_STATION, 0);
                     button(a, ICON_CLOSE, "Suggest Less", SUGGEST_LESS, 0);
                     button(a, ICON_RELOAD, "Clear rating", CLEAR_RATING, 0);
                     button(a, ICON_LINK, "Copy Apple Music link", COPY_APPLE_LINK, 0);
@@ -636,8 +662,17 @@ void open_menu(struct app *a, enum sheet type) {
         button(a, ICON_LEFT, "Cancel", OPEN, RULE_PANEL);
         button(a, ICON_CLOSE, "Delete rule", RULE_REMOVE, 0);
         break;
+    case REPLAY_MONTHS:
+    case REPLAY_YEARS:
+    case REPLAY_GOAL:
+    case REPLAY_GOAL_MINUTES:
+    case REPLAY_SHARE:
+    case REPLAY_SAVE_PATH:
+        replay_menu(a, type);
+        break;
     case STATS: {
         COPY(c->title, "Listening stats");
+        if (a->replay) option(a, ICON_CHART, "Replay", "Listening by month and year", GO, REPLAY);
         int artists = 0, seconds = 0;
         struct list *l = &a->tabs[HISTORY];
         for (int i = 0; i < l->n; i++) {
@@ -859,9 +894,17 @@ void open_menu(struct app *a, enum sheet type) {
         for (int i = 0; i < plugins_count(a); i++)
             pack_options(a, plugins_get(a, i), i * 12, NULL);
         break;
+    case LYRIC_TIMELINE:
+        COPY(c->title, "Edit timestamps");
+        c->cursor = -1;
+        lyric_timeline_open(a);
+        break;
     case LYRIC_MENU:
         COPY(c->title, "Synced lyrics");
-        if (lyrics_count(a)) button(a, ICON_MUSIC, "Show synced lyrics", OPEN, WORDS);
+        if (lyrics_count(a)) {
+            button(a, ICON_TIMER, "Edit timestamps", OPEN, LYRIC_TIMELINE);
+            button(a, ICON_MUSIC, "Show synced lyrics", OPEN, WORDS);
+        }
         button(a, ICON_OPEN, "Load LRC file", OPEN, LYRIC_LOAD);
         if (!a->offline) button(a, ICON_GLOBE, "Find timed lyrics on LRCLIB", OPEN, LYRIC_CONFIRM);
         button(a, ICON_RELOAD, "Reload lyrics", APPLY_PREF, PR_RELOAD_LYRICS);
@@ -909,10 +952,15 @@ void open_menu(struct app *a, enum sheet type) {
         text_entry(a, "Time a line", "Press Enter at the start of this line");
         break;
     case LYRIC_SAVE:
-        text_entry(a, "Save lyrics", "New .lrc file path");
+        c->lyric_song = a->play_count;
+        text_entry(a, "Save lyrics", "Absolute path to a new .lrc file");
         break;
     case WORDS:
         COPY(c->title, "Synced lyrics");
+        break;
+    case SONG_DETAILS:
+    case SONG_CREDITS:
+        songinfo_menu(a);
         break;
     case INFO:
         COPY(c->title, c->target.name);
@@ -933,7 +981,7 @@ void open_menu(struct app *a, enum sheet type) {
             button(a, ICON_LINK, "Copy Apple Music link", COPY_APPLE_LINK, 0);
             button(a, ICON_MUSIC, "Go to album", GO_ALBUM, 0);
             button(a, ICON_USER, "Go to artist", GO_ARTIST, 0);
-            button(a, ICON_RADIO, "Create station from artist", CREATE_STATION, 0);
+            button(a, ICON_RADIO, "Start station from song", CREATE_STATION, 0);
             button(a, ICON_SOUND, "Check available catalog formats", ASK_FORMATS, 0);
         }
         option(a, ICON_SOUND, "Auto Mix", a->local.automix.enabled ? "On" : "Off", EXEC, CMD_MIX);
@@ -1063,11 +1111,15 @@ static void export_playlist(struct app *a, const char *name) {
 static void submit(struct app *a, enum sheet sheet) {
     struct controls *c = a->controls;
     const char *s = c->input;
-    if (!*s) {
+    if (!*s && sheet != RPC_TOKEN_EDIT) {
         show(a, "Enter a value first");
         return;
     }
     switch (sheet) {
+    case REPLAY_GOAL_MINUTES:
+    case REPLAY_SAVE_PATH:
+        replay_submit(a, sheet, s);
+        break;
     case PREF_NAME:
     case PREF_EXPORT:
     case PREF_IMPORT:
@@ -1197,9 +1249,10 @@ static void submit(struct app *a, enum sheet sheet) {
         controls_import(a, s);
         break;
     case RPC_TOKEN_EDIT:
-        COPY(c->view.rpc_token, s);
-        c->changed = true;
-        show(a, *s ? "RPC token saved (restart to apply)" : "RPC token cleared");
+        if (*s && (!rpc_token_valid(s) || strlen(s) < 24))
+            show(a, "Use 24–127 printable ASCII characters without spaces");
+        else
+            show(a, rpc_set_token(a, s) ? "API token changed. Update your scripts." : "Could not save token");
         break;
     case PROXY_URL_EDIT:
         if (!pear_proxy_valid(s)) {
@@ -1268,9 +1321,6 @@ static void submit(struct app *a, enum sheet sheet) {
         }
         break;
     }
-    case LYRIC_SAVE:
-        lyrics_save(a, s);
-        break;
     case LYRIC_ADD:
         lyrics_add(a, s);
         break;
@@ -1429,6 +1479,19 @@ void choose(struct app *a, int i) {
     enum sheet origin = c->sheet;
     int x = item.argument;
     if (item.op == TEXT_ONLY) return;
+    // Keep the path editable on a validation error. The write completes
+    // asynchronously, with its result shown back in the timestamp editor.
+    if (origin == LYRIC_SAVE && item.op == SUBMIT) {
+        if (a->play_count != c->lyric_song)
+            show(a, "The song changed. Choose lyrics to save again.");
+        else if (lyrics_save(a, c->input)) {
+            open_menu(a, LYRIC_TIMELINE);
+            COPY(c->hint, a->status);
+            return;
+        }
+        COPY(c->items[i].title, a->status);
+        return;
+    }
     close_menu(a);
     switch (item.op) {
     case APPLY_PREF:
@@ -1437,11 +1500,24 @@ void choose(struct app *a, int i) {
         if ((origin == WELCOME || origin == SIDEBAR_ITEMS || origin == START_PICK) && c->sheet == HIDDEN)
             open_menu(a, origin);
         break;
+    case WIDGET_TOGGLE:
+        if ((unsigned)x >= W_COUNT) break;
+        c->view.hidden_widgets ^= 1u << x;
+        c->changed = true;
+        open_menu(a, WIDGET_EDIT);
+        move_choice(a, x);
+        break;
+    case PICK_SCREEN:
+        screen_select(a, x);
+        break;
     case OPEN:
         open_menu(a, x);
         break;
     case EXEC:
         command(a, x);
+        break;
+    case REPLAY_CHOICE:
+        replay_choose(a, x);
         break;
     case GO:
         navigate(a, x);
@@ -1756,6 +1832,11 @@ static void paste_text(struct app *a, const char *value) {
 }
 bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) {
     struct controls *c = a->controls;
+    if (c->sheet == LYRIC_TIMELINE && lyric_timeline_key(a, key, mods)) return true;
+    if (c->sheet == SCREEN_HERE) {
+        screen_key(a, key);
+        return true;
+    }
     if (c->sheet == KEY_CAPTURE) {
         int result = keys_assign(&c->keys, c->shortcut, key, mods);
         if (result == KEYS_SET || result == KEYS_CANCEL) {
@@ -1787,6 +1868,8 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
             close_menu(a);
         else if (key == XKB_KEY_Down || key == XKB_KEY_Up)
             move_choice(a, key == XKB_KEY_Down ? 1 : -1);
+        else if ((key == XKB_KEY_Left || key == XKB_KEY_Right) && sing_nudge(a, key == XKB_KEY_Right ? 5 : -5))
+            a->dirty = true;
         else if (key == XKB_KEY_Return || key == XKB_KEY_KP_Enter)
             choose(a, c->cursor);
         else if (c->editing) {
@@ -1821,6 +1904,7 @@ void controls_update(struct app *a) {
         cider_update(a);
         output_update(a, firefox_pid(a->ff));
         studio_update(a);
+        replay_update(a, !c->view.no_history);
         if (!c->view.no_history) {
             if (smart_played(&c->smart, a)) c->changed = true;
             library_played(a);
@@ -1828,7 +1912,7 @@ void controls_update(struct app *a) {
         lyrics_track(a);
         if (a->dirty || a->progress_dirty) discord_update(a);
     }
-    if ((c->sheet == WORDS || c->sheet == IMMERSIVE || c->view.lyrics) &&
+    if ((c->sheet == WORDS || c->sheet == IMMERSIVE || c->sheet == LYRIC_TIMELINE || c->view.lyrics) &&
         (a->progress_dirty || c->cue != lyrics_current(a))) {
         c->cue = lyrics_current(a);
         a->dirty = true;
@@ -1961,6 +2045,7 @@ static int save_settings(struct app *a, const char *path, bool export) {
     snprintf(temp, sizeof temp, "%s.%ld.new", path, (long)getpid());
     json_t *p = settings_object(a);
     if (!p) return -ENOMEM;
+    if (export) json_object_del(p, "rpcEnabled");
     size_t size = json_dumpb(p, c->prefs, sizeof c->prefs, export ? JSON_INDENT(2) : JSON_COMPACT);
     json_decref(p);
     if (!size || size > sizeof c->prefs) return -E2BIG;
@@ -2018,6 +2103,8 @@ void controls_import(struct app *a, const char *path) {
         json_decref(p);
         return show(a, "That file is not a Pear settings export.");
     }
+    json_object_del(p, "rpcToken");
+    json_object_set_new(p, "rpcEnabled", json_boolean(c->view.rpc_enabled));
     apply_settings(a, p);
     json_decref(p);
     c->changed = true;

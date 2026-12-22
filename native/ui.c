@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "glass_math.h"
+#include "panels.h"
+#include "sing.h"
 #include "controls.h"
+#include "replay_panel.h"
 #define PEAR_CIDER_VIEWS_NAV_TABLE
 #define PEAR_CIDER_VIEWS_LOGIC
 #include "cider_views_gen.h"
@@ -12,6 +15,7 @@
 #include "library.h"
 #include "lyrics.h"
 #include "editorial.h"
+#include "pages.h"
 #include "download.h"
 #include <stdatomic.h>
 #include <ctype.h>
@@ -83,6 +87,11 @@ struct graphics {
     float reveal; // the immersive view's colour coming through, 0 to 1
     uint32_t accent, art_accent; // this frame's accent; the one from the cover
     char accent_cover[768];
+    struct {
+        char title[256];
+        int width, font;
+        size_t split;
+    } wrap;
     struct {
         int left, right, height, offset, index, total, nhits;
         bool recording;
@@ -694,24 +703,30 @@ static int text_run(struct app *a, int x, int baseline, int width, int px, uint3
     size_t slen = strlen(string);
     const struct shaped_run *run = text_shape(g->te, string, slen, font_size, bold, tabular);
     if (!run || !run->count) return 0;
-    // Determine if we need cluster-safe ellipsis truncation.
-    bool truncated = run->width > (end - left);
-    int limit_x = truncated ? end - (int)(font_size * .7f) : end;
-    int draw_count = run->count;
+    // Too wide: keep the longest prefix of whole clusters that leaves room for an
+    // ellipsis. Right-to-left text is cut logically and shaped again with the
+    // ellipsis, so a title keeps its start and the ellipsis ends the reading.
+    bool truncated = run->width > end - left;
+    size_t keep = slen;
+    struct shaped_glyph dots = {0};
+    char cut[1024];
     if (truncated) {
-        int acc = 0, last_cluster_end = 0;
-        for (int i = 0; i < run->count; i++) {
-            int next_x = acc + run->glyphs[i].x_adv;
-            if (next_x > limit_x - left) break;
-            acc = next_x;
-            if (i + 1 >= run->count || run->glyphs[i + 1].cluster != run->glyphs[i].cluster)
-                last_cluster_end = i + 1;
+        const struct shaped_run *er = text_shape(g->te, "\xe2\x80\xa6", 3, font_size, false, false);
+        if (er->count) dots = er->glyphs[0];
+        run = text_shape(g->te, string, slen, font_size, bold, tabular);
+        keep = text_prefix_fit(run, string, slen, end - left - dots.x_adv);
+        if (run->has_rtl && keep + 4 <= sizeof cut) {
+            memcpy(cut, string, keep);
+            memcpy(cut + keep, "\xe2\x80\xa6", 4);
+            run = text_shape(g->te, cut, keep + 3, font_size, bold, tabular);
+            keep = keep + 3;
+            truncated = false;
         }
-        draw_count = last_cluster_end;
     }
     int pen = left;
-    for (int i = 0; i < draw_count; i++) {
+    for (int i = 0; i < run->count; i++) {
         const struct shaped_glyph *sg = &run->glyphs[i];
+        if (sg->cluster >= keep) break;
         const struct glyph *gl = glyph_by_id(a, sg->gid, font_size, bold, sg->face, false);
         if (!gl) break;
         if (!gl->missing && gl->width && gl->rows) {
@@ -728,23 +743,20 @@ static int text_run(struct app *a, int x, int baseline, int width, int px, uint3
         }
         pen += sg->x_adv;
     }
-    if (truncated && pen < end) {
-        const struct shaped_run *er = text_shape(g->te, "\xe2\x80\xa6", 3, font_size, false, false);
-        if (er && er->count) {
-            const struct glyph *gl = glyph_by_id(a, er->glyphs[0].gid, font_size, false, er->glyphs[0].face, true);
-            if (gl && !gl->missing && gl->width && gl->rows) {
-                int x0 = pen + gl->left, y0 = pixelbase - gl->top;
-                int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
-                int right = end < (int)a->width ? end : (int)a->width;
-                if (x0 + i1 > right) i1 = right - x0;
-                int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
-                if (i0 < i1 && j0 < j1) {
-                    struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
-                                         gl->width, i0, i1, j0, color};
-                    record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
-                }
-                pen += er->glyphs[0].x_adv;
+    if (truncated && dots.x_adv && pen < end) {
+        const struct glyph *gl = glyph_by_id(a, dots.gid, font_size, false, dots.face, true);
+        if (gl && !gl->missing && gl->width && gl->rows) {
+            int x0 = pen + gl->left, y0 = pixelbase - gl->top;
+            int i0 = x0 < 0 ? -x0 : 0, i1 = gl->width;
+            int right = end < (int)a->width ? end : (int)a->width;
+            if (x0 + i1 > right) i1 = right - x0;
+            int j0 = top - y0 > 0 ? top - y0 : 0, j1 = bottom - y0 < gl->rows ? bottom - y0 : gl->rows;
+            if (i0 < i1 && j0 < j1) {
+                struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
+                                     gl->width, i0, i1, j0, color};
+                record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
             }
+            pen += dots.x_adv;
         }
     }
     return ui_coord(a, (pen - left) / (int)a->scale);
@@ -1283,7 +1295,7 @@ static float vis_band(struct app *a, int i, int n) {
         }
     if (have_dsp) {
         int idx = clamp(i * 28 / n, 0, 27);
-        return clamp(a->controls->spectrum[idx], 0, 255) / 255.f;
+        return clamp(a->controls->spectrum[idx], 0, 100) / 100.f;
     }
     double t = a->playing ? seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now()) : 0.7;
     float u = (i + 0.5f) / (float)n;
@@ -1380,6 +1392,15 @@ bool compose_progress(struct app *a, int32_t region[4]) {
     return true;
 }
 // Icons are cached as coverage at each drawn size, next to the glyphs.
+// A capsule with a U-shaped cradle and stand, in the 72 px icon grid.
+static unsigned mic_sample(int sx, int sy) {
+    int x = sx - 36, y = sy - 35, d = y < -18 ? y + 18 : y > 0 ? y : 0;
+    int r = x*x + y*y;
+    bool body = x*x + d*d <= 121;
+    bool arc = y < 0 ? y >= -7 && abs(x) >= 18 && abs(x) <= 22 : r >= 324 && r <= 484;
+    bool stand = (abs(x) <= 2 && y >= 20 && y <= 29) || (abs(x) <= 11 && y >= 27 && y <= 31);
+    return body || arc || stand ? 255 : 0;
+}
 // icon_mask uses face id 31 so it never collides with text_engine faces (0..15).
 static const struct glyph *icon_mask(struct app *a, enum icon_id id, int n) {
     struct glyph_cache *cache = a->ui->glyphs;
@@ -1400,7 +1421,8 @@ static const struct glyph *icon_mask(struct app *a, enum icon_id id, int n) {
             for (int dy = 1; dy < 4; dy += 2)
                 for (int dx = 1; dx < 4; dx += 2) {
                     int sx = (4 * i + dx) * 18 / n, sy = (4 * j + dy) * 18 / n;
-                    sum += a->ui->icons[sy * 72 * ICON_COUNT + id * 72 + sx] >> 24;
+                    sum += id == ICON_MIC ? mic_sample(sx, sy)
+                                          : a->ui->icons[sy * 72 * ICON_COUNT + id * 72 + sx] >> 24;
                 }
             dst[(size_t)j * n + i] = (unsigned char)((sum + 2) / 4);
         }
@@ -1419,7 +1441,7 @@ static void icon(struct app *a, int x, int y, int size, enum icon_id id, uint32_
         lo = clamp(pixels(a, a->ui->clip_top) - y, 0, n);
         hi = clamp(pixels(a, a->ui->clip_bottom) - y, 0, n);
     }
-    if (x < 0 || y < 0 || x + n > (int)a->width || y + n > (int)a->height || id >= ICON_COUNT) return;
+    if (x < 0 || y < 0 || x + n > (int)a->width || y + n > (int)a->height || (id >= ICON_COUNT && id != ICON_MIC)) return;
     if (lo >= hi || !(color >> 24)) return;
     const struct glyph *gl = icon_mask(a, id, n);
     if (!gl) return;
@@ -1667,7 +1689,7 @@ static void deck(struct app *a, int w, int h) {
 static const char *const names[PAGES] = {
     "New",   "Search",    "Apple Library", "History",      "Favourite Songs", "Downloads",  "Radio",
     "Queue", "Playlists", "Home",          "Music videos", "Smart playlists", "Preferences",
-    "Album", "Concerts"};
+    "Album", "Concerts", "Replay", "Widget board"};
 static void highlight(struct app *a, int x, int y, int w, int h, int radius, uint32_t fill) {
     box(a, x, y, w, h, radius, fill);
     glint(a, x, y, w, h, radius, 96);
@@ -1791,11 +1813,10 @@ static void search(struct app *a, int l, int y, int width, bool chrome) {
     } else {
         int device = pixels(a, 14), fit = pixels(a, room - 4);
         const char *shown = a->query, *end = shown + strlen(shown);
+        // Drop whole clusters from the front, so the field never starts on a mark.
         if (typing)
-            while (*shown && measure(a, shown, end, device) > fit) {
-                shown++;
-                while ((*shown & 0xc0) == 0x80) shown++;
-            }
+            while (*shown && measure(a, shown, end, device) > fit)
+                shown += text_cluster_next(shown, (size_t)(end - shown), 0);
         text(a, l + 37, y + 23, room, 14, WHITE, shown, false);
         if (typing) {
             int used = measure(a, shown, end, device);
@@ -2182,6 +2203,8 @@ static void toolbar(struct app *a, int w, int x, int end) {
     tools[n++] = (struct control){ICON_QUEUE, cider_stage_mode(a) ? PREF_ACTION : TAB,
                                   cider_stage_mode(a) ? PR_CO_QUEUE_DRAWER : QUEUE,
                                   (a->page == QUEUE || qdrawer) ? LIT : PLAIN};
+    if (!a->mini && !top_lcd_mode(a) && right - l > 480)
+        tools[n++] = (struct control){ICON_COMPASS, TAB, WIDGET_BOARD, a->page == WIDGET_BOARD ? LIT : PLAIN};
     tools[n++] = (struct control){ICON_SOUND, TOOLS, 0, PLAIN};
     tools[n++] = (struct control){ICON_COMMAND, COMMANDS, 0, PLAIN};
     if (a->hide_side || a->mini) {
@@ -2372,15 +2395,27 @@ static void spotlight(struct app *a, int x, int end, int tall, int offset) {
     int tx = x + 30, tw = (int)(w * .53f);
     char title[256];
     COPY(title, s->name);
-    int max = tw * 19 / (font * 10);
-    char *next = NULL;
-    const char *p = title;
-    for (int i = 0; i < max && *p; i++) {
-        if (*p == ' ') next = (char *)p;
-        codepoint(&p);
+    const char *next = NULL;
+    if (tall >= 287) {
+        struct graphics *g = a->ui;
+        size_t len = strlen(title);
+        int width = pixels(a, tw), px = pixels(a, font);
+        if (g->wrap.width != width || g->wrap.font != px || strcmp(g->wrap.title, title)) {
+            unsigned char breaks[sizeof title];
+            text_breaks(g->te, title, len, breaks);
+            g->wrap.split = text_fit(g->te, title, len, breaks, width, px, false);
+            g->wrap.width = width;
+            g->wrap.font = px;
+            COPY(g->wrap.title, title);
+        }
+        size_t split = g->wrap.split;
+        if (split < len) {
+            next = s->name + split;
+            while (*next == ' ') next++;
+            while (split && title[split - 1] == ' ') split--;
+            title[split] = 0;
+        }
     }
-    if (!*p || tall < 287) next = NULL;
-    if (next) *next++ = 0;
     int base = (tall < 210 ? 125 : 138) + font - offset;
     text(a, tx, base, tw, font, 0xfffdfaf9u, title, false);
     if (next) {
@@ -2750,7 +2785,7 @@ static void sweep_text(struct app *a, int left, int baseline, const char *s, con
         pen += sg->x_adv;
     }
 }
-enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6, LAID = 8192 };
+enum { VERSES = 1024, VERSE_ROWS = 4096, ROW_LIMIT = 6, LAID = 8192, LINE_BREAKS = 4224 };
 struct verse {
     int row, rows, height, top;  // first row, row count, layout height, offset in the column
     int roman_row, roman_rows, roman_top; // romanization / transliteration rows (0.6em)
@@ -2767,7 +2802,7 @@ struct verse {
 // row's start, sung from ms to end. from and to span its whole word.
 struct laid {
     const char *s, *e;
-    int row, x, width;
+    int row, x, width, travel;
     int ms, end, from, to;
     bool bg, space, letters;
     bool part_of_word;           // true when this syllable is part of a larger word
@@ -2952,10 +2987,13 @@ void lyrics_ui_seek(struct app *a, double target_s) {
 }
 bool lyrics_ui_visible(const struct app *a) {
     if (!a || !a->controls || !a->have_song || !lyrics_count(a)) return false;
-    return a->controls->sheet == IMMERSIVE || a->controls->sheet == WORDS || a->controls->view.lyrics;
+    return a->controls->sheet == IMMERSIVE || a->controls->sheet == WORDS ||
+           a->controls->sheet == LYRIC_TIMELINE || a->controls->view.lyrics;
 }
 bool lyrics_ui_contains(const struct app *a, int ux, int uy) {
     if (!lyrics_ui_visible(a) || !lyrics_col_drawn) return false;
+    // A modal owns scrolling even when the docked lyrics are visible behind it.
+    if (a->controls->sheet != HIDDEN && a->controls->sheet != IMMERSIVE) return false;
     return ux >= lyrics_col_x - 16 && ux <= lyrics_col_x + lyrics_col_w + 16 &&
            uy >= lyrics_col_y - 16 && uy <= lyrics_col_y + lyrics_col_h + 16;
 }
@@ -2967,48 +3005,62 @@ static double verse_end(const struct app *a, int i) {
     double next = lyrics_time(a, i + 1);
     return next > 0 ? next : a->duration > 0 ? a->duration : lyrics_time(a, i) + 4;
 }
-// Wraps text into rows no wider than width and returns how many it took.
-// Supports space-less scripts (Thai, Japanese, Chinese, Lao, Khmer) cleanly at cluster boundaries.
-static int wrap_rows(struct app *a, const char *s, int width, int size, int *rows) {
+static uint32_t cp_before(const char *s, size_t i) {
+    size_t j = i;
+    while (j && ((unsigned char)s[j - 1] & 0xc0) == 0x80) j--;
+    if (j) j--;
+    const char *p = s + j;
+    return codepoint(&p);
+}
+// In word-timed lines of scripts written without spaces, rows end between timed
+// words, as Spicy Lyrics keeps each word whole. A dictionary word boundary still
+// wins over a syllable boundary, and breaks inside a word become a fallback.
+static void timed_breaks(struct text_engine *te, const char *s, size_t len, unsigned char *brk, const struct lyric_word *w, int nw) {
+    static unsigned char edge[LINE_BREAKS];
+    if (nw <= 0 || !w) return;
+    memset(edge, 0, len + 1);
+    for (int k = 0; k < nw; k++) {
+        if ((size_t)w[k].at <= len) edge[w[k].at] = 1;
+        if ((size_t)w[k].at + w[k].len <= len) edge[w[k].at + w[k].len] = 1;
+    }
+    bool dictionary = text_dictionary(te);
+    for (size_t i = 1; i < len; i++) {
+        if (brk[i] == TEXT_BREAK_NONE || brk[i] == TEXT_BREAK_SPACE) continue;
+        const char *p = s + i;
+        uint32_t before = cp_before(s, i), after = codepoint(&p);
+        if (!text_no_space_break(before) || !text_no_space_break(after)) continue;
+        bool thai = before >= 0x0e00 && before <= 0x0e7f && after >= 0x0e00 && after <= 0x0e7f;
+        if (edge[i])
+            brk[i] = brk[i] >= TEXT_BREAK_WORD || !(dictionary && thai) ? TEXT_BREAK_WORD : TEXT_BREAK_SYLLABLE;
+        else if (brk[i] == TEXT_BREAK_WORD)
+            brk[i] = TEXT_BREAK_SYLLABLE;
+    }
+}
+// Wraps text into rows no wider than width and returns how many it took. Rows end
+// at spaces and dashes, between CJK characters (never before small kana or closing
+// punctuation) and at Thai word boundaries; a word wider than the column splits
+// between grapheme clusters, never inside one. w gives the line's timed words.
+static int wrap_rows(struct app *a, const char *s, int width, int size, int *rows, const struct lyric_word *w,
+                     int nw) {
+    static unsigned char brk[LINE_BREAKS];
+    size_t len = strlen(s);
+    if (len >= sizeof brk) len = sizeof brk - 1;
+    text_breaks(a->ui->te, s, len, brk);
+    timed_breaks(a->ui->te, s, len, brk, w, nw);
     int count = 0;
-    while (*s == ' ') s++;
-    while (*s && count < ROW_LIMIT && *rows < VERSE_ROWS) {
-        const char *fit = NULL, *q = s;
-        for (;;) {
-            const char *end = q;
-            while (*end && *end != ' ') end++;
-            if (fit && advance(a, s, end, size) > width) break;
-            if (!fit && advance(a, s, end, size) > width) {
-                // Single long token (e.g. Thai or CJK sentence without spaces): break at UTF-8/cluster boundary.
-                const struct shaped_run *r = text_shape(a->ui->te, s, (size_t)(end - s), size, true, false);
-                size_t cut = 0;
-                int acc = 0;
-                for (int i = 0; i < r->count; i++) {
-                    acc += r->glyphs[i].x_adv;
-                    if (acc > width && cut > 0) break;
-                    if (i + 1 < r->count && r->glyphs[i + 1].cluster != r->glyphs[i].cluster)
-                        cut = r->glyphs[i + 1].cluster;
-                }
-                if (!cut) {
-                    const char *t = s;
-                    codepoint(&t);
-                    cut = (size_t)(t - s);
-                }
-                fit = s + cut;
-                break;
-            }
-            fit = end;
-            while (*end == ' ') end++;
-            if (!*end) break;
-            q = end;
-        }
-        lay.row[*rows] = s;
-        lay.row_end[*rows] = fit;
-        lay.row_width[*rows] = advance(a, s, fit, size);
+    size_t at = 0;
+    while (at < len && s[at] == ' ') at++;
+    while (at < len && count < ROW_LIMIT && *rows < VERSE_ROWS) {
+        size_t fit = at + text_fit(a->ui->te, s + at, len - at, brk + at, width, size, true);
+        size_t stop = fit;
+        while (stop > at && s[stop - 1] == ' ') stop--;
+        lay.row[*rows] = s + at;
+        lay.row_end[*rows] = s + stop;
+        lay.row_width[*rows] = advance(a, s + at, s + stop, size);
         (*rows)++;
         count++;
-        s = fit;
-        while (*s == ' ') s++;
+        at = fit;
+        while (at < len && s[at] == ' ') at++;
     }
     return count;
 }
@@ -3033,8 +3085,12 @@ static int glyphs(const char *s, const char *e) {
 static void lay_words(struct app *a, int index, bool bg, const char *text, int first, int rows, int size, int start,
                       int end, int next_start) {
     int begin = lay.laid;
-    const struct lyric_word *w;
-    int n = lyrics_words(a, index, bg, &w);
+    const struct lyric_word *w = NULL;
+    // Word times belong to the text they were taken on: romanized text has
+    // its own, a translation shown in a line's place has none.
+    int n = text == lyrics_romanized(a, index, bg) ? lyrics_romanized_words(a, index, bg, &w)
+            : text == (bg ? lyrics_background(a, index) : lyrics_text(a, index)) ? lyrics_words(a, index, bg, &w)
+                                                                                : 0;
     size_t len = strlen(text);
     for (int k = 0; k < n && lay.laid < LAID; k++) {
         struct laid *d = &lay.word[lay.laid];
@@ -3076,8 +3132,6 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         while (e > d->e && e[-1] == ' ') e--;
         if (e > d->e) d->e = e;
         if (k == begin || lay.word[k - 1].row != d->row) d->s = lay.row[d->row];
-        d->x = advance(a, lay.row[d->row], d->s, size);
-        d->width = advance(a, d->s, d->e, size);
         d->bg = bg;
     }
     // Repair stub-duration last words (e.g. 20-120ms KPoe/TTML final syllables)
@@ -3154,7 +3208,6 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
             }
             d->e = lay.word[j].e;
             d->space = lay.word[j].space;
-            d->width = advance(a, d->s, d->e, size);
             memmove(&lay.word[k + 1], &lay.word[j + 1], sizeof *lay.word * (size_t)(lay.laid - j - 1));
             lay.laid -= j - k;
             j = k;
@@ -3187,6 +3240,19 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         }
         k = j + 1;
     }
+    // Timing stays in logical order. Derive visual positions from the full
+    // shaped row so bidi runs, ligatures and joining forms survive the split.
+    int travel = 0;
+    for (int k = begin; k < lay.laid; k++) {
+        struct laid *d = &lay.word[k];
+        const char *row = lay.row[d->row];
+        const struct shaped_run *run = text_shape(a->ui->te, row, lay.row_end[d->row] - row, size, true, false);
+        if (k == begin || lay.word[k - 1].row != d->row) travel = 0;
+        else travel += text_span(run, lay.word[k - 1].e - row, d->s - row, NULL);
+        d->width = text_span(run, d->s - row, d->e - row, &d->x);
+        d->travel = travel;
+        travel += d->width;
+    }
 }
 // Wrap every line once per change of lyrics, width or size; drawing then
 // only walks the rows in view.
@@ -3216,7 +3282,8 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     key = (key ^ (uint64_t)(pv->drop_sung | pv->join_words << 1 | pv->syllable_pace << 4 |
                             pv->lyric_style << 5 | pv->roman_display << 7 | pv->no_bg_pop << 9 |
-                            pv->cider_parens_bg << 10)) * 1099511628211ull;
+                            pv->cider_parens_bg << 10 | pv->cider_lyrics_translate << 11 |
+                            pv->cider_lyrics_dual << 12)) * 1099511628211ull;
     if (key == lay.key && lay.count == n) return;
     bool content_changed = (ckey != lay.content_key || n != lay.count);
     lay.key = key;
@@ -3252,6 +3319,11 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         const char *raw_s = lyrics_text(a, i);
         const char *roman_s = lyrics_romanized(a, i, false);
         const char *s = (pv->roman_display == SL_ROMAN_REPLACE && *roman_s) ? roman_s : raw_s;
+        // Translations show under each line, or alone in its place when
+        // dual-language display is off.
+        const char *trans_s = pv->cider_lyrics_translate ? lyrics_translation(a, i) : "";
+        bool translated = *trans_s && !pv->cider_lyrics_dual;
+        if (translated) s = trans_s, trans_s = "";
         int lead_idx = lay.verses;
         struct verse *v = &lay.verse[lead_idx];
         *v = (struct verse){.row = rows, .top = top, .lyric = (short)i, .parent_verse = -1, .word = lay.laid};
@@ -3278,7 +3350,9 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         if (parens_bg && lead_idx > 0 && !lay.verse[lead_idx - 1].is_bg && !lay.verse[lead_idx - 1].dots)
             v->parent_verse = (short)(lead_idx - 1);
         v->rtl = sl_is_rtl(s, slen);
-        v->rows = wrap_rows(a, s, width, parens_bg ? small : size, &rows);
+        const struct lyric_word *marks = NULL;
+        int nmarks = s == raw_s ? lyrics_words(a, i, false, &marks) : 0;
+        v->rows = wrap_rows(a, s, width, parens_bg ? small : size, &rows, marks, nmarks);
         v->height = v->rows * (parens_bg ? small_line : line);
         v->opposite = lyrics_opposite(a, i);
         double lead_end_s = lyrics_end(a, i);
@@ -3299,18 +3373,19 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         v->end = (int)lround(ext_end_s * 1000);
         if (pv->roman_display == SL_ROMAN_UNDER && *roman_s) {
             v->roman_row = rows;
-            v->roman_rows = wrap_rows(a, roman_s, width, roman_sz, &rows);
+            v->roman_rows = wrap_rows(a, roman_s, width, roman_sz, &rows, NULL, 0);
             v->roman_top = v->height + small_gap;
             v->height += small_gap + v->roman_rows * roman_line;
         }
-        const char *trans_s = lyrics_translation(a, i);
-        if (*trans_s && pv->roman_display != SL_ROMAN_OFF) {
+        if (*trans_s) {
             v->trans_row = rows;
-            v->trans_rows = wrap_rows(a, trans_s, width, trans_sz, &rows);
+            v->trans_rows = wrap_rows(a, trans_s, width, trans_sz, &rows, NULL, 0);
             v->trans_top = v->height + small_gap / 2;
             v->height += small_gap / 2 + v->trans_rows * trans_line;
         }
-        if (timed) {
+        // A subtitle follows its cue as a whole. Its words need not
+        // correspond to the original syllables, even in number or order.
+        if (timed && !translated) {
             int next_ms = (i + 1 < n) ? (int)lround(lyrics_time(a, i + 1) * 1000) : 0;
             lay_words(a, i, false, s, v->row, v->rows, parens_bg ? small : size, v->start, v->lead_end, next_ms);
             if (lay.laid > v->word) {
@@ -3335,11 +3410,13 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             *bgv = (struct verse){.row = rows, .top = top, .lyric = (short)i, .parent_verse = (short)lead_idx,
                                   .is_bg = true, .word = lay.laid, .opposite = v->opposite,
                                   .rtl = sl_is_rtl(bg, strlen(bg))};
-            bgv->rows = wrap_rows(a, bg, width, small, &rows);
+            const struct lyric_word *bg_marks = NULL;
+            int bg_nmarks = bg == raw_bg ? lyrics_words(a, i, true, &bg_marks) : 0;
+            bgv->rows = wrap_rows(a, bg, width, small, &rows, bg_marks, bg_nmarks);
             bgv->height = bgv->rows * small_line;
             if (pv->roman_display == SL_ROMAN_UNDER && *roman_bg) {
                 bgv->roman_row = rows;
-                bgv->roman_rows = wrap_rows(a, roman_bg, width, bg_roman_sz, &rows);
+                bgv->roman_rows = wrap_rows(a, roman_bg, width, bg_roman_sz, &rows, NULL, 0);
                 bgv->roman_top = bgv->height + small_gap / 2;
                 bgv->height += small_gap / 2 + bgv->roman_rows * bg_roman_line;
             }
@@ -3387,7 +3464,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     if (*credit && lay.verses <= VERSES) {
         struct verse *v = &lay.verse[lay.verses];
         *v = (struct verse){.row = rows, .top = top + gap, .lyric = -1, .parent_verse = -1, .credit = true};
-        v->rows = wrap_rows(a, credit, width, size * 42 / 100, &rows);
+        v->rows = wrap_rows(a, credit, width, size * 42 / 100, &rows, NULL, 0);
         v->height = v->rows * line * 45 / 100;
         if (v->rows) lay.verses++;
     }
@@ -3606,15 +3683,14 @@ static inline float glyph_px(const unsigned char *bits, int w, int h, int x, int
 }
 // Draws [s, e) into the mask with its pen origin at (left, baseline), before
 // the pen's scale and move. Fill positions count from left.
-static void ink_text(struct app *a, struct ink *k, int left, int baseline, const char *s, const char *e, int size,
-                     const struct pen *p) {
-    if (!s || e <= s) return;
+static void ink_range(struct app *a, struct ink *k, int left, int baseline, const struct shaped_run *run,
+                      size_t lo, size_t hi, int size, const struct pen *p) {
     const unsigned char *atlas = a->ui->glyphs->pixels;
     float sc = p->scale > .05f ? p->scale : .05f, inv = 1 / sc;
-    const struct shaped_run *run = text_shape(a->ui->te, s, (size_t)(e - s), size, true, false);
     int pen = 0;
     for (int gi = 0; gi < run->count; gi++) {
         const struct shaped_glyph *sg = &run->glyphs[gi];
+        if (sg->cluster < lo || sg->cluster >= hi) continue;
         const struct glyph *gl = glyph_by_id(a, sg->gid, size, true, sg->face, false);
         if (!gl) break;
         if (!gl->missing && gl->width && gl->rows) {
@@ -3664,6 +3740,23 @@ static void ink_text(struct app *a, struct ink *k, int left, int baseline, const
         }
         pen += sg->x_adv;
     }
+}
+static void ink_text(struct app *a, struct ink *k, int left, int baseline, const char *s, const char *e, int size,
+                     const struct pen *p) {
+    if (!s || e <= s) return;
+    const struct shaped_run *run = text_shape(a->ui->te, s, (size_t)(e - s), size, true, false);
+    ink_range(a, k, left, baseline, run, 0, e - s, size, p);
+}
+static const struct shaped_run *shaped_row(struct app *a, const struct laid *d, int px) {
+    const char *s = lay.row[d->row];
+    return text_shape(a->ui->te, s, lay.row_end[d->row] - s, px, true, false);
+}
+static int letter_width(const struct shaped_run *run, const struct laid *d, struct sl_letter letter, int *x) {
+    size_t lo = d->s - lay.row[d->row] + letter.at;
+    int pos;
+    int w = text_span(run, lo, lo + letter.len, &pos);
+    if (x) *x = pos - d->x;
+    return w;
 }
 // A filled disc, antialiased over its edge pixel.
 static void ink_disc(struct ink *k, float cx, float cy, float r, int alpha) {
@@ -4000,8 +4093,9 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             if (pv->syllable_pace && d->parts > 1 && nl > 0 && ms > sw_s && ms < sw_e) {
                 int lw_tot = 0, lw_acc = 0;
                 int clw[64];
+                const struct shaped_run *run = shaped_row(a, d, px);
                 for (int ci = 0; ci < nl; ci++) {
-                    clw[ci] = advance(a, d->s + tmp[ci].at, d->s + tmp[ci].at + tmp[ci].len, px);
+                    clw[ci] = letter_width(run, d, tmp[ci], NULL);
                     lw_tot += clw[ci];
                 }
                 if (lw_tot > 0) {
@@ -4028,7 +4122,7 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 }
             }
             sweep_spans[idx] = (struct sl_sweep_span){
-                .x = row_base + (double)d->x,
+                .x = row_base + (double)d->travel,
                 .w = d->width > 1 ? (double)d->width : 1.0,
                 .reach = sl_bloom_sweep_reach(d->letters, false, wl),
                 .row_start = row_start,
@@ -4071,8 +4165,10 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
         const struct laid *d = &lay.word[n];
         bool bg = v->is_bg || d->bg;
         int r = d->row - v->row;
-        int row_left = v->opposite ? span + inset - lay.row_width[d->row] : 0;
+        int row_left = (v->opposite != v->rtl) ? span + inset - lay.row_width[d->row] : 0;
         int left = pad + row_left + d->x;
+        const struct shaped_run *run = shaped_row(a, d, px);
+        size_t lo = d->s - lay.row[d->row], hi = d->e - lay.row[d->row];
         int baseline = pad + pixels(a, r * row_line + text_size);
         double from = d->ms, to = d->end > d->ms ? d->end : d->ms + 1;
         double clock = state == NOT_SUNG ? fmin(ms, from) : ms;
@@ -4107,7 +4203,7 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                 struct pen p = {line_scale, lx * (1 - line_scale), ly * (1 - line_scale) + lift * line_scale,
                                 lit_px, (int)lround(edge_px), (int)lroundf(255 * lit_a), (int)lroundf(255 * dim_a),
                                 width, v->rtl};
-                ink_text(a, k, left, baseline, d->s, d->e, px, &p);
+                ink_range(a, k, left, baseline, run, lo, hi, px, &p);
                 continue;
             }
 
@@ -4119,14 +4215,11 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             if (count <= 0) continue;
             double widths_em[SL_FLAME_MAX];
             int lx_px[SL_FLAME_MAX], lw_px[SL_FLAME_MAX];
-            int acc_x = 0;
             for (int i = 0; i < count; i++) {
-                lw_px[i] = advance(a, d->s + clusters[i].at, d->s + clusters[i].at + clusters[i].len, px);
-                lx_px[i] = acc_x;
+                lw_px[i] = letter_width(run, d, clusters[i], &lx_px[i]);
                 widths_em[i] = px > 0 ? (double)lw_px[i] / (double)px : 0.0;
-                acc_x += lw_px[i];
             }
-            struct sl_flame_state flame;
+            struct sl_flame_state flame = {0};
             if (d->flame_group >= 0 && d->flame_total > 0 && d->flame_total <= SL_FLAME_MAX) {
                 // Multi-syllable FlameGroup: measure all sibling syllables' letter widths.
                 double g_emp_s, g_emp_e;
@@ -4138,11 +4231,13 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                     if (sd->flame_group != d->flame_group) continue;
                     struct sl_letter sc[SL_FLAME_MAX];
                     int sn = sl_split_letters(sd->s, (size_t)(sd->e - sd->s), sc, SL_FLAME_MAX);
+                    const struct shaped_run *other = shaped_row(a, sd, px);
                     for (int si = 0; si < sn && sd->flame_offset + si < d->flame_total; si++) {
-                        int sw = advance(a, sd->s + sc[si].at, sd->s + sc[si].at + sc[si].len, px);
+                        int sw = letter_width(other, sd, sc[si], NULL);
                         g_widths[sd->flame_offset + si] = px > 0 ? (double)sw / (double)px : 0.0;
                     }
                 }
+                run = shaped_row(a, d, px);
                 int gpos = d->flame_offset;
                 struct sl_flame_state gflame;
                 sl_bloom_flame(d->flame_total, g_widths, g_emp_s, g_emp_e, clock, &gflame);
@@ -4184,15 +4279,15 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                     lit_px = (int)lround((edge - half_fade) - sx);
                 struct pen pn = {s, ox, oy, lit_px, (int)lround(edge_px), (int)lroundf(255 * lit_a),
                                  (int)lroundf(255 * dim_a), lw_px[i], v->rtl};
-                ink_text(a, k, left + lx_px[i], baseline, d->s + clusters[i].at,
-                         d->s + clusters[i].at + clusters[i].len, px, &pn);
+                ink_range(a, k, left + lx_px[i], baseline, run, lo + clusters[i].at,
+                         lo + clusters[i].at + clusters[i].len, px, &pn);
                 float lglow = (float)(flame.glow[i] * tone * glow_share);
                 if (letters_glow && lglow > 0.008f) {
                     struct pen gq = pn;
                     gq.lit = 1 << 24;
                     gq.bright = gq.dim = (int)(255 * fminf(lglow, 1.0f));
-                    ink_text(a, letters_glow, left + lx_px[i], baseline, d->s + clusters[i].at,
-                             d->s + clusters[i].at + clusters[i].len, px, &gq);
+                    ink_range(a, letters_glow, left + lx_px[i], baseline, run, lo + clusters[i].at,
+                         lo + clusters[i].at + clusters[i].len, px, &gq);
                     float radius = (float)(SL_BLOOM_EMPHASIS_BLUR_EM * px + SL_BLOOM_EMPHASIS_BLUR_PX * dpr);
                     if (radius > *letter_max) *letter_max = radius;
                 }
@@ -4256,12 +4351,12 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
                             (int)lroundf(.2f * width) > 0 ? (int)lroundf(.2f * width) : 1,
                             (int)(255 * lit_a), (int)(255 * dim_a), width, v->rtl};
             if (state == NOT_SUNG) p.bright = p.dim;
-            ink_text(a, k, left, baseline, d->s, d->e, px, &p);
+            ink_range(a, k, left, baseline, run, lo, hi, px, &p);
             if (glow && shine > .01f) {
                 struct pen q = p;
                 q.lit = 1 << 24;
                 q.bright = q.dim = (int)(255 * fminf(shine * .35f, 1));
-                ink_text(a, glow, left, baseline, d->s, d->e, px, &q);
+                ink_range(a, glow, left, baseline, run, lo, hi, px, &q);
                 float radius = (4 + 2 * fminf(raw_shine, 1.2f)) * dpr;
                 if (radius > *glow_max) *glow_max = radius;
             }
@@ -4301,10 +4396,9 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             }
         }
         float wcx = left + width / 2.f, wcy = baseline - .35f * px;
-        int x = 0;
         for (int i = 0; i < count; i++) {
-            const char *p = d->s + clusters[i].at, *q = p + clusters[i].len;
-            int wide = advance(a, p, q, px);
+            int x;
+            int wide = letter_width(run, d, clusters[i], &x);
             double ls = from + (end - from) * i / count, le = from + (end - from) * (i + 1) / count;
             if (pv->syllable_pace && d->parts > 1) {
                 int part = 0, before = 0;
@@ -4349,16 +4443,17 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
             struct pen pn = {s * line_scale, ox * line_scale + lx * (1 - line_scale), oy * line_scale + ly * (1 - line_scale),
                              lit, wide / 5 > 0 ? wide / 5 : 1, (int)(255 * lit_a), (int)(255 * dim_a), wide, v->rtl};
             if (state == NOT_SUNG) pn.bright = pn.dim;
-            ink_text(a, k, left + x, baseline, p, q, px, &pn);
+            ink_range(a, k, left + x, baseline, run, lo + clusters[i].at,
+                         lo + clusters[i].at + clusters[i].len, px, &pn);
             if (letters_glow && shine > .01f) {
                 struct pen gq = pn;
                 gq.lit = 1 << 24;
                 gq.bright = gq.dim = (int)(255 * fminf(shine * (float)(SL_SPRING_LETTER_GLOW_MULT / 100.0), 1));
-                ink_text(a, letters_glow, left + x, baseline, p, q, px, &gq);
+                ink_range(a, letters_glow, left + x, baseline, run, lo + clusters[i].at,
+                         lo + clusters[i].at + clusters[i].len, px, &gq);
                 float radius = (4 + 8 * fminf(raw_shine, 1.2f)) * dpr;
                 if (radius > *letter_max) *letter_max = radius;
             }
-            x += wide;
         }
     }
     return moving;
@@ -4956,7 +5051,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                                  (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                  1 << 24, 1, (int)lround(255 * a_val), (int)lround(255 * a_val), span, v->rtl};
                 for (int r = 0; r < v->rows; r++) {
-                    int i = v->row + r, at = v->opposite ? span + inset - lay.row_width[i] : 0;
+                    int i = v->row + r, at = (v->opposite != v->rtl) ? span + inset - lay.row_width[i] : 0;
                     ink_text(a, &k, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &pn);
                 }
                 if (!bloom && mode == LYRIC_LINE && (state == ACTIVE || state == SUNG) && halo.px) {
@@ -4980,7 +5075,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                         struct pen gq = pn;
                         gq.bright = gq.dim = (int)(255 * fminf(lg * 0.45f, 1.0f));
                         for (int r = 0; r < v->rows; r++) {
-                            int i = v->row + r, at = v->opposite ? span + inset - lay.row_width[i] : 0;
+                            int i = v->row + r, at = (v->opposite != v->rtl) ? span + inset - lay.row_width[i] : 0;
                             ink_text(a, &halo, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &gq);
                         }
                         halo_max = (4 + 8 * fminf(raw_lg, 1.2f)) * dpr;
@@ -5003,7 +5098,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                 int r_line = v->is_bg ? (line * 75 / 100 * 62 / 100) : (line * 62 / 100);
                 int r_size = v->is_bg ? (size * 75 / 100 * 60 / 100) : (size * 60 / 100);
                 for (int r = 0; r < v->roman_rows; r++) {
-                    int ri = v->roman_row + r, at = v->opposite ? span + inset - lay.row_width[ri] : 0;
+                    int ri = v->roman_row + r, at = (v->opposite != v->rtl) ? span + inset - lay.row_width[ri] : 0;
                     int rbaseline = rbase_base + pixels(a, r * r_line + r_size);
                     if (rn > 0 && state == ACTIVE) {
                         const char *rs = lay.row[ri], *re = lay.row_end[ri];
@@ -5037,7 +5132,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                                  (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                  1 << 24, 1, ta, ta, span, false};
                 for (int r = 0; r < v->trans_rows; r++) {
-                    int ti = v->trans_row + r, at = v->opposite ? span + inset - lay.row_width[ti] : 0;
+                    int ti = v->trans_row + r, at = (v->opposite != v->rtl) ? span + inset - lay.row_width[ti] : 0;
                     int tbaseline = pad + pixels(a, v->trans_top + r * line * 58 / 100 + size * 55 / 100);
                     ink_text(a, &k, pad + at, tbaseline, lay.row[ti], lay.row_end[ti], trans_px, &tp);
                 }
@@ -5224,9 +5319,12 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
         pill(a, x + pad, y + 100, 126, "Find lyrics", OPEN_PANEL, LYRIC_MENU);
         return;
     }
-    tool(a, x + width - 34, y + 30, ICON_MORE, GRAY, OPEN_PANEL, LYRIC_MENU);
-    if (lyric_column(a, x + pad, y + 8, width - 2 * pad, height - 16, size, false, true) && a->motion)
+
+    if (lyric_column(a, x + pad, y + 50, width - 2 * pad, height - 58, size, false, true) && a->motion)
         a->motion->next = true;
+    tool(a, x + width - 76, y + 27, ICON_MIC, a->controls->view.cider_vocal_cancel ? LIME : GRAY,
+         PREF_ACTION, PR_CO_VOCAL_CANCEL);
+    tool(a, x + width - 34, y + 27, ICON_MORE, GRAY, OPEN_PANEL, LYRIC_MENU);
 }
 // Full-window lyrics with Cider v4.1.0 Immersive modes (Mesh / Artwork / Minimal / Spectrum Deck)
 // styled in Japanese Editorial + Liquid Glass.
@@ -5272,6 +5370,8 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
     text_tab(a, 44, 42, 240, 10, LIME, imm_tags[bg_mode], true);
     tool(a, w - 45, 43, ICON_CLOSE, imm_white, DISMISS, 0);
     if (!a->have_song) return;
+    tool(a, w - 91, 43, ICON_MIC, a->controls->view.cider_vocal_cancel ? LIME : imm_white,
+         PREF_ACTION, PR_CO_VOCAL_CANCEL);
     if (bg_mode == 3) immersive_spectrum_deck(a, w, h);
     // With no lyrics to show, and Preferences saying to hide them, the
     // song takes the middle of the window.
@@ -5365,6 +5465,10 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
         name = a->repeat == REPEAT_ONE ? "Repeating this song" : a->repeat ? "Repeating all" : "Repeat";
         cmd = CMD_REPEAT;
         break;
+    case PREF_ACTION:
+        if (h.data == PR_CO_VOCAL_CANCEL)
+            name = a->controls->view.cider_vocal_cancel ? "Restore vocals" : "Reduce vocals";
+        break;
     case NAV_BACK: name = "Back", cmd = CMD_BACKPAGE; break;
     case NAV_NEXT: name = "Forward", cmd = CMD_NEXTPAGE; break;
     case TOOLS: name = "Audio tools", cmd = CMD_TOOLS; break;
@@ -5406,6 +5510,18 @@ static const char *tip_name(struct app *a, struct hit h, const char **keys) {
                 const struct editorial_item *it = &a->editorial->hubs[hub].shelves[sh].items[idx];
                 name = it->name;
             }
+        }
+        break;
+    case PAGE_DRAG: name = "Drag to reorder"; break;
+    case PAGE_ACTION:
+        switch (h.data >> 8) {
+        case PA_UP: name = "Move up"; break;
+        case PA_DOWN: name = "Move down"; break;
+        case PA_STYLE: name = "Switch between row and grid"; break;
+        case PA_COUNT: name = "Change the number of top songs"; break;
+        case PA_SHOW: name = "Show or hide this section"; break;
+        case PA_RESET: name = "Restore default layout"; break;
+        default: break;
         }
         break;
     case EDITORIAL_PREV: name = "Previous"; break;
@@ -5474,6 +5590,9 @@ static bool tooltip(struct app *a, int w, int h) {
     if (kw) text(a, bx + 10 + lw + 12, by + 17, kw, 11, dim, keys, false);
     return true;
 }
+#include "lyric_timeline_view.h"
+static uint32_t cover_accent(const struct art *, bool);
+#include "player_screen_draw.h"
 static void sheet(struct app *a, int w, int h) {
     struct controls *c = a->controls;
     float shade = a->motion ? a->motion->shade : c->sheet != HIDDEN;
@@ -5483,17 +5602,26 @@ static void sheet(struct app *a, int w, int h) {
         if (dim) box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
         return;
     }
+    if (c->sheet == SCREEN_HERE) {
+        struct player_layout layout = player_layout(w, h);
+        a->nhits = a->count = 0;
+        screen_draw(a, &layout);
+        for (unsigned i = 0; i < LEN(layout.buttons); i++) a->hits[a->nhits++] = layout.buttons[i];
+        return;
+    }
     if (c->sheet == IMMERSIVE) {
         immersive(a, w, h, shade, a->ui->reveal);
         return;
     }
-    int panel = clamp(w - 56, 320, 568);
+    bool timeline = c->sheet == LYRIC_TIMELINE;
+    int panel = clamp(w - 56, 320, timeline ? 780 : 568);
     int count = c->sheet == STUDIO_SPECTRUM ? 5 : c->sheet == WORDS ? 8 : c->count;
     int head = c->editing ? 135 : *c->hint ? 112 : 80;
     bool faders = c->sheet == STUDIO && h >= 555;
     if (faders) head += 164;
     int shown = clamp((h - head - 70) / 48, 1, count > 0 ? count : 1);
-    int high = head + shown * 48 + 24, x = (w - panel) / 2, y = (h - high) / 2;
+    int high = timeline ? lyric_timeline_height(a, h) : head + shown * 48 + 24;
+    int x = (w - panel) / 2, y = (h - high) / 2;
     if (a->motion) y += clamp(a->motion->lift, -y, y);
     c->shown = shown;
     a->nhits = 0;
@@ -5525,11 +5653,15 @@ static void sheet(struct app *a, int w, int h) {
     if (c->editing) {
         reg(a, x + 24, y + 67, panel - 48, 45, PANEL_BLOCK, 1);
         highlight(a, x + 24, y + 67, panel - 48, 45, inner, PAINT(PANEL_FILL, 195));
-        text(a, x + 40, y + 95, panel - 76, 15, *c->input ? WHITE : GRAY, *c->input ? c->input : c->hint,
-             false);
+        text(a, x + 40, y + 95, panel - 76, 15, *c->input ? WHITE : GRAY,
+             *c->input ? (c->sheet == RPC_TOKEN_EDIT ? "••••••••" : c->input) : c->hint, false);
         box(a, x + 40, y + 110, panel - 80, 1, 0, LIME);
     } else if (*c->hint)
-        text(a, x + 25, y + 83, panel - 48, 14, GRAY, c->hint, false);
+        text(a, x + 25, y + 83, panel - (timeline && panel > 588 ? 146 : 48), 14, GRAY, c->hint, false);
+    if (timeline) {
+        lyric_timeline_draw(a, x, y + TIMELINE_HEAD, panel, high - TIMELINE_HEAD);
+        return;
+    }
     if (faders) {
         static const char *const hz[] = {"31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
         int span = panel - 44, top = y + head - 140;
@@ -5588,9 +5720,28 @@ static void sheet(struct app *a, int w, int h) {
             box(a, x + 35, top + 12, 20, 20, 10, accent ? (uint32_t)o->argument : c->paint[n - 1]);
         } else if (!c->view.plain_menus)
             icon(a, x + 45, top + 22, 18, o->icon, GRAY);
+        if (c->sheet == STUDIO && o->op == STUDIO_SING_LEVEL) {
+            int inset_sing = c->view.plain_menus ? 27 : 0;
+            int level = c->view.cider_vocal_level;
+            int span = clamp(panel / 3, 92, 178), left = x + panel - 96 - span;
+            int filled = (span * level + 50) / 100;
+            char value[12];
+            snprintf(value, sizeof value, "%d%%", level);
+            text(a, x + 65 - inset_sing, top + 27, left - x - 80 + inset_sing, 15, WHITE,
+                 panel < 490 ? "Level" : o->title, true);
+            box(a, left, top + 20, span, 4, 2, EDGE);
+            if (filled) box(a, left, top + 20, filled, 4, 2, LIME);
+            knob(a, left + filled, top + 22, 14, WHITE);
+            text_tab(a, left + span + 16, top + 27, 50, 13, GRAY, value, false);
+            reg(a, left - 8, top, span + 16, 43, PREF_SLIDER, PR_CO_VOCAL_LEVEL);
+            continue;
+        }
         int len = *o->detail ? clamp((int)strlen(o->detail) * 8 + 9, 49, panel / 2 - 27) : 0;
+        if (len && (c->sheet == SONG_DETAILS || c->sheet == SONG_CREDITS))
+            len = clamp(measure(a, o->detail, o->detail + strlen(o->detail), 13) + 2, 12, panel / 2 - 27);
         int inset = c->view.plain_menus && !accent && !(c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS) ? 27 : 0;
-        text(a, x + 65 - inset, top + 27, panel - 111 - len + inset, 15, WHITE, o->title, true);
+        bool heading = c->sheet == SONG_CREDITS && o->icon == ICON_LIST;
+        text(a, x + 65 - inset, top + 27, panel - 111 - len + inset, 15, heading ? LIME : WHITE, o->title, true);
         if (len) text(a, x + panel - 38 - len, top + 27, len, 13, GRAY, o->detail, false);
         reg(a, x + 22, top, panel - 44, 43, MENU_CHOICE, n);
     }
@@ -5614,7 +5765,7 @@ static bool collection_page(const struct app *a) {
     case LIBRARY:
         return *a->library_title && songs_only(l);
     case CATALOG:
-        return l->n > 0;
+        return l->n > 0 || (a->pages && *a->catalog_title);
     default:
         return false;
     }
@@ -5676,7 +5827,11 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
             (LIME & 0xffffffu) | ((uint32_t)(a->glass ? 18 : 24) << 24));
         ring(a, x - 12, y - 10, end - x + 24, s + 20, 14, 1, RULE_SOFT);
     }
-    collection_art(a, l, x, y, s, album);
+    bool empty = a->page == CATALOG && !l->n;
+    if (empty)
+        art_rounded(a, &a->pages->latest, x, y, s, 12, 0);
+    else
+        collection_art(a, l, x, y, s, album);
     int tx = x + s + 28, tw = end - tx;
     const char *title = names[a->page], *kind = fav_page ? "Apple Music · Personal Playlist" : "Playlist";
     if (a->page == LIBRARY) title = album ? l->songs[0].album : a->library_title;
@@ -5701,13 +5856,15 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         snprintf(detail, sizeof detail, "%s · %s · %d %s%s", a->catalog_artist, a->catalog_year, l->n,
                  l->n == 1 ? "song" : "songs", length);
     if (artist && a->catalog_albums_n)
-        snprintf(detail, sizeof detail, "%d top songs · %d albums", l->n, a->catalog_albums_n);
+        snprintf(detail, sizeof detail, "%d top %s · %d %s", l->n, l->n == 1 ? "song" : "songs",
+                 a->catalog_albums_n, a->catalog_albums_n == 1 ? "album" : "albums");
+    if (empty) COPY(detail, artist ? "No playable songs in this region." : a->catalog_artist);
     // Play and Shuffle sit under the title, or as round buttons in the
     // top-right corner when Preferences ask and the header has room.
     int pills = a->page == LIBRARY ? 237 : a->page == PLAYLISTS ? 119 : a->page == SMART ? 131
-              : a->page == CATALOG ? 100 : 0;
-    bool corner = a->controls->view.header_right && tw >= pills + 320;
-    int by = corner ? y + s : y + s - 40;
+              : a->page == CATALOG ? 202 : a->page == HISTORY ? 90 : 0;
+    bool corner = !empty && a->controls->view.header_right && tw >= pills + 320;
+    int by = corner || empty ? y + s : y + s - 40;
     int font = a->controls->view.small_titles ? clamp(tw / 18, 24, 30) : clamp(tw / 14, 28, 44);
     accent_bar(a, tx, by - 48 - font - 22, 56);
     text(a, tx, by - 48 - font - 8, tw, 11, fav_page ? LIME : GRAY, kind, true);
@@ -5749,7 +5906,7 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         end -= 104;
     }
     // Play from the top, or shuffle the whole list (rounded Cider pill buttons).
-    if (!corner) {
+    if (!corner && !empty) {
         int br = fav_page ? 18 : 8;
         box(a, tx, by, 116, 38, br, LIME);
         feedback(a, ROW, 0, tx, by, 116, 38, br);
@@ -5781,6 +5938,9 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         }
     }
     switch (a->page) {
+    case HISTORY:
+        if (a->replay) pill(a, end - 82, y, 82, "Replay", TAB, REPLAY);
+        break;
     case LIBRARY:
         pill(a, end - 241, y, 109, "Collections", LIBRARY_LIST, 0);
         pill(a, end - 116, y, 116, a->next_offset ? "Load more" : "Refresh", REFRESH, 0);
@@ -5792,16 +5952,27 @@ static void collection_header(struct app *a, int x, int end, int y, int s) {
         pill(a, end - 131, y, 131, "Choose list", OPEN_PANEL, SMART_LISTS);
         break;
     case CATALOG:
+        if (a->pages) {
+            pill(a, end - 94, y, 94, "Edit page", PAGE_ACTION, PAGE_OP(PA_EDIT, 0));
+            end -= 104;
+        }
         // An album leads to its artist; an artist to all their albums.
         if (!artist && *a->catalog_artist_id)
             pill(a, end - 86, y, 86, "Artist", CATALOG_ARTIST, 0);
-        else if (artist && a->catalog_albums_n)
-            pill(a, end - 96, y, 96, "Albums", OPEN_PANEL, ARTIST_ALBUMS);
+        else if (artist) {
+            if (a->catalog_albums_n) {
+                pill(a, end - 96, y, 96, "Albums", OPEN_PANEL, ARTIST_ALBUMS);
+                end -= 108;
+            }
+            if (*a->catalog_artist_id && end - tx >= 134)
+                pill(a, end - 134, y, 134, "Start station", ARTIST_STATION, 0);
+        }
         break;
     default:
         break;
     }
 }
+#include "pages_view.h"
 // The header scrolls away under the toolbar, then the column titles stay.
 static void collection(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[a->page];
@@ -5812,6 +5983,13 @@ static void collection(struct app *a, int x, int end, int h) {
     int tall = s + 28, bottom = content_bottom(a, h);
     int rows = clamp((bottom - BAR - 32) / stride, 1, 32);
     a->visible = rows;
+    if (a->page == CATALOG && a->pages) {
+        a->pages->section_view = pages_custom(a);
+        if (a->pages->section_view) {
+            page_sections(a, x, end, bottom, s);
+            return;
+        }
+    }
     int extra = clamp(l->n - rows, 0, CAP);
     int maximum = tall + extra * stride;
     l->first = clamp(l->first, 0, extra + 1);
@@ -6265,6 +6443,9 @@ static void tracks(struct app *a, int x, int end, int h) {
     text(a, x, 135, tw, a->controls->view.small_titles ? 28 : tw < 320 ? 31 : 43, WHITE, title, true);
     rule_h(a, x - 7, 144, w + 14, RULE_SOFT);
     switch (a->page) {
+    case HISTORY:
+        if (a->replay) pill(a, end - 82, 102, 82, "Replay", TAB, REPLAY);
+        break;
     case LIBRARY:
         pill(a, end - 241, 102, 109, "Collections", LIBRARY_LIST, 0);
         pill(a, end - 116, 102, 116, a->next_offset ? "Load more" : "Refresh", REFRESH, 0);
@@ -6655,6 +6836,7 @@ static void clear_overlay(struct app *a) {
     fill_rect(a, 0, 0, (int)a->width, (int)a->height, 0);
 }
 #include "preferences_view.h"
+#include "widget_board_draw.h"
 // Legacy mode: the overlay, premultiplied, goes over the backdrop on the
 // CPU, row bands in parallel. bgr writes the compositor's XRGB order.
 struct flatten_job {
@@ -6728,6 +6910,8 @@ static void pick_accent(struct app *a) {
     }
     if (g->art_accent) g->accent = g->art_accent;
 }
+#include "replay_view.h"
+
 void compose(struct app *a) {
     frame_clock_ready = false;
     lyrics_col_drawn = false;
@@ -6767,8 +6951,12 @@ void compose(struct app *a) {
             end += a->motion->shift;
         }
         if (!a->mini && h >= 560 && w >= 800) {
-            if (a->page == PREFS_PAGE)
+            if (a->page == WIDGET_BOARD)
+                widget_board(a, x, end, h);
+            else if (a->page == PREFS_PAGE)
                 preferences_page(a, x + 2, end, h);
+            else if (a->page == REPLAY)
+                replay_page(a, x, end, h);
             else if (a->page == RADIO && a->editorial)
                 editorial_hub_view(a, x, end, h, HUB_RADIO);
             else if (a->page == CONCERTS && a->editorial)

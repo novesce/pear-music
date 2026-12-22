@@ -662,3 +662,52 @@ test('only a signed-in non-preview player provides a fallback song timeline', ()
     kit.currentPlaybackDuration = Infinity;
     assert.equal(read(), undefined);
 });
+
+test('the stated loudness crosses back for the playing catalog song only', () => {
+    const { api, kit, page } = fixture();
+    const stated = { track: '0100', album: '' };
+    page.pearLoudness = { get: id => id === '6816859318' ? stated : null };
+    assert.equal(api.read(1, '', false).loudness, undefined);
+    kit.nowPlayingItem = { id: 'i.library-item', attributes: { playParams: { catalogId: '6816859318' } } };
+    assert.deepEqual(api.read(1, '', false).loudness, stated);
+    kit.nowPlayingItem = { id: '123' };
+    assert.equal(api.read(1, '', false).loudness, undefined);
+});
+
+test('seeded stations follow the song in the matching station container without timed events', async () => {
+    const {api, kit, calls} = fixture();
+    kit.isAuthorized = true;
+    const container = {type:'stations', id:'ra.33'};
+    const track = id => ({type:'song', id, container, attributes:{name:'Lantern ' + id,
+        artistName:'Night Trio', albumName:'Night Market', artwork:{url:cover + '/{w}x{h}.jpg?secret'}}});
+    kit.currentPlaybackDuration = 201;
+    kit.skipToNextItem = async () => { kit.nowPlayingItem = track('12'); };
+    kit.skipToPreviousItem = async () => { kit.nowPlayingItem = track('11'); };
+    api.read(1, '', false, 'ra.33');
+    await setImmediate();
+    kit.nowPlayingItem = track('11');
+    const read = () => api.read(1, '', false);
+    assert.equal(read().seeded, true);
+    assert.equal(read().songDuration, 201);
+    assert.deepEqual({...read().radioSong}, {id:'11', title:'Lantern 11', artist:'Night Trio',
+        album:'Night Market', artwork:cover + '/320x320.jpg'});
+    assert.equal(await api.controlStation(2, 'next'), false);
+    assert.equal(await api.controlStation(1, 'next'), true);
+    assert.equal(read().radioSong.id, '12');
+    assert.equal(await api.controlStation(1, 'previous'), true);
+    assert.equal(read().radioSong.id, '11');
+    assert.equal(await api.controlStation(1, 'toggle'), true);
+    assert.equal(await api.controlStation(1, 'toggle'), true);
+    assert.deepEqual(calls, ['station ra.33', 'play', 'pause', 'play']);
+    kit.nowPlayingItem.isPreview = true;
+    assert.equal(read().radioSong, undefined);
+    kit.nowPlayingItem = track('12');
+    delete kit.nowPlayingItem.container;
+    kit.queue = {container};
+    assert.equal(read().radioSong.id, '12');
+    container.id = 'ra.44';
+    assert.equal(read().radioSong, undefined);
+    assert.equal(await api.controlStation(1, 'next'), false);
+    api.cancel();
+    assert.equal(read().radioSong, undefined);
+});

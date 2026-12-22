@@ -2,6 +2,7 @@
 #include "lyrics.h"
 #include "romanize.h"
 #include "firefox.h"
+#include "lyric_language.h"
 #include "tools/desktop.h"
 #include <ctype.h>
 #include <curl/curl.h>
@@ -557,7 +558,8 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
     in[bytes] = 0;
     clear(d);
     enum { ROLE_NONE = 0, ROLE_BG = 1, ROLE_ROMAN = 2, ROLE_TRANS = 3 };
-    enum { HEAD_TEXT_MAX = 256 };
+    // A translation and a transliteration for each of up to 512 lines.
+    enum { HEAD_TEXT_MAX = 1024 };
     struct head_entry {
         char for_key[16];
         bool is_trans;
@@ -995,7 +997,8 @@ static bool schedule(struct app *a, const char *path, bool manual) {
 // Only when Apple has none do a file beside the song, an older saved copy,
 // LyricsPlus and LRCLIB follow. When a kept or Apple copy is line-synced or
 // static, LyricsPlus is still tried to upgrade it.
-enum { FIND_LP_COPY, FIND_COPY, FIND_APPLE, FIND_LRC, FIND_TTML, FIND_SAVED, FIND_LYRICSPLUS, FIND_LRCLIB, FIND_DONE };
+enum { FIND_LP_COPY, FIND_COPY, FIND_APPLE, FIND_LEGACY, FIND_LRC, FIND_TTML, FIND_SAVED,
+       FIND_LYRICSPLUS, FIND_LRCLIB, FIND_DONE };
 enum { KEPT_APPLE = 1, KEPT_LP };
 // Apple's lyrics are kept three days, as Spicy Lyrics keeps them.
 enum { COPY_SECONDS = 3 * 24 * 3600 };
@@ -1026,6 +1029,7 @@ static bool kept(struct app *a, const char *path, unsigned char kind) {
     a->lyrics->from_copy = kind;
     return true;
 }
+static void kept_path(struct app *, char *, size_t, const char *, const char *, const char *);
 static void find_next(struct app *a) {
     struct lyrics *l = a->lyrics;
     if (!l || !*l->key || l->edited || l->sheet->n) return;
@@ -1040,6 +1044,14 @@ static void find_next(struct app *a) {
             break;
         case FIND_APPLE:
             if (apple_start(a)) return;
+            break;
+        case FIND_LEGACY:
+            // While offline or if Apple has no result, a still-fresh copy
+            // from before localization can preserve the original word timing.
+            if (apple_song(s)) {
+                kept_path(a, l->copy, sizeof l->copy, "apple", s->id, ".ttml");
+                if (kept(a, l->copy, KEPT_APPLE)) return;
+            }
             break;
         case FIND_LRC:
             if (s->path && sidecar(a, ".lrc")) return;
@@ -1092,7 +1104,12 @@ void lyrics_track(struct app *a) {
     if (!*value) return;
     kept_path(a, l->cache, sizeof l->cache, catalog ? "catalog" : "source", value, ".lrc");
     if (apple_song(s)) {
-        kept_path(a, l->copy, sizeof l->copy, "apple", s->id, ".ttml");
+        // Apple's copy holds translations into the system's language, so a
+        // change of language asks Apple again.
+        char language[LYRIC_LANGUAGE], localized[sizeof s->id + LYRIC_LANGUAGE + 1];
+        lyric_language(language);
+        snprintf(localized, sizeof localized, "%s/%s", s->id, language);
+        kept_path(a, l->copy, sizeof l->copy, "apple", localized, ".ttml");
         kept_path(a, l->lp_copy, sizeof l->lp_copy, "lyricsplus", s->id, ".ttml");
     }
     find_next(a);
@@ -1175,7 +1192,8 @@ bool lyrics_add(struct app *a, const char *line) {
 bool lyrics_save(struct app *a, const char *path) {
     struct lyrics *l = a->lyrics;
     if (!l || !l->sheet->n || l->sheet->untimed) return note(a, "Add or load timed lyrics first.");
-    if (!lrc_path(path)) return note(a, "Enter a new absolute path ending in .lrc.");
+    if (!lrc_path(path) || strcasecmp(path + strlen(path) - 4, ".lrc"))
+        return note(a, "Enter a new absolute path ending in .lrc.");
     if (l->writing) return note(a, "Wait for the previous export.");
     size_t n = 0;
     for (int i = 0; i < l->sheet->n; ++i) {
@@ -1639,30 +1657,74 @@ bool lyrics_shift(struct app *a, int milliseconds) {
     }
     return changed(a);
 }
-bool lyrics_retime(struct app *a, int index, double seconds) {
-    if (!editable(a, index)) return false;
-    struct lyrics *l = a->lyrics;
+// Moves a cue, its end and its words, sung and romanized, by delta ms.
+static void move_cue(struct sheet *d, struct cue *c, int delta) {
+    c->ms += delta;
+    if (c->end) c->end += delta;
+    const unsigned first[] = {c->first, c->bg_first, c->roman_first, c->roman_bg_first};
+    const unsigned count[] = {c->count, c->bg_count, c->roman_count, c->roman_bg_count};
+    for (int r = 0; r < 4; r++)
+        for (unsigned k = 0; k < count[r]; k++) d->marks[first[r] + k].ms += delta, d->marks[first[r] + k].end += delta;
+}
+static bool valid_time(struct app *a, double seconds, int *ms) {
     if (!isfinite(seconds) || seconds < 0 || seconds * 1000 > MAX_TIME - 1)
         return note(a, "Choose a valid lyric time.");
-    int ms = (int)lround(seconds * 1000);
+    *ms = (int)lround(seconds * 1000);
+    return true;
+}
+bool lyrics_retime(struct app *a, int index, double seconds) {
+    int ms;
+    if (!editable(a, index) || !valid_time(a, seconds, &ms)) return false;
+    struct lyrics *l = a->lyrics;
     if ((index && ms <= l->times[index - 1]) ||
         (index + 1 < l->groups && ms >= l->times[index + 1]))
         return note(a, "Keep the cue between the previous and next lyric.");
-    int delta = ms - l->times[index];
-    for (int i = 0; i < l->sheet->n; i++) {
-        struct cue *c = &l->sheet->lines[i];
-        if (c->ms != l->times[index]) continue;
-        c->ms = ms;
-        if (c->end) c->end += delta;
-        // The line's words move with it.
-        for (unsigned k = 0; k < c->count; k++)
-            l->sheet->marks[c->first + k].ms += delta, l->sheet->marks[c->first + k].end += delta;
-        for (unsigned k = 0; k < c->bg_count; k++)
-            l->sheet->marks[c->bg_first + k].ms += delta, l->sheet->marks[c->bg_first + k].end += delta;
+    int from = l->times[index];
+    for (int i = 0; i < l->sheet->n; i++)
+        if (l->sheet->lines[i].ms == from) move_cue(l->sheet, &l->sheet->lines[i], ms - from);
+    return changed(a);
+}
+// Moves a line to a time and every later line by as much: lines not yet
+// tapped keep their spacing and stay after the one just tapped.
+bool lyrics_ripple(struct app *a, int index, double seconds) {
+    int ms;
+    if (!editable(a, index) || !valid_time(a, seconds, &ms)) return false;
+    struct lyrics *l = a->lyrics;
+    if (index && ms <= l->times[index - 1]) return note(a, "Keep the cue after the previous lyric.");
+    int from = l->times[index], delta = ms - from;
+    if (l->times[l->groups - 1] + delta > MAX_TIME - 1)
+        return note(a, "Choose a smaller shift to keep all lyrics on the timeline.");
+    for (int i = 0; i < l->sheet->n; i++)
+        if (l->sheet->lines[i].ms >= from) move_cue(l->sheet, &l->sheet->lines[i], delta);
+    return changed(a);
+}
+// Gives lyrics without times evenly spaced times from start to end, in
+// their order, so they can be tapped in time line by line.
+bool lyrics_spread(struct app *a, double start, double end) {
+    if (!ensure(a)) return false;
+    lyrics_track(a);
+    struct lyrics *l = a->lyrics;
+    struct sheet *d = l->sheet;
+    if (!d->n) return note(a, "Load lyrics first.");
+    if (!d->untimed) return note(a, "These lyrics are timed already.");
+    if (l->reading || l->pending) return note(a, "Wait for lyrics to load first.");
+    int from, to;
+    if (!valid_time(a, start, &from) || !valid_time(a, end, &to)) return false;
+    if (to - from < d->n) return note(a, "Leave more of the song for these lyrics.");
+    for (int i = 0; i < d->n; i++) {
+        d->lines[i].ms = from + (int)((int64_t)(to - from) * i / d->n);
+        d->lines[i].end = 0;
     }
+    d->untimed = false;
+    d->mode = LYRIC_LINE;
     return changed(a);
 }
 
+// Copies text kept at offset + 1 in one sheet into another, 0 for none.
+static unsigned moved_text(struct sheet *dst, const struct sheet *src, unsigned kept) {
+    unsigned at = dst->used;
+    return kept && store_words(dst, src->words + kept - 1) ? at + 1 : 0;
+}
 static int by_words(const void *left, const void *right) {
     const struct cue *a = left, *b = right;
     return (int)a->offset - (int)b->offset;
@@ -1682,6 +1744,7 @@ bool lyrics_edit(struct app *a, int index, const char *line) {
     qsort(dst->lines, dst->n, sizeof *dst->lines, by_words);
     dst->marked = 0;
     dst->untimed = src->untimed;
+    dst->mode = src->mode;
     COPY(dst->credit, src->credit);
     unsigned last = MAX_BYTES + 1, offset = 0;
     for (int i = 0; i < dst->n; i++) {
@@ -1692,13 +1755,20 @@ bool lyrics_edit(struct app *a, int index, const char *line) {
             if (!store_words(dst, src->words + last)) return note(a, "Lyrics exceed 256 KiB.");
         }
         c->offset = offset;
-        if (c->bg) {
-            unsigned at = dst->used;
-            c->bg = store_words(dst, src->words + c->bg - 1) ? at + 1 : 0;
-        }
+        c->bg = moved_text(dst, src, c->bg);
         if (!keep_marks(dst, src->marks + c->first, c->count, &c->first, &c->count)) c->count = 0;
         if (!c->bg || !keep_marks(dst, src->marks + c->bg_first, c->bg_count, &c->bg_first, &c->bg_count))
             c->bg_count = 0;
+        // Translations and transliterations stay with the lines not edited.
+        c->trans = moved_text(dst, src, c->trans);
+        c->roman = moved_text(dst, src, c->roman);
+        c->roman_bg = moved_text(dst, src, c->roman_bg);
+        if (!c->roman || !keep_marks(dst, src->marks + c->roman_first, c->roman_count, &c->roman_first,
+                                     &c->roman_count))
+            c->roman_count = 0;
+        if (!c->roman_bg || !keep_marks(dst, src->marks + c->roman_bg_first, c->roman_bg_count,
+                                        &c->roman_bg_first, &c->roman_bg_count))
+            c->roman_bg_count = 0;
     }
     memcpy(l->input, line, strlen(line) + 1);
     char *part = l->input;
@@ -1718,6 +1788,7 @@ bool lyrics_edit(struct app *a, int index, const char *line) {
         dst->lines[dst->n++] = (struct cue){.ms = ms, .offset = start}; // new words: timed by line
         part = next ? next + width : NULL;
     }
+    auto_romanize_sheet(dst);
     l->sheet = dst;
     l->temp = src;
     return changed(a);

@@ -133,7 +133,7 @@ static void test_text_and_words(void) {
     // Thai combining vowel + tone mark must stay with consonant!
     const char *thai = "ก้ำ"; // ก + ้ + ำ (actually ้ is tone mark, ำ is vowel sign)
     int nt = sl_split_letters(thai, strlen(thai), out, 32);
-    assert(nt == 2); // ก้ stays together!
+    assert(nt == 1 && out[0].len == strlen(thai)); // SARA AM belongs with the base and tone.
     assert(sl_has_unspaced_script(thai, strlen(thai)));
 
     // Tamil ஸ்ரீ (virama + ZWJ conjunct) must stay whole!

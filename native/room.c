@@ -347,6 +347,27 @@ int room_addresses(char list[ROOM_LAN_MAX][16]) {
     return list ? addresses(list, masks) : 0;
 }
 
+bool room_lan_address(const char *address, uint32_t *addr, uint32_t *mask) {
+    char list[ROOM_LAN_MAX][16];
+    uint32_t masks[ROOM_LAN_MAX];
+    int n = address ? addresses(list, masks) : 0;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(list[i], address)) {
+            struct in_addr ip;
+            if (inet_pton(AF_INET, list[i], &ip) != 1) return false;
+            *addr = ip.s_addr;
+            *mask = masks[i];
+            return true;
+        }
+    return false;
+}
+
+bool room_lan_peer(uint32_t bound, uint32_t mask, uint32_t peer) {
+    if (!private_ipv4(peer)) return false;
+    if (cgnat_ipv4(bound)) return cgnat_ipv4(peer);
+    return ((peer ^ bound) & mask) == 0;
+}
+
 static bool start(struct app *a, const char *address, uint32_t mask) {
     if (room_active(a) || a->guest) return false;
     struct sockaddr_in addr = {.sin_family = AF_INET};
@@ -421,12 +442,7 @@ static bool allowed_peer(const struct room *r, int fd, uint32_t *out) {
     *out = from.sin_addr.s_addr;
     if (is_banned(r, *out, NULL)) return false;
     if (!r->lan) return *out == htonl(INADDR_LOOPBACK);
-    if (!private_ipv4(*out)) return false;
-    if (cgnat_ipv4(r->address)) {
-        if (!cgnat_ipv4(*out)) return false;
-    } else if (((*out ^ r->address) & r->mask) != 0) {
-        return false;
-    }
+    if (!room_lan_peer(r->address, r->mask, *out)) return false;
     bool multi = r->settings.max_listeners > 1 || has_active_guest_tokens(r);
     return multi || !r->claimed || *out == r->peer;
 }

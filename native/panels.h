@@ -48,6 +48,8 @@ enum panel_op {
     STUDIO_GAIN,
     STUDIO_OFF,
     STUDIO_PRESET,
+    STUDIO_SING,
+    STUDIO_SING_LEVEL,
     GECKO_INSTALL,
     GECKO_CANCEL,
     GECKO_SCHEDULE,
@@ -89,7 +91,15 @@ enum panel_op {
     WIDGET_COPY_JSON,
     WIDGET_COPY_SVG,
     LYRIC_PUBLISH,
-    LYRIC_VAR_SAVE
+    LYRIC_VAR_SAVE,
+    REMOTE_API,
+    REMOTE_TOGGLE,
+    REMOTE_LISTEN,
+    REMOTE_PICK,
+    REMOTE_NEW_CODE,
+    REMOTE_FORGET,
+    REMOTE_COPY,
+    REMOTE_COPY_MCP
 };
 void option(struct app *, enum icon_id, const char *, const char *, int, int);
 void button(struct app *, enum icon_id, const char *, int, int);
@@ -97,7 +107,7 @@ void text_entry(struct app *, const char *, const char *);
 void panel_menu(struct app *, enum sheet);
 void panel_choose(struct app *, const struct choice *, enum sheet, int);
 void cider_commands(struct app *, const char *);
-enum op {
+enum menu_op {
     OPEN,
     EXEC,
     GO,
@@ -150,5 +160,8 @@ enum op {
     SUBMIT,
     GO_ALBUM,
     GO_ARTIST,
-    OPEN_ALBUM
+    OPEN_ALBUM,
+    PICK_SCREEN,
+    REPLAY_CHOICE,
+    WIDGET_TOGGLE
 };

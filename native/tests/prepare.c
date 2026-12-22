@@ -76,6 +76,13 @@ int main(void) {
     receive(f, STATUS, "{\"authorized\":true,\"storefront\":\"jp\",\"pageStore\":\"jp\"}");
     assert(f->step == STANDBY && f->timer && !f->warming && !f->state.pending && !f->state.playing);
     assert(!f->song[0] && !f->serial);
+    int details = 0;
+    assert(!firefox_song_details(f, "123/credits", page, &details));
+    assert(firefox_song_details(f, "123", page, &details));
+    assert(f->step == REQUEST && strstr(f->tx, "('jp','123')"));
+    assert(!firefox_song_details(f, "456", page, &details));
+    receive(f, REQUEST, "{\"ok\":true,\"data\":{\"id\":\"123\"}}");
+    assert(details == 1 && f->step == STANDBY);
     // Slow library I/O, favorite verification and transport can all coexist.
     int loaded = 0;
     assert(firefox_library(f, 0, page, &loaded));
@@ -166,6 +173,24 @@ int main(void) {
     receive(f, MEDIA, "{\"playing\":true,\"preview\":true}");
     receive(f, STATUS, "{\"authorized\":true,\"serial\":4,\"phase\":\"started\",\"catalogId\":\"456\"}");
     assert(!f->state.playing && !f->state.pending && strstr(f->state.message, "preview"));
+    // An on-demand station reports a song container, unlike timed live radio.
+    f->step = STANDBY;
+    f->state.authorized = f->verified = true;
+    assert(firefox_play(f, "ra.33", .3));
+    receive(f, MEDIA, "{\"playing\":true,\"protectedAudio\":true,\"duration\":201}");
+    receive(f, STATUS, "{\"authorized\":true,\"serial\":5,\"phase\":\"started\",\"catalogId\":\"12\","
+                       "\"seeded\":true,\"radioSong\":{\"id\":\"12\",\"title\":\"Harbor\",\"album\":\"Shore\"}}");
+    assert(f->state.seeded && !strcmp(f->state.radio_id, "12") && !strcmp(f->state.radio_album, "Shore"));
+    firefox_control(f, "next", 0);
+    assert(f->step == ACTION && strstr(f->tx, "controlStation(5,'next')"));
+    receive(f, ACTION, "true");
+    receive(f, MEDIA, "{\"playing\":true}");
+    receive(f, STATUS, "{\"authorized\":true,\"radioSong\":{\"title\":\"Live show\"}}");
+    assert(!f->state.seeded && !*f->state.radio_id);
+    firefox_control(f, "next", 0);
+    assert(f->step == STATUS && !f->busy);
+    firefox_control(f, "toggle", 0);
+    assert(f->step == ACTION && strstr(f->tx, "stopStation()"));
     firefox_free(f);
     ring_close(r);
     puts("Early start, region handoff, media signals, concurrent library reads and preview rejection "

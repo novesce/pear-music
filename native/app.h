@@ -53,6 +53,8 @@ enum page {
     PREFS_PAGE,
     CATALOG, // an album or an artist from the public catalog
     CONCERTS, // Cider Apple Music Concerts Hub
+    REPLAY,
+    WIDGET_BOARD,
     PAGES
 };
 enum repeat_mode { REPEAT_OFF, REPEAT_ALL, REPEAT_ONE };
@@ -116,8 +118,21 @@ enum action {
     EDITORIAL_ITEM,
     EDITORIAL_PREV,
     EDITORIAL_NEXT,
-    EDITORIAL_TOGGLE_CHART
+    EDITORIAL_TOGGLE_CHART,
+    LYRIC_TOOL,
+    LYRIC_BLOCK,
+    PAGE_ACTION, // Edit page on album and artist pages: pages.h page_op
+    PAGE_ITEM,   // a card on an album or artist page: section << 8 | index
+    PAGE_DRAG,   // a section's handle in Edit page, by slot
+    REPLAY_ACTION,
+    ARTIST_STATION,
+    WIDGET_PLAY
 };
+// Mouse and touch must capture the same controls until release or cancel.
+static inline bool action_drags(enum action action) {
+    return action == SEEK || action == VOLUME || action == PREF_SLIDER || action == GAIN_SLIDER ||
+           action == LYRIC_BLOCK || action == PAGE_DRAG;
+}
 struct hit {
     int x, y, w, h;
     enum action action;
@@ -172,15 +187,18 @@ struct app {
     struct room *room;
     struct fm *fm;
     struct scrobble *scrobble;
+    struct replay_state *replay;
     struct tray *tray;
     struct desktop *desktop;
     struct popover *popover;
+    struct player_screen *screen;
     struct a11y *a11y;
     struct motion_cover *motion_cover;
     struct rpc *rpc;
     struct deeplink_bus *deeplink_bus;
     struct updater *updater;
     struct editorial_state *editorial;
+    struct pages *pages; // album and artist page sections
     char gpu_summary[220];
     bool mini, market_explicit;
     struct lyrics *lyrics;
@@ -213,6 +231,7 @@ struct app {
     unsigned next_offset;
     bool getting_library;
     double position, duration, volume, speed;
+    double loudness; // Sound Check: LKFS Apple's stream states for the playing song, 0 if unknown
     double position_wall_ms; // CLOCK_REALTIME ms (NTP midpoint / arrival) at which position was true; 0 if unknown
     uint64_t fps_last; bool fps_held; // Limit Frame Rate: last frame, a frame waiting
     uint64_t position_ns; // CLOCK_MONOTONIC ns at which position was true; 0 if unknown
@@ -303,6 +322,8 @@ bool player_flac(struct app *, const struct song *, int);
 void player_stop(struct app *);
 void player_finish(struct app *);
 void player_select(struct app *, int);
+void player_station(struct app *, const char *seed, const char *name);
+void player_select_from(struct app *, enum page, int);
 void player_action(struct app *, enum action, double);
 double player_gain(const struct app *, double volume);
 void ui_flatten(struct app *, uint32_t *dst, bool bgr);

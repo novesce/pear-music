@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "controls.h"
+#include "level.h"
 #include "output.h"
 #include "spicy_lyrics.h"
 #include "sys.h"
@@ -22,7 +23,11 @@
 // natural curve gives the slider even steps of loudness.
 double player_gain(const struct app *a, double v) {
     v = isfinite(v) ? fmax(0, fmin(v, 1)) : 0;
-    return a->controls && a->controls->view.natural_volume ? v * v : v;
+    if (a->controls && a->controls->view.natural_volume) v *= v;
+    // Sound Check: the loudness Apple states, for Apple playback only.
+    const struct preferences *p = a->controls ? &a->controls->view : NULL;
+    if (!a->remote || !p || !p->cider_normalization) return v;
+    return level_volume(v, level_gain_db(a->loudness, level_target(p->cider_norm_lufs)));
 }
 
 void local_init(struct app *a) {

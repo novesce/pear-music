@@ -485,7 +485,7 @@ static void pref_general(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 133, 136, ICON_RELOAD, "Clear cache", PREF_ACTION, PR_CLEAR_CACHE);
     pref_link(a, x + w - 172, y + 133, 150, ICON_USER, "Welcome guide", PREF_ACTION, PR_GUIDE);
 }
-enum { INTEGRATIONS_CARD = 514 };
+enum { INTEGRATIONS_CARD = 556 };
 static void pref_integrations(struct app *a, int x, int y, int w) {
     struct preferences *p = &a->controls->view;
     static const char *const dmodes[] = {"Track / Artist", "Artist / Track", "Track / Album"};
@@ -496,7 +496,7 @@ static void pref_integrations(struct app *a, int x, int y, int w) {
     pref_switch(a, x + 21, y + 110, w - 42, "Track-change OS notifications", p->notify_tracks, PR_NOTIFY_TRACKS);
     pref_switch(a, x + 21, y + 150, w - 42, "Keep system awake while playing", p->inhibit_idle, PR_INHIBIT_IDLE);
     pref_switch(a, x + 21, y + 190, w - 42, "Local control API (127.0.0.1:10767)", p->rpc_enabled, PR_RPC_SERVER);
-    pref_link(a, x + 24, y + 236, 136, ICON_LINK, p->rpc_token[0] ? "RPC token set" : "Set RPC token",
+    pref_link(a, x + 24, y + 236, 136, ICON_LINK, "Change token",
               PREF_ACTION, PR_RPC_TOKEN);
     pref_link(a, x + w - 172, y + 236, 150, ICON_GLOBE, p->proxy_url[0] ? "Proxy active" : "Set proxy",
               PREF_ACTION, PR_PROXY_URL);
@@ -512,6 +512,7 @@ static void pref_integrations(struct app *a, int x, int y, int w) {
     pref_link(a, x + 24, y + 486, 168, ICON_DOWNLOAD, "Check for updates", PREF_ACTION, PR_CHECK_UPDATES);
     pref_link(a, x + w - 172, y + 486, 150, ICON_TIMER,
               p->update_channel ? "Channel: Nightly" : "Channel: Stable", PREF_ACTION, PR_UPDATE_CHANNEL);
+    pref_link(a, x + 24, y + 528, 168, ICON_RADIO, "Remote control", PREF_ACTION, PR_REMOTE_CONTROL);
 }
 #define PEAR_CIDER_OPTIONS_VIEW
 #include "cider_options_gen.h"

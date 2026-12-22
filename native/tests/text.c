@@ -61,6 +61,29 @@ int main(void) {
     assert(!text_no_space_break('A'));
 
     printf("Text shaping checks passed (%d fallback faces loaded).\n", text_fallback_count(te));
+    const char *syllable = "น้ำ";
+    assert(text_cluster_next(syllable, strlen(syllable), 0) == strlen(syllable));
+    const char *family = "👩‍👧";
+    assert(text_cluster_next(family, strlen(family), 0) == strlen(family));
+    const char *indic = "क्ष";
+    assert(text_cluster_next(indic, strlen(indic), 0) == strlen(indic));
+    unsigned char br[128];
+    const char *ja = "光っている。";
+    text_breaks(te, ja, strlen(ja), br);
+    assert(!br[3] && br[6] == TEXT_BREAK_WORD && !br[strlen(ja)-3]);
+    const char *words = "ภาษาไทย";
+    text_breaks(NULL, words, strlen(words), br);
+    assert(br[strlen("ภาษา")] == TEXT_BREAK_CLUSTER);
+    text_breaks(te, words, strlen(words), br);
+    if (text_dictionary(te)) assert(br[strlen("ภาษา")] == TEXT_BREAK_WORD);
+    text_breaks(te, syllable, strlen(syllable), br);
+    assert(text_fit(te, syllable, strlen(syllable), br, 1, 18, true) == strlen(syllable));
+    const char *rtl = "كتب درس";
+    const struct shaped_run *line = text_shape(te, rtl, strlen(rtl), 27, true, false);
+    int x1, x2;
+    int first = text_span(line, 0, strlen("كتب"), &x1);
+    assert(first > 0 && text_span(line, strlen("كتب "), strlen(rtl), &x2) > 0);
+    assert(x1 > x2 && text_prefix_fit(line, rtl, strlen(rtl), first) == strlen("كتب"));
     text_close(te);
     return 0;
 }

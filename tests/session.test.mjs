@@ -376,3 +376,68 @@ test('cloud playlist rename, remove track, and reorder tracks stay strictly scop
     ]) assert.deepEqual(await send(...bad), {ok:false, status:400});
     assert.equal(calls.length, before);
 });
+
+test('lyrics ask for translations and transliterations only in the one exact form', async () => {
+    const {send, kit, calls} = fixture();
+    const words = '/v1/catalog/th/songs/42/syllable-lyrics';
+    const localized = '?extend=ttmlLocalizations&l%5Blyrics%5D=pt-BR&l%5Bscript%5D=en-Latn';
+    const doc = '<tt><head><translations><translation><text for="L1">Hi</text></translation></translations></head></tt>';
+    kit.reply = {data:{data:[{id:'42', type:'syllable-lyrics', attributes:{ttml:'<tt/>', ttmlLocalizations:doc, playParams:{secret:1}}}]}};
+    assert.deepEqual(await send('GET', words + localized), {ok:true, data:{ttml:doc}});
+    assert.deepEqual(calls.at(-1).params, {extend:'ttmlLocalizations', 'l[lyrics]':'pt-BR', 'l[script]':'en-Latn'});
+    for (const lang of ['en', 'ja', 'es-419', 'fil'])
+        assert.equal((await send('GET', words + localized.replace('pt-BR', lang))).ok, true);
+    kit.reply = {data:{data:[{id:'42', type:'lyrics', attributes:{ttml:doc}}]}};
+    assert.equal((await send('GET', '/v1/catalog/th/songs/42/lyrics')).ok, true);
+    const before = calls.length;
+    for (const bad of [
+        '/v1/catalog/th/songs/42/lyrics' + localized,
+        words + localized.replace('pt-BR', 'pt-br'),
+        words + localized.replace('pt-BR', "en');x"),
+        words + localized.replace('en-Latn', 'ja-Jpan'),
+        words + '?l%5Blyrics%5D=en&extend=ttmlLocalizations&l%5Bscript%5D=en-Latn',
+        words + localized + '&include=catalog',
+        words + '?extend=ttmlLocalizations',
+        '/v1/catalog/jp/songs/42/syllable-lyrics' + localized
+    ]) assert.deepEqual(await send('GET', bad), {ok:false, status:400});
+    assert.equal(calls.length, before);
+});
+
+test('a lyric document too large for Pear drops its transliterations, then its translations', async () => {
+    const {send, kit} = fixture();
+    const words = '/v1/catalog/th/songs/42/syllable-lyrics?extend=ttmlLocalizations&l%5Blyrics%5D=en&l%5Bscript%5D=en-Latn';
+    // Invented filler: three UTF-8 bytes a character.
+    const body = '<body><p>' + 'ก'.repeat(60000) + '</p></body>';
+    const roman = '<transliterations><transliteration><text for="L1">' + 'k'.repeat(50000) + '</text></transliteration></transliterations>';
+    const trans = '<translations><translation><text for="L1">' + 'h'.repeat(50000) + '</text></translation></translations>';
+    const reply = ttml => { kit.reply = {data:{data:[{id:'42', attributes:{ttmlLocalizations:ttml}}]}}; };
+    reply('<tt><head>' + trans + roman + '</head>' + body + '</tt>');
+    let got = await send('GET', words);
+    assert.equal(got.ok, true);
+    assert.equal(got.data.ttml.includes('<transliterations>'), false);
+    assert.equal(got.data.ttml.includes('<translations>'), true);
+    reply('<tt><head>' + trans + roman + trans.replaceAll('h', 'j') + '</head>' + body + '</tt>');
+    got = await send('GET', words);
+    assert.equal(got.ok, true);
+    assert.equal(got.data.ttml.includes('<transliterations>') || got.data.ttml.includes('hhh'), false);
+    reply('<tt>' + '<body><p>' + 'ก'.repeat(90000) + '</p></body></tt>');
+    assert.deepEqual(await send('GET', words), {ok:false, status:404});
+});
+
+test('a rejected lyric locale falls back to plain syllable timing in the same session', async () => {
+    const {send, kit, calls} = fixture();
+    const route = '/v1/catalog/th/songs/42/syllable-lyrics';
+    const url = route + '?extend=ttmlLocalizations&l%5Blyrics%5D=fil&l%5Bscript%5D=en-Latn';
+    const ttml = '<tt><body><p><span begin="1" end="2">Pebble</span></p></body></tt>';
+    kit.reply = () => {
+        if (calls.length === 1) throw {response:{status:400}};
+        return {data:{data:[{attributes:{ttml}}]}};
+    };
+    assert.deepEqual(await send('GET', url), {ok:true, data:{ttml}});
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].route, route);
+    assert.deepEqual(calls[1].params, {});
+    kit.reply = () => { kit.isAuthorized = false; return {status:400}; };
+    assert.deepEqual(await send('GET', url), {ok:false, status:401});
+    assert.equal(calls.length, 3);
+});

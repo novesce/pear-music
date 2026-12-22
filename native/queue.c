@@ -76,21 +76,17 @@ static void select_row(struct app *a, int row) {
     if (row < q->first || row >= q->first + a->visible) q->first = row;
 }
 
-void queue_start(struct app *a, enum page page, int index) {
+static void start_source(struct app *a, const struct song *source, int count, int index) {
     struct list *q = &a->tabs[QUEUE];
-    if (index < 0 || index >= a->tabs[page].n || a->tabs[page].songs[index].collection[0] ||
-        !queue_can_start(a, page))
-        return;
-    if (page != QUEUE) {
+    if (source != q->songs) {
         // Build a fresh snapshot only on explicit selection from a source list.
         // Retain manual requests across searches and page changes.
-        const struct list *source = &a->tabs[page];
         int manual = 0;
         for (int i = 0; i < q->n; i++)
             if (a->queued[i]) q->songs[manual++] = q->songs[i];
-        int tracks[CAP], total = 0, cursor = 0;
-        for (int i = 0; i < source->n; ++i) {
-            if (source->songs[i].collection[0]) continue;
+        int tracks[CAP] = {0}, total = 0, cursor = 0;
+        for (int i = 0; i < count; ++i) {
+            if (source[i].collection[0]) continue;
             if (i == index) cursor = total;
             tracks[total++] = i;
         }
@@ -108,10 +104,10 @@ void queue_start(struct app *a, enum page page, int index) {
             a->queue_order[i] = i;
             if (a->queued[i]) continue;
             if (a->shuffle && i == 0)
-                q->songs[i] = source->songs[index];
+                q->songs[i] = source[index];
             else {
                 if (a->shuffle && start + j == cursor) ++j;
-                q->songs[i] = source->songs[tracks[start + j++]];
+                q->songs[i] = source[tracks[start + j++]];
             }
         }
         index = selected;
@@ -120,6 +116,16 @@ void queue_start(struct app *a, enum page page, int index) {
     a->queue_index = index;
     a->queued[index] = false;
     select_row(a, index);
+}
+
+void queue_start(struct app *a, enum page page, int index) {
+    const struct list *l = &a->tabs[page];
+    if (index >= 0 && index < l->n && !l->songs[index].collection[0] && queue_can_start(a, page))
+        start_source(a, l->songs, l->n, index);
+}
+
+void queue_station(struct app *a, const struct song *station) {
+    if (station && !*station->collection && queue_can_start(a, RADIO)) start_source(a, station, 1, 0);
 }
 
 int queue_step(const struct app *a, int direction, bool automatic) {

@@ -135,5 +135,15 @@ int main(void) {
     a.have_song = false;
     action(ENQUEUE, 1);
     assert(!queue_can_start(&a, TOP) && queue_can_start(&a, QUEUE));
+    struct song seed = {.id = "ra.33", .name = "Station · Night Trio"};
+    queue_station(&a, &seed);
+    assert(a.tabs[QUEUE].n == CAP && strcmp(a.tabs[QUEUE].songs[0].id, seed.id));
+    reset(3);
+    action(SHUFFLE, 0);
+    action(ENQUEUE, 1);
+    queue_station(&a, &seed);
+    a.current = seed;
+    a.have_song = true;
+    assert(queue_active(&a) && a.tabs[QUEUE].n == 2 && a.queued[1] && !strcmp(a.tabs[QUEUE].songs[1].id, "2"));
     puts("Queue snapshot, manual requests, reorder, shuffle, repeat and capacity checks passed.");
 }

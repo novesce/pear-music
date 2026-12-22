@@ -35,7 +35,10 @@
     function readable() {
         if (editorialKind) return true;
         if (artistAlbums) return true;
-        if (lyrics) return !query;
+        // Word timing may ask for translations into one language and Latin
+        // transliterations, in exactly this form.
+        if (lyrics) return !query || (lyrics[2] === 'syllable-lyrics' &&
+            /^extend=ttmlLocalizations&l%5Blyrics%5D=[a-z]{2,3}(-([A-Z]{2}|[0-9]{3}))?&l%5Bscript%5D=en-Latn$/.test(query));
         if (route === storefront || membership || detail) return !query;
         if (flags) return variants || /^ids=[1-9][0-9]{0,19}(,[1-9][0-9]{0,19}){0,49}&extend=inFavorites$/.test(query);
         if (/^\/v1\/catalog\/[a-z]{2}\/stations$/.test(route))
@@ -349,7 +352,21 @@
         // Keep the SDK's nested options too, without issuing a second write.
         const options = (route === favorites || method === 'PATCH' || method === 'PUT' || method === 'DELETE')
             ? {method, fetchOptions} : {fetchOptions};
-        const result = await kit.api.music(route, params, options);
+        // A storefront can reject the requested locale. Keep the original
+        // syllable timing before falling back to line lyrics in the player.
+        let result;
+        if (lyrics && query) {
+            try {
+                result = await kit.api.music(route, params, options);
+            } catch (error) {
+                if ((statusOf(error) ?? statusOf(error?.data)) !== 400) throw error;
+                result = {status:400};
+            }
+            if (!current()) return fail(401);
+            if (statusOf(result) === 400) result = await kit.api.music(route, {}, options);
+        } else {
+            result = await kit.api.music(route, params, options);
+        }
         if (!current()) return fail(401);
         const page = result?.data;
         const status = statusOf(result);
@@ -383,11 +400,24 @@
             return {type, id, attributes};
         }
         if (lyrics) {
-            // Only the TTML document leaves the page.
+            // Only the TTML document leaves the page. Pear reads up to 256 KiB
+            // of UTF-8: a longer one loses its transliterations, then its
+            // translations, before the lyrics themselves.
             const a = page.data[0]?.attributes;
-            const ttml = typeof a?.ttml === 'string' ? a.ttml : a?.ttmlLocalizations;
-            if (page.data.length !== 1 || typeof ttml !== 'string' || !ttml.startsWith('<') || ttml.length > 262144)
-                return fail(404);
+            let ttml = query && typeof a?.ttmlLocalizations === 'string' && a.ttmlLocalizations.startsWith('<')
+                ? a.ttmlLocalizations : a?.ttml ?? a?.ttmlLocalizations;
+            const bytes = s => {
+                let n = 0;
+                for (const ch of s) {
+                    const c = ch.codePointAt(0);
+                    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+                }
+                return n;
+            };
+            if (page.data.length !== 1 || typeof ttml !== 'string' || !ttml.startsWith('<')) return fail(404);
+            for (const extra of [/<transliterations\b[\s\S]*?<\/transliterations>/, /<translations\b[\s\S]*?<\/translations>/])
+                if (ttml.length > 65536 && bytes(ttml) > 262144) ttml = ttml.replace(extra, '');
+            if (ttml.length > 262144 || bytes(ttml) > 262144) return fail(404);
             return {ok:true, data:{ttml}};
         }
         if (publicRegion) {

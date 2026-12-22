@@ -15,6 +15,10 @@ js_MusicKit:
 js_Session:
 .incbin "../src/Apple/Session.js"
 .byte 0
+.globl js_SongInfo
+js_SongInfo:
+.incbin "../src/Apple/SongInfo.js"
+.byte 0
 .globl js_Favorite
 js_Favorite:
 .incbin "favorite.js"
@@ -30,6 +34,14 @@ js_HiddenMedia:
 .globl js_Spatial
 js_Spatial:
 .incbin "../src/Apple/Spatial.js"
+.byte 0
+.globl js_Loudness
+js_Loudness:
+.incbin "../src/Apple/Loudness.js"
+.byte 0
+.globl js_Pages
+js_Pages:
+.incbin "../src/Apple/Pages.js"
 .byte 0
 .section .note.GNU-stack,"",%progbits
 .section .rodata

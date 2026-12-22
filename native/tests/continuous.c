@@ -21,6 +21,7 @@
 static struct app a;
 static char paths[3][64];
 static struct ff_state browser;
+static char selected[96], command_sent[24];
 static int transition = -1;
 void download_cancel_pending_play(struct app *app) { (void)app; }
 bool song_id(const char *s) { return s && *s && strspn(s, "0123456789") == strlen(s); }
@@ -38,6 +39,7 @@ bool firefox_video(struct firefox *f, const char *id, double volume) {
 bool firefox_play(struct firefox *f, const char *id, double volume) {
     (void)f;
     (void)volume;
+    COPY(selected, id);
     return id && *id;
 }
 bool firefox_login(struct firefox *f) {
@@ -46,7 +48,7 @@ bool firefox_login(struct firefox *f) {
 }
 void firefox_control(struct firefox *f, const char *cmd, double v) {
     (void)f;
-    (void)cmd;
+    COPY(command_sent, cmd);
     (void)v;
 }
 void firefox_free(struct firefox *f) { (void)f; }
@@ -314,6 +316,37 @@ static void favorite_events(void) {
     a.ff = NULL;
     a.controls = NULL;
 }
+static void stations(void) {
+    a.ff = (struct firefox *)&browser;
+    a.offline = true;
+    player_station(&a, "11", "Lantern");
+    assert(!strcmp(selected, "ra.789"));
+    a.offline = false;
+    player_station(&a, "ra.11", "Invalid");
+    assert(!strcmp(selected, "ra.789"));
+    player_station(&a, "11", "Lantern");
+    assert(!strcmp(selected, "ra.11") && a.page == SEARCH && a.tabs[SEARCH].n == 3);
+    assert(queue_active(&a) && a.tabs[QUEUE].n == 1 && !strcmp(a.tabs[QUEUE].songs[0].id, "ra.11"));
+    browser.seeded = browser.playing = true;
+    browser.duration = 201;
+    COPY(browser.radio_id, "12");
+    COPY(browser.radio_title, "Harbor");
+    COPY(browser.radio_album, "Shore");
+    player_event(&a, FF_START, 0, false);
+    assert(!strcmp(a.current.name, "Harbor") && !strcmp(a.current.album, "Shore") && a.duration == 201);
+    assert(!strcmp(a.current.id, "ra.11") && !strcmp(a.tabs[QUEUE].songs[0].name, "Station · Lantern"));
+    player_action(&a, NEXT, 0);
+    assert(!strcmp(command_sent, "next"));
+    player_action(&a, PREV, 0);
+    assert(!strcmp(command_sent, "previous"));
+    player_action(&a, PLAY_NEXT, 1);
+    player_station(&a, "33", "Night Trio");
+    assert(!strcmp(selected, "ra.33") && queue_active(&a));
+    assert(a.tabs[QUEUE].n == 2 && a.queued[1] && !strcmp(a.tabs[QUEUE].songs[1].id, "456"));
+    player_action(&a, NEXT, 0);
+    assert(!strcmp(selected, "456") && !a.queued[1]);
+    a.ff = NULL;
+}
 int main(void) {
     settings();
     assert(restrict_self());
@@ -326,6 +359,7 @@ int main(void) {
     transport();
     streams();
     favorite_events();
+    stations();
     player_finish(&a);
     ring_close(a.ring);
     for (int i = 0; i < 3; i++) assert(!unlink(paths[i]));

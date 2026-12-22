@@ -7,6 +7,8 @@ void pear_transition(struct app *a, int milliseconds, bool adaptive, int tempo, 
                      bool energy);
 bool studio_apply(struct app *);
 bool studio_sync(struct app *);
+// Sends the Sing amount live, starting or stopping Studio when only Sing needs it.
+bool studio_sing(struct app *);
 // The song plays as Apple's headphone mix, which the headphone scene must not process again.
 bool studio_binaural(const struct app *);
 void studio_close(struct app *);

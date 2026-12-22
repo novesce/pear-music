@@ -7,6 +7,7 @@
 bool queue_can_start(const struct app *, enum page);
 bool queue_active(const struct app *);
 void queue_start(struct app *, enum page, int index);
+void queue_station(struct app *, const struct song *station);
 int queue_step(const struct app *, int direction, bool automatic);
 bool queue_request(struct app *, const struct song *);
 bool queue_control(struct app *, enum action, double index);

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
 
 enum {
     SHAPE_CACHE_SLOTS = 512,
@@ -36,6 +37,9 @@ struct shape_entry {
 
 struct text_engine {
     FT_Library ft;
+    void *thai_lib, *thai;
+    void (*thai_close)(void *);
+    int (*find_breaks)(void *, const wchar_t *, int *, size_t);
     FcConfig *fc;
     bool fc_ready;
     struct font_slot faces[TEXT_MAX_FACES];
@@ -126,6 +130,321 @@ static hb_script_t cp_script(uint32_t cp) {
     static hb_unicode_funcs_t *uf;
     if (!uf) uf = hb_unicode_funcs_get_default();
     return hb_unicode_script(uf, cp);
+}
+
+// ---- Grapheme clusters (UAX #29) ----
+
+enum gcb { GCB_OTHER, GCB_CONTROL, GCB_EXTEND, GCB_ZWJ, GCB_SPACING, GCB_PREPEND, GCB_RI, GCB_L, GCB_V, GCB_T,
+           GCB_LV, GCB_LVT, GCB_PICTO };
+
+static hb_unicode_general_category_t cp_category(uint32_t cp) {
+    static hb_unicode_funcs_t *uf;
+    if (!uf) uf = hb_unicode_funcs_get_default();
+    return hb_unicode_general_category(uf, cp);
+}
+
+static bool is_pictographic(uint32_t c) {
+    return (c >= 0x1f000 && c <= 0x1faff) || (c >= 0x2600 && c <= 0x27bf) || (c >= 0x2300 && c <= 0x23ff) ||
+           (c >= 0x2b00 && c <= 0x2bff) || c == 0x00a9 || c == 0x00ae || c == 0x203c || c == 0x2049 ||
+           c == 0x2122 || c == 0x2139;
+}
+
+static enum gcb gcb_of(uint32_t c) {
+    if (c < 0x20 || (c >= 0x7f && c < 0xa0)) return GCB_CONTROL;
+    if (c < 0x300) return c == 0x00a9 || c == 0x00ae ? GCB_PICTO : GCB_OTHER;
+    if (c == 0x200d) return GCB_ZWJ;
+    if (c == 0x200c || (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xe0020 && c <= 0xe007f) || c == 0xff9e ||
+        c == 0xff9f)
+        return GCB_EXTEND;
+    // Thai and Lao SARA AM are letters by category but spacing marks for clusters.
+    if (c == 0x0e33 || c == 0x0eb3) return GCB_SPACING;
+    if ((c >= 0x0600 && c <= 0x0605) || c == 0x06dd || c == 0x070f || c == 0x0890 || c == 0x0891 ||
+        c == 0x08e2 || c == 0x0d4e || c == 0x110bd || c == 0x110cd)
+        return GCB_PREPEND;
+    if ((c >= 0x1100 && c <= 0x115f) || (c >= 0xa960 && c <= 0xa97c)) return GCB_L;
+    if ((c >= 0x1160 && c <= 0x11a7) || (c >= 0xd7b0 && c <= 0xd7c6)) return GCB_V;
+    if ((c >= 0x11a8 && c <= 0x11ff) || (c >= 0xd7cb && c <= 0xd7fb)) return GCB_T;
+    if (c >= 0xac00 && c <= 0xd7a3) return (c - 0xac00) % 28 ? GCB_LVT : GCB_LV;
+    if (c >= 0x1f1e6 && c <= 0x1f1ff) return GCB_RI;
+    if (is_pictographic(c)) return GCB_PICTO;
+    switch (cp_category(c)) {
+    case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:
+    case HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK:
+        return GCB_EXTEND;
+    case HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK:
+        return GCB_SPACING;
+    case HB_UNICODE_GENERAL_CATEGORY_FORMAT:
+    case HB_UNICODE_GENERAL_CATEGORY_LINE_SEPARATOR:
+    case HB_UNICODE_GENERAL_CATEGORY_PARAGRAPH_SEPARATOR:
+    case HB_UNICODE_GENERAL_CATEGORY_CONTROL:
+        return GCB_CONTROL;
+    default:
+        return GCB_OTHER;
+    }
+}
+
+// Viramas and stackers that join the next consonant into one cluster, so a conjunct
+// (Devanagari क्ष, Khmer subscripts) never splits.
+static bool is_linker(uint32_t c) {
+    switch (c) {
+    case 0x094d: case 0x09cd: case 0x0a4d: case 0x0acd: case 0x0b4d: case 0x0bcd:
+    case 0x0c4d: case 0x0ccd: case 0x0d4d: case 0x0dca: case 0x1039: case 0x17d2:
+        return true;
+    default:
+        return false;
+    }
+}
+
+size_t text_cluster_next(const char *s, size_t len, size_t at) {
+    if (!s || at >= len) return len;
+    const char *p = s + at, *end = s + len;
+    uint32_t c = decode_utf8(&p, end);
+    enum gcb prev = gcb_of(c);
+    bool linker = false, picto = prev == GCB_PICTO, picto_zwj = false;
+    int ri = prev == GCB_RI;
+    hb_script_t base_script = cp_script(c);
+    if (c == '\r' && p < end && *p == '\n') return (size_t)(p - s) + 1;
+    if (prev == GCB_CONTROL) return (size_t)(p - s);
+    while (p < end) {
+        const char *q = p;
+        uint32_t d = decode_utf8(&q, end);
+        enum gcb next = gcb_of(d);
+        bool join;
+        if (next == GCB_CONTROL)
+            join = false;
+        else if (prev == GCB_PREPEND)
+            join = true;
+        else if (next == GCB_EXTEND || next == GCB_ZWJ || next == GCB_SPACING)
+            join = true;
+        else if (prev == GCB_L)
+            join = next == GCB_L || next == GCB_V || next == GCB_LV || next == GCB_LVT;
+        else if (prev == GCB_LV || prev == GCB_V)
+            join = next == GCB_V || next == GCB_T;
+        else if (prev == GCB_LVT || prev == GCB_T)
+            join = next == GCB_T;
+        else if (next == GCB_RI)
+            join = ri % 2 == 1;
+        else if (next == GCB_PICTO)
+            join = picto_zwj;
+        else
+            join = linker && cp_script(d) == base_script &&
+                   cp_category(d) == HB_UNICODE_GENERAL_CATEGORY_OTHER_LETTER;
+        if (!join) break;
+        if (is_linker(d))
+            linker = true;
+        else if (next != GCB_EXTEND && next != GCB_ZWJ)
+            linker = false;
+        picto_zwj = picto && next == GCB_ZWJ;
+        if (next == GCB_PICTO) picto = true;
+        else if (next != GCB_EXTEND && next != GCB_ZWJ) picto = false;
+        if (next == GCB_RI) ri++;
+        // Hangul state follows the jamo; a mark keeps the previous state.
+        if (next != GCB_EXTEND && next != GCB_ZWJ && next != GCB_SPACING) prev = next;
+        else if (prev == GCB_PREPEND) prev = GCB_OTHER;
+        p = q;
+    }
+    return (size_t)(p - s);
+}
+
+// ---- Line breaks ----
+
+static bool is_space(uint32_t c) {
+    return c == ' ' || c == '\t' || c == 0x3000 || c == 0x1680 || (c >= 0x2000 && c <= 0x2006) ||
+           (c >= 0x2008 && c <= 0x200a) || c == 0x205f;
+}
+// No break around: no-break spaces, word joiners, non-breaking hyphen.
+static bool is_glue(uint32_t c) {
+    return c == 0x00a0 || c == 0x202f || c == 0x2007 || c == 0x2060 || c == 0xfeff || c == 0x2011;
+}
+// Never starts a line: closing punctuation, small kana, iteration and repetition marks.
+static bool no_start(uint32_t c) {
+    if (c < 0x80) return strchr(")]},.!?:;%'\"", (int)c) && c;
+    switch (c) {
+    case 0x2019: case 0x201d: case 0x2026: case 0x2025: case 0x00bb: case 0x203a:
+    case 0x3001: case 0x3002: case 0xff0c: case 0xff0e: case 0xff1a: case 0xff1b: case 0xff1f: case 0xff01:
+    case 0xff09: case 0xff3d: case 0xff5d: case 0x300d: case 0x300f: case 0x3011: case 0x3015: case 0x3009:
+    case 0x300b: case 0x3019: case 0x3017: case 0x30fb: case 0x30fc: case 0x3005: case 0x309d: case 0x309e:
+    case 0x30fd: case 0x30fe: case 0x301c: case 0xff5e:
+    case 0x0e46: case 0x0e2f: case 0x0ec6: case 0x17d4: case 0x17d5: case 0x104a: case 0x104b:
+    case 0x060c: case 0x061b: case 0x061f: case 0x06d4: case 0x0964: case 0x0965:
+        return true;
+    }
+    // Small hiragana and katakana.
+    static const char small[] = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ";
+    char u[4];
+    int n = c < 0x800 ? 0 : c < 0x10000 ? 3 : 0;
+    if (n == 3) {
+        u[0] = (char)(0xe0 | (c >> 12));
+        u[1] = (char)(0x80 | ((c >> 6) & 0x3f));
+        u[2] = (char)(0x80 | (c & 0x3f));
+        for (const char *k = small; *k; k += 3)
+            if (!memcmp(k, u, 3)) return true;
+    }
+    return false;
+}
+// Never ends a line: opening punctuation.
+static bool no_end(uint32_t c) {
+    if (c < 0x80) return strchr("([{'\"", (int)c) && c;
+    switch (c) {
+    case 0x2018: case 0x201c: case 0x00ab: case 0x2039: case 0x300c: case 0x300e: case 0x3010: case 0x3014:
+    case 0x3008: case 0x300a: case 0x3018: case 0x3016: case 0xff08: case 0xff3b: case 0xff5b:
+        return true;
+    }
+    return false;
+}
+// Thai and Lao vowels written before the consonant they follow in speech.
+static bool leading_vowel(uint32_t c) { return (c >= 0x0e40 && c <= 0x0e44) || (c >= 0x0ec0 && c <= 0x0ec4); }
+static bool is_thai(uint32_t c) { return c >= 0x0e01 && c <= 0x0e5b; }
+// Scripts written without spaces whose characters break freely (CJK ideographs, kana).
+static bool ideographic(uint32_t c) {
+    return text_no_space_break(c) && !(c >= 0x0e00 && c <= 0x109f) && !(c >= 0x1780 && c <= 0x17ff);
+}
+static bool dash_after(uint32_t c) { return c == '-' || c == 0x2010 || c == 0x2012 || c == 0x2013 || c == 0x2014 || c == 0x00ad; }
+
+// Desktop installations often have the runtime dictionary without the
+// headers. Load it once before painting, including in prebuilt packages.
+static void open_dictionary(struct text_engine *te) {
+    te->thai_lib = dlopen("libthai.so.0", RTLD_LOCAL | RTLD_NOW);
+    if (!te->thai_lib) return;
+    void *(*create)(const char *) = dlsym(te->thai_lib, "th_brk_new");
+    te->thai_close = dlsym(te->thai_lib, "th_brk_delete");
+    te->find_breaks = dlsym(te->thai_lib, "th_brk_wc_find_breaks");
+    if (create && te->thai_close && te->find_breaks) te->thai = create(NULL);
+}
+bool text_dictionary(const struct text_engine *te) { return te && te->thai; }
+
+// Marks dictionary word starts inside each run of Thai letters as TEXT_BREAK_WORD.
+static void thai_words(struct text_engine *te, const char *s, size_t len, unsigned char *out) {
+    if (!text_dictionary(te)) return;
+    enum { RUN = 512 };
+    wchar_t run[RUN + 1];
+    uint32_t at[RUN + 1];
+    int pos[RUN];
+    const char *p = s, *end = s + len;
+    while (p < end) {
+        int n = 0;
+        while (p < end) {
+            const char *q = p;
+            uint32_t c = decode_utf8(&q, end);
+            if (!is_thai(c) || n == RUN) break;
+            at[n] = (uint32_t)(p - s);
+            run[n++] = (wchar_t)c;
+            p = q;
+        }
+        if (n > 1) {
+            run[n] = 0;
+            int found = te->find_breaks(te->thai, run, pos, RUN);
+            for (int i = 0; i < found; i++)
+                if (pos[i] > 0 && pos[i] < n && out[at[pos[i]]] == TEXT_BREAK_CLUSTER) out[at[pos[i]]] = TEXT_BREAK_WORD;
+        }
+        if (!n) decode_utf8(&p, end);
+    }
+}
+
+void text_breaks(struct text_engine *te, const char *s, size_t len, unsigned char *out) {
+    if (!out) return;
+    memset(out, TEXT_BREAK_NONE, len + 1);
+    if (!s || !len) return;
+    // Class each cluster boundary by the code points on either side of it.
+    uint32_t earlier = 0, last = 0; // last code points of the two clusters before
+    size_t at = 0;
+    while (at < len) {
+        size_t next = text_cluster_next(s, len, at);
+        const char *p = s + at;
+        uint32_t first = decode_utf8(&p, s + len), tail = first;
+        while (p < s + next) tail = decode_utf8(&p, s + len);
+        if (at) {
+            unsigned char b = TEXT_BREAK_CLUSTER;
+            if (is_space(first) || is_glue(last) || is_glue(first) || no_start(first) || no_end(last) ||
+                leading_vowel(last))
+                b = TEXT_BREAK_NONE;
+            else if (is_space(last) || last == 0x200b || (dash_after(last) && earlier && !is_space(earlier)))
+                b = TEXT_BREAK_SPACE;
+            else if (ideographic(last) || ideographic(first))
+                b = TEXT_BREAK_WORD;
+            out[at] = b;
+        }
+        earlier = last;
+        last = tail;
+        at = next;
+    }
+    thai_words(te, s, len, out);
+}
+
+static void shape_compute(struct text_engine *te, struct shaped_run *out, const char *s, size_t len,
+                          int pixel_size, bool tabular);
+// Probes shape into scratch so trial prefixes don't evict rows the screen draws.
+static int prefix_width(struct text_engine *te, const char *s, size_t n, int px) {
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+    if (!n) return 0;
+    shape_compute(te, &te->scratch, s, n, px, false);
+    return te->scratch.width;
+}
+
+size_t text_fit(struct text_engine *te, const char *s, size_t len, const unsigned char *breaks, int width,
+                int px, bool bold) {
+    if (!s || !len) return 0;
+    (void)bold; // emboldening changes the raster, not advances
+    if (prefix_width(te, s, len, px) <= width) return len;
+    enum { MAX = 1024 };
+    size_t cand[MAX];
+    for (int cls = TEXT_BREAK_SPACE; cls >= TEXT_BREAK_CLUSTER; cls--) {
+        int n = 0;
+        for (size_t i = 1; i < len && n < MAX; i++)
+            if (breaks[i] >= cls) cand[n++] = i;
+        // Widths grow with the prefix, so find the last candidate that fits.
+        int lo = 0, hi = n - 1, best = -1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2;
+            if (prefix_width(te, s, cand[mid], px) <= width) {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if (best >= 0) return cand[best];
+    }
+    // Not even one cluster fits: take it anyway so the row makes progress.
+    return text_cluster_next(s, len, 0);
+}
+
+size_t text_prefix_fit(const struct shaped_run *run, const char *s, size_t len, int width) {
+    if (!run || !s || !len) return 0;
+    enum { MAX = 2048 };
+    int at[MAX + 1];
+    if (len > MAX) len = MAX;
+    memset(at, 0, (len + 1) * sizeof *at);
+    for (int i = 0; i < run->count; i++)
+        if (run->glyphs[i].cluster < len) at[run->glyphs[i].cluster] += run->glyphs[i].x_adv;
+    size_t best = 0, pos = 0;
+    int used = 0;
+    while (pos < len) {
+        size_t next = text_cluster_next(s, len, pos);
+        for (size_t i = pos; i < next; i++) used += at[i];
+        if (used > width) break;
+        const char *p = s + pos;
+        uint32_t c = decode_utf8(&p, s + len);
+        pos = next;
+        // A cut never strands a Thai leading vowel or keeps trailing spaces.
+        if (!leading_vowel(c) && !is_space(c)) best = pos;
+    }
+    return best;
+}
+
+int text_span(const struct shaped_run *run, size_t lo, size_t hi, int *x) {
+    int pen = 0, left = -1, wide = 0;
+    if (run)
+        for (int i = 0; i < run->count; i++) {
+            const struct shaped_glyph *g = &run->glyphs[i];
+            if (g->cluster >= lo && g->cluster < hi) {
+                if (left < 0) left = pen;
+                wide += g->x_adv;
+            }
+            pen += g->x_adv;
+        }
+    if (x) *x = left < 0 ? 0 : left;
+    return wide;
 }
 
 static void copy_cstr(char *dst, size_t cap, const char *src) {
@@ -525,8 +844,8 @@ static void shape_compute(struct text_engine *te, struct shaped_run *out, const 
     fribidi_get_bidi_types(fchars, n, types);
     fribidi_get_bracket_types(fchars, n, types, btypes);
     if (!fribidi_get_par_embedding_levels_ex(types, btypes, n, &base, flevels) ||
-        !fribidi_reorder_line(FRIBIDI_FLAGS_DEFAULT | FRIBIDI_FLAGS_ARABIC, types, n, 0, base, flevels,
-                              NULL, v2l)) {
+        !fribidi_reorder_line((FRIBIDI_FLAGS_DEFAULT | FRIBIDI_FLAGS_ARABIC) & ~FRIBIDI_FLAG_REORDER_NSM, types,
+                              n, 0, base, flevels, NULL, v2l)) {
         shape_ordered(te, out, cps, clusters, levels, n, pixel_size, tabular);
         return;
     }
@@ -540,9 +859,10 @@ static void shape_compute(struct text_engine *te, struct shaped_run *out, const 
         vclusters[i] = clusters[li];
         levels[i] = (uint8_t)flevels[li];
     }
-    // Wait: HarfBuzz with HB_DIRECTION_RTL expects logical order for an RTL run and
-    // reverses it itself after shaping Arabic joining forms! So reorder each contiguous
-    // RTL visual run back into logical order before passing to shape_segment().
+    // HarfBuzz expects an RTL run in logical order and reverses it itself, so each
+    // contiguous RTL visual run goes back into logical order here. FriBidi must not move
+    // marks after their bases (REORDER_NSM) above: undoing the reversal would then put
+    // harakat and niqqud before the letter they belong to.
     int i = 0;
     while (i < n && out->count < TEXT_MAX_GLYPHS) {
         bool is_r = (levels[i] & 1) != 0;
@@ -639,6 +959,7 @@ struct text_engine *text_open(const unsigned char *font_data, size_t font_len) {
     copy_cstr(te->faces[0].family, sizeof te->faces[0].family,
               primary->family_name ? primary->family_name : "Google Sans");
     te->face_count = 1;
+    open_dictionary(te);
     return te;
 }
 
@@ -648,6 +969,8 @@ void text_close(struct text_engine *te) {
         if (te->faces[i].hb) hb_font_destroy(te->faces[i].hb);
         if (te->faces[i].ft) FT_Done_Face(te->faces[i].ft);
     }
+    if (te->thai) te->thai_close(te->thai);
+    if (te->thai_lib) dlclose(te->thai_lib);
     if (te->ft) FT_Done_FreeType(te->ft);
     free(te);
 }

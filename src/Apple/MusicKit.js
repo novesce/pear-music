@@ -185,9 +185,10 @@
         catch { /* Superseded listeners already fail the session check. */ }
     }
     function watchRadio(m, id, serial) {
-        const current = () => radio === session && last === serial && m === instance() &&
-            m.isAuthorized && storefront === m.storefrontId && m.nowPlayingItem?.id === id;
-        const session = radio = {m, current, receive, song: null};
+        const active = () => radio === session && last === serial && m === instance() &&
+            m.isAuthorized && storefront === m.storefrontId;
+        const current = () => active() && m.nowPlayingItem?.id === id;
+        const session = radio = {m, id, active, current, receive, song: null};
         function receive(event) {
             if (!current()) return;
             session.song = null;
@@ -206,7 +207,17 @@
             }).catch(() => {}); // Keep the broadcast text if the catalog is unavailable.
         }
         try { m.addEventListener?.('timedMetadataDidChange', receive); }
-        catch { radio = null; } // A station can still play without song metadata.
+        catch { /* Seeded stations use the queue item without timed metadata. */ }
+    }
+    // Seeded stations expose ordinary songs. A numeric song ID alone could
+    // still belong to the previous queue while a station is tuning in.
+    function stationItem() {
+        if (phase !== 'started' || !radio?.active()) return null;
+        const m = radio.m, item = m.nowPlayingItem;
+        const container = item?.container ?? m.queue?.container;
+        if (container?.type !== 'stations' || container.id !== radio.id || m.previewOnly ||
+            !['song', 'songs'].includes(item?.type) || item.isPreview || !catalog(item)) return null;
+        return item;
     }
     async function identifyRadioSong(m, ids, song) {
         const reply = await m.api.music('/v1/catalog/' + storefront + '/songs', {ids: ids.join(',')});
@@ -289,8 +300,19 @@
             if (m.bitrate === 64 || m.bitrate === 256) status.bitrate = m.bitrate;
             // Spatial.js swapped in Apple's headphone mix of a Dolby Atmos master.
             if (catalogId && globalThis.pearSpatial?.songs?.has(String(catalogId))) status.spatial = true;
-            if (serial === last && phase === 'started' && radio?.song && radio.current())
-                status.radioSong = radio.song;
+            // Loudness.js copied the loudness Apple's stream states for this song.
+            const loudness = catalogId && !selectedVideo && globalThis.pearLoudness?.get(catalogId);
+            if (loudness) status.loudness = loudness;
+            if (serial === last && phase === 'started' && radio) {
+                const track = stationItem();
+                if (track) {
+                    const a = track.attributes;
+                    status.seeded = true;
+                    status.radioSong = {id: catalog(track), title: text(a?.name ?? track.title),
+                        artist: text(a?.artistName ?? track.artistName), album: text(a?.albumName),
+                        artwork: artwork(a?.artwork?.url, '320')};
+                } else if (radio.song && radio.current()) status.radioSong = radio.song;
+            }
             // Gecko can report Infinity on the media element for an on-demand
             // encrypted stream. Use the current player timeline, never the
             // advertised catalog length, which could conceal a preview.
@@ -309,6 +331,18 @@
             } else if (ended) status.video = {playing: false, ended: true};
             ended = blocked = false;
             return status;
+        },
+        async controlStation(serial, action) {
+            if (serial !== last || !stationItem()) return false;
+            const session = radio, m = session.m;
+            try {
+                if (action === 'next') await m.skipToNextItem();
+                else if (action === 'previous') await m.skipToPreviousItem();
+                else if (action === 'pause' || (action === 'toggle' && m.isPlaying)) await m.pause();
+                else if (action === 'toggle') await m.play();
+                else return false;
+                return session.active();
+            } catch { return false; }
         },
         async stopStation() {
             unwatchRadio();

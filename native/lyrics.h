@@ -15,6 +15,8 @@ bool lyrics_save(struct app *, const char *absolute_path);
 bool lyrics_add(struct app *, const char *line);
 bool lyrics_shift(struct app *, int milliseconds); // positive delays all cues
 bool lyrics_retime(struct app *, int index, double seconds);
+bool lyrics_ripple(struct app *, int index, double seconds); // moves later lines along
+bool lyrics_spread(struct app *, double start, double end);   // times plain lyrics evenly
 bool lyrics_edit(struct app *, int index, const char *line);
 // Explicit lookup only. Use fetch (public HTTPS, no Apple auth or redirects).
 bool lyrics_lookup(struct app *, bool (*get)(struct app *, const char *, int, unsigned));

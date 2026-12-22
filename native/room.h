@@ -50,6 +50,9 @@ bool room_start(struct app *);
 // LAN sharing requires explicit confirmation of a particular address and never binds a wildcard socket.
 int room_addresses(char addresses[ROOM_LAN_MAX][16]);
 bool room_start_lan(struct app *, const char *address);
+// The same trusted-network rules for other LAN pages (the phone remote).
+bool room_lan_address(const char *address, uint32_t *addr, uint32_t *mask);
+bool room_lan_peer(uint32_t bound, uint32_t mask, uint32_t peer);
 bool room_lan(const struct app *);
 bool room_controls(const struct app *);
 void room_enable_controls(struct app *, bool);

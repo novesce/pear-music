@@ -7,6 +7,7 @@
 #include "desktop.h"
 #include "app.h"
 #include "controls.h"
+#include "replay_panel.h"
 #include "lyrics.h"
 #include "theme.h"
 #include <math.h>
@@ -61,7 +62,7 @@ struct desktop {
     bool ready, failed, inhibiting, grace_timer, last_playing, have_accent;
     int color_scheme; // 0=unknown, 1=dark, 2=light
     uint32_t accent_argb; // 0xAARRGGBB from org.freedesktop.appearance accent-color
-    char last_track[256], picker_path[256];
+    char last_track[256], picker_path[256], picker_sender[256];
     enum desktop_pick_kind pick_kind;
     unsigned pick_nonce;
 };
@@ -186,11 +187,11 @@ static void decode_file_uri(const char *uri, char *out, size_t cap) {
 bool desktop_pick_file(struct desktop *d, enum desktop_pick_kind kind) {
     if (!d || !d->bus || !d->ready || d->failed || kind == PICK_NONE || d->pick_kind != PICK_NONE)
         return false;
-    const char *method = kind == PICK_SETTINGS_EXPORT ? "SaveFile" : "OpenFile";
+    const char *method = kind == PICK_SETTINGS_EXPORT || kind == PICK_REPLAY_CARD ? "SaveFile" : "OpenFile";
     const char *title = kind == PICK_MUSIC_FOLDER ? "Add Music Folder" :
                         kind == PICK_LYRICS_FILE ? "Load Lyrics (.lrc / .ttml)" :
                         kind == PICK_SETTINGS_IMPORT ? "Import Settings JSON" :
-                        "Export Settings JSON";
+                        kind == PICK_REPLAY_CARD ? "Save Replay card" : "Export Settings JSON";
     DBusMessage *msg = dbus_message_new_method_call(PORTAL_SVC, PORTAL_PATH, CHOOSER_IFACE, method);
     if (!msg) return false;
     char token[32];
@@ -204,6 +205,14 @@ bool desktop_pick_file(struct desktop *d, enum desktop_pick_kind kind) {
              app_str(&entry, "handle_token") &&
              dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &var) &&
              app_str(&var, token) &&
+             dbus_message_iter_close_container(&entry, &var) &&
+             dbus_message_iter_close_container(&opts, &entry);
+    }
+    if (ok && kind == PICK_REPLAY_CARD) {
+        ok = dbus_message_iter_open_container(&opts, DBUS_TYPE_DICT_ENTRY, NULL, &entry) &&
+             app_str(&entry, "current_name") &&
+             dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "s", &var) &&
+             app_str(&var, "Pear Replay.png") &&
              dbus_message_iter_close_container(&entry, &var) &&
              dbus_message_iter_close_container(&opts, &entry);
     }
@@ -222,8 +231,10 @@ bool desktop_pick_file(struct desktop *d, enum desktop_pick_kind kind) {
         return false;
     }
     d->pick_kind = kind;
-    d->picker_path[0] = 0;
-    return send_msg(d, msg, &d->picker_serial);
+    d->picker_path[0] = d->picker_sender[0] = 0;
+    if (send_msg(d, msg, &d->picker_serial)) return true;
+    d->pick_kind = PICK_NONE;
+    return false;
 }
 
 static void handle_pick_response(struct desktop *d, DBusMessage *msg) {
@@ -258,6 +269,8 @@ static void handle_pick_response(struct desktop *d, DBusMessage *msg) {
                         else if (kind == PICK_LYRICS_FILE) lyrics_load(d->a, path);
                         else if (kind == PICK_SETTINGS_IMPORT) controls_import(d->a, path);
                         else if (kind == PICK_SETTINGS_EXPORT) controls_export(d->a, path);
+                        else if (kind == PICK_REPLAY_CARD && strlen(path) < sizeof path - 1)
+                            replay_card_save(d->a, path, true);
                         d->a->dirty = true;
                     }
                     break;
@@ -372,9 +385,10 @@ static void dispatch(struct desktop *d, DBusMessage *msg) {
             d->picker_serial = 0;
             const char *path = NULL;
             if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_METHOD_RETURN &&
-                dbus_message_get_args(msg, NULL, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID) && path)
+                dbus_message_get_args(msg, NULL, DBUS_TYPE_OBJECT_PATH, &path, DBUS_TYPE_INVALID) && path) {
                 COPY(d->picker_path, path);
-            else
+                COPY(d->picker_sender, dbus_message_get_sender(msg));
+            } else
                 d->pick_kind = PICK_NONE;
         }
         return;
@@ -394,6 +408,11 @@ static void dispatch(struct desktop *d, DBusMessage *msg) {
             }
         }
     } else if (dbus_message_is_signal(msg, REQUEST_IFACE, "Response") && d->pick_kind != PICK_NONE) {
+        // SaveFile can confirm a replacement. Only accept that decision
+        // from the portal that returned the request object.
+        if (d->pick_kind == PICK_REPLAY_CARD &&
+            (!d->picker_path[0] || !d->picker_sender[0] || !dbus_message_has_sender(msg, d->picker_sender)))
+            return;
         if (!d->picker_path[0] || dbus_message_has_path(msg, d->picker_path))
             handle_pick_response(d, msg);
     }
@@ -505,13 +524,14 @@ void desktop_event(struct desktop *d, uint64_t tag, int res, bool more) {
 void desktop_update(struct desktop *d) {
     if (!d || !d->bus || !d->ready || d->failed || !d->a->controls) return;
     const struct preferences *p = &d->a->controls->view;
-    // Track-change OS notification (opt-in via notify_tracks).
+    // Track-change OS notification (opt-in via notify_tracks). The player
+    // already shows the song while the window has focus.
     if (d->a->have_song && d->a->playing && d->a->current.name[0]) {
         char key[256];
         snprintf(key, sizeof key, "%s|%s", d->a->current.id, d->a->current.name);
         if (strcmp(key, d->last_track)) {
             COPY(d->last_track, key);
-            if (p->notify_tracks) {
+            if (p->notify_tracks && !d->a->focused) {
                 char body[256];
                 if (d->a->current.artist[0] && d->a->current.album[0])
                     snprintf(body, sizeof body, "%s — %s", d->a->current.artist, d->a->current.album);

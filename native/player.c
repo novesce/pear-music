@@ -18,10 +18,7 @@ static bool overlap(const struct app *a, const struct song *next, bool automatic
            strcmp(next->path, a->current.path) &&
            mix_allows(a->local.automix, automatic, a->local.mix_playlist, a->current.album, next->album);
 }
-static void play(struct app *a, enum page p, int i, bool automatic) {
-    struct list *l = a->tabs + p;
-    if (i < 0 || i >= l->n) return;
-    struct song *s = l->songs + i;
+static void play_item(struct app *a, enum page p, int i, bool automatic, const struct song *s) {
     a->dirty = true;
     a->auto_advance = false;
     if (s->collection[0]) {
@@ -59,6 +56,7 @@ static void play(struct app *a, enum page p, int i, bool automatic) {
         if (!a->remote) local_stop(a);
         pear_transition(a, ms, o.adaptive, o.tempo, o.loudness, o.energy);
         a->remote = true;
+        a->loudness = 0;
         bool ok =
             s->video ? firefox_video(a->ff, s->id, player_gain(a, a->volume))
                      : firefox_play(a->ff, s->id, player_gain(a, a->volume));
@@ -69,11 +67,18 @@ static void play(struct app *a, enum page p, int i, bool automatic) {
         }
     }
     a->local.mix_playlist = list;
-    queue_start(a, p, i);
+    if (i < 0) {
+        // The station is its own source. Keep manual requests and leave the browsed list alone.
+        queue_station(a, s);
+        a->autoplay_ticket++;
+    } else {
+        struct list *l = a->tabs + p;
+        queue_start(a, p, i);
+        l->selected = i;
+        if (i < l->first || i >= l->first + a->visible) l->first = i;
+    }
     a->started = false;
     a->current = *s;
-    l->selected = i;
-    if (i < l->first || i >= l->first + a->visible) l->first = i;
     a->position = 0;
     a->position_wall_ms = 0;
     a->position_ns = 0;
@@ -82,7 +87,26 @@ static void play(struct app *a, enum page p, int i, bool automatic) {
     a->have_song = a->pending = true;
     COPY(a->status, s->path ? "Opening local audio…" : firefox_state(a->ff)->message);
 }
-void player_select(struct app *a, int i) { play(a, a->page, i, false); }
+static void play(struct app *a, enum page p, int i, bool automatic) {
+    struct list *l = a->tabs + p;
+    if (i >= 0 && i < l->n) play_item(a, p, i, automatic, l->songs + i);
+}
+void player_station(struct app *a, const char *seed, const char *name) {
+    if (!song_id(seed)) {
+        COPY(a->status, "This station needs a catalog song or artist.");
+        a->dirty = true;
+        return;
+    }
+    struct song station = {.id = "ra.", .artist = "Apple Music Radio", .name = "Station · "};
+    copy_text(station.id + 3, sizeof station.id - 3, seed);
+    size_t n = strlen(station.name);
+    copy_text(station.name + n, sizeof station.name - n, name && *name ? name : seed);
+    play_item(a, RADIO, -1, false, &station);
+}
+void player_select_from(struct app *a, enum page p, int i) {
+    if ((unsigned)p < PAGES) play(a, p, i, false);
+}
+void player_select(struct app *a, int i) { player_select_from(a, a->page, i); }
 bool player_flac(struct app *a, const struct song *song, int fd) {
     struct song snapshot = *song;
     if (a->remote) firefox_control(a->ff, "stop", 0);
@@ -139,7 +163,12 @@ void player_action(struct app *a, enum action action, double value) {
         return;
     }
     if (action == NEXT || action == PREV) {
-        play(a, QUEUE, queue_step(a, action == NEXT ? 1 : -1, false), false);
+        int i = queue_step(a, action == NEXT ? 1 : -1, false);
+        if (a->remote && a->have_song && a->ff && firefox_state(a->ff)->seeded &&
+            (action == PREV || i < 0 || !a->queued[i]))
+            firefox_control(a->ff, action == NEXT ? "next" : "previous", 0);
+        else
+            play(a, QUEUE, i, false);
         return;
     }
     if (action != VOLUME && action != PLAY && action != SEEK) return;
@@ -184,16 +213,18 @@ static void radio_metadata(struct app *a, const struct ff_state *s) {
     // Leave the station id and queue entry untouched. A catalog match
     // identifies the playing song only for the lifetime of its broadcast.
     const struct song *station = &a->tabs[QUEUE].songs[a->queue_index];
-    bool live = s->playing && s->radio_title[0];
+    bool live = (s->playing || s->seeded) && s->radio_title[0];
     const char *title = live ? s->radio_title : station->name;
     const char *artist = live ? (*s->radio_artist ? s->radio_artist : station->name) : station->artist;
+    const char *album = live ? s->radio_album : station->album;
     const char *art = live && *s->radio_art ? s->radio_art : station->art;
     bool favorite = live && *s->radio_id && apple_favorite(a, s->radio_id);
     if (!strcmp(a->current.name, title) && !strcmp(a->current.artist, artist) &&
-        !strcmp(a->current.art, art) && a->current.favorite == favorite)
+        !strcmp(a->current.album, album) && !strcmp(a->current.art, art) && a->current.favorite == favorite)
         return;
     COPY(a->current.name, title);
     COPY(a->current.artist, artist);
+    COPY(a->current.album, album);
     COPY(a->current.art, art);
     a->current.favorite = favorite;
     a->dirty = true;
@@ -333,11 +364,17 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
             a->dirty = true;
         }
         if (old.authorized != s->authorized) a->dirty = true;
+        if (s->loudness != a->loudness) {
+            a->loudness = s->loudness;
+            if (a->remote && a->have_song && a->controls && a->controls->view.cider_normalization)
+                player_action(a, VOLUME, a->volume);
+        }
         if (a->remote && a->have_song) {
             radio_metadata(a, s);
             bool station = !strncmp(a->current.id, "ra.", 3);
+            double duration = station && !s->seeded ? 0 : s->duration;
             if (a->playing != s->playing || a->pending != s->pending ||
-                (!station && s->duration > 0 && a->duration != s->duration))
+                ((station || duration > 0) && a->duration != duration))
                 a->dirty = true;
             if ((int)a->position != (int)s->position) a->progress_dirty = true;
             a->playing = s->playing;
@@ -351,10 +388,7 @@ void player_event(struct app *a, uint64_t tag, int res, bool more) {
                 a->position_wall_ms = s->sampled_wall_ms > 0 ? s->sampled_wall_ms : sl_now_ms();
                 a->position_ns = page_sample_ns(s->sampled);
             }
-            if (station)
-                a->duration = 0;
-            else if (s->duration > 0)
-                a->duration = s->duration;
+            if (station || duration > 0) a->duration = duration;
             if (!old.ended && s->ended) a->auto_advance = true;
         }
     } else

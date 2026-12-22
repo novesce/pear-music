@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panels.h"
+#include "songinfo.h"
 #include "airplay2.h"
 #include "cast.h"
 #include "cast_wire.h"
@@ -9,9 +10,11 @@
 #include "a11y.h"
 #include "popover.h"
 #include "discord.h"
+#include "remote.h"
 #include "rpc.h"
 #include "scrobble.h"
 #include "studio.h"
+#include "sing.h"
 #include "gecko.h"
 #include "library.h"
 #include "room.h"
@@ -314,6 +317,11 @@ void panel_menu(struct app *a, enum sheet page) {
         COPY(c->hint, studio_status(a));
         button(a, ICON_CHECK, "Apply to Pear playback", STUDIO_SAVE, 0);
         option(a, ICON_SOUND, "Headphone scene", toggle(c->scene_draft), STUDIO_SCENE, 0);
+        // Sing applies at once, like the microphone beside the lyrics. Both
+        // rows are the Preferences switch and slider for vocal reduction.
+        option(a, ICON_MIC, "Sing (vocal reduction)", toggle(c->view.cider_vocal_cancel), STUDIO_SING, 0);
+        snprintf(label, sizeof label, "%d%%", c->view.cider_vocal_level);
+        option(a, ICON_MIC, "Vocal reduction level", label, STUDIO_SING_LEVEL, 0);
         button(a, ICON_SOUND, "Equalizer presets", OPEN, STUDIO_PRESETS);
         option(a, ICON_OPEN, "Stereo WAV effect", *c->draft_impulse ? "Loaded" : "Choose file", OPEN,
                STUDIO_WAVE);
@@ -395,7 +403,7 @@ void panel_menu(struct app *a, enum sheet page) {
         break;
     }
     case RPC_TOKEN_EDIT:
-        text_entry(a, "Local RPC Auth Token", "Optional Bearer/apptoken secret (empty disables auth)");
+        text_entry(a, "Change API token", "Paste a new token or leave blank to generate one");
         break;
     case PROXY_URL_EDIT:
         text_entry(a, "Proxy URL", "http://, https://, socks5:// or socks5h:// (empty for direct)");
@@ -485,9 +493,30 @@ void panel_menu(struct app *a, enum sheet page) {
         button(a, ICON_LEFT, "Cancel", OPEN, LYRIC_MENU);
         button(a, ICON_GLOBE, "Confirm and publish to LRCLIB", LYRIC_PUBLISH, 0);
         break;
+    case REMOTE_PANEL:
+    case REMOTE_ADDRESS:
+        remote_menu(a, page);
+        break;
     default:
         break;
     }
+}
+void sing_apply(struct app *a) {
+    if (studio_sing(a)) return;
+    a->controls->view.cider_vocal_cancel = false;
+    if (a->guest) COPY(a->status, "Vocal reduction needs an audio session.");
+}
+void sing_toggle(struct app *a) {
+    preferences_action(a, PR_CO_VOCAL_CANCEL);
+}
+bool sing_nudge(struct app *a, int step) {
+    struct controls *c = a->controls;
+    if (c->sheet != STUDIO || c->cursor < 0 || c->cursor >= c->count ||
+        c->items[c->cursor].op != STUDIO_SING_LEVEL) return false;
+    int n = c->view.cider_vocal_level + step;
+    c->view.cider_vocal_level = n < 0 ? 0 : n > 100 ? 100 : n;
+    c->changed = true;
+    return true;
 }
 static void after_edit(struct app *a, enum sheet sheet, int index) {
     int top = a->controls->top;
@@ -716,6 +745,14 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         c->scene_draft = !c->scene_draft;
         after_edit(a, origin, index);
         break;
+    case STUDIO_SING:
+        sing_toggle(a);
+        after_edit(a, origin, index);
+        break;
+    case STUDIO_SING_LEVEL:
+        // The slider sets it; Left and Right step it from the keyboard.
+        after_edit(a, origin, index);
+        break;
     case STUDIO_PICK:
         c->band = x;
         open_menu(a, STUDIO_BAND);
@@ -735,7 +772,7 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         break;
     case STUDIO_OFF:
         c->impulse[0] = c->draft_impulse[0] = 0;
-        c->scene = c->scene_draft = false;
+        c->scene = c->scene_draft = c->view.cider_vocal_cancel = false;
         memset(c->bands, 0, sizeof c->bands);
         memset(c->draft_bands, 0, sizeof c->draft_bands);
         a->local.automix.apple = false;
@@ -832,14 +869,11 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
                             : "Sign in to Apple Music to add to library");
         break;
     case CREATE_STATION:
-        if (song_id(c->target.id) && !c->target.video && !c->target.path) {
-            COPY(a->query, c->target.artist[0] ? c->target.artist : c->target.name);
-            catalog_show(a, c->target.id, CATALOG_ARTIST_OF);
-            snprintf(a->status, sizeof a->status, "Opened artist mix for %s",
-                     c->target.artist[0] ? c->target.artist : c->target.name);
-        } else {
-            COPY(a->status, "Select an Apple Music song to start a station");
-        }
+        if (x) {
+            const struct songinfo *s = songinfo_cached(c->target.id);
+            if (s) player_station(a, s->artist_id, *s->artist_name ? s->artist_name : s->artist);
+        } else if (!c->target.video && !c->target.path && !*c->target.collection)
+            player_station(a, c->target.id, c->target.name);
         break;
     case SC_OAUTH_LOGIN:
         if (scrobble_oauth_start(a, x))
@@ -961,6 +995,16 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         open_menu(a, LYRIC_MENU);
         break;
     }
+    case REMOTE_API:
+    case REMOTE_TOGGLE:
+    case REMOTE_LISTEN:
+    case REMOTE_PICK:
+    case REMOTE_NEW_CODE:
+    case REMOTE_FORGET:
+    case REMOTE_COPY:
+    case REMOTE_COPY_MCP:
+        remote_choose(a, choice, index);
+        break;
     }
 }
 

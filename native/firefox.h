@@ -15,11 +15,14 @@ struct ff_state {
     char message[160], favorite_id[24];
     bool favorite_on, favorite_neutral;
     char radio_title[240], radio_artist[192], radio_id[24], radio_art[768];
+    char radio_album[192];
+    bool seeded; // A station with a skippable MusicKit queue of songs.
     char motion_url[768], motion_poster[768];
     unsigned favorite_seq, favorite_result;
     int favorite_rating; // -1=suggest less, 0=none, 1=favorite
     int bitrate; // kbps of the AAC stream, when MusicKit reports it
     bool spatial; // the song plays as Apple's headphone mix of its Dolby Atmos master
+    double loudness; // LKFS Apple's stream states for the playing song, kept until the next one's; 0 if none
 };
 
 // Construction never starts a child. Only sign-in and explicit videos need a visible player.
@@ -45,12 +48,17 @@ bool firefox_playlist_add(struct firefox *, const char *playlist_id, json_t *son
 bool firefox_playlist_rename(struct firefox *, const char *playlist_id, const char *new_name);
 bool firefox_playlist_remove(struct firefox *, const char *playlist_id, const char *track_id);
 bool firefox_playlist_reorder(struct firefox *, const char *playlist_id, json_t *songs);
+bool firefox_song_details(struct firefox *, const char *id, void (*done)(void *, json_t *), void *opaque);
 bool firefox_variants(struct firefox *, const char *id, void (*done)(void *, json_t *), void *opaque);
 // Apple's TTML lyrics for a catalog song: {ttml} or NULL. words asks for
 // word-by-word timing; otherwise lines.
 bool firefox_lyrics(struct firefox *, const char *id, bool words, void (*done)(void *, json_t *), void *opaque);
 // Cider-compatible Apple Music editorial hubs: "home", "new", "radio", or "concerts".
 bool firefox_editorial(struct firefox *, const char *hub, void (*done)(void *, json_t *), void *opaque);
+// Apple Music's part of an album or artist page (Pages.js): kind is "artist"
+// or "album". The data is borrowed for the callback; NULL on failure.
+bool firefox_page(struct firefox *, const char *kind, const char *id, void (*done)(void *, json_t *),
+                  void *opaque);
 bool firefox_login(struct firefox *);
 void firefox_control(struct firefox *, const char *command, double value);
 // Session.js projects a 50-song page with data and optional next fields.

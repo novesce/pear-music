@@ -149,6 +149,34 @@ Use Apple Library's Favorite Songs collection for an online refresh.
 
 ## Music tools
 
+### Artist and album pages
+
+Open a track’s menu and choose **Song details** for credits, tempo and key
+where Apple supplies them. **Start station from song** uses that track as
+the seed. Artist pages also offer **Start station**.
+
+On an artist or album, choose **Edit page**. Drag the handles or use the
+arrows to reorder sections. Switch on the sections you want, choose a row
+or grid for releases and set how many top songs to show. **Done** keeps
+one layout for all artists and a separate one for albums. **Reset** restores
+the original track list layout.
+
+### Widget board and full-screen player
+
+In **Music tools**, choose **Widget board → Edit widgets** to show or hide
+Up next, Quick controls, Recently played and Favorites. Choose **Full-screen
+player** in Music tools to use the current window or a connected display.
+The full-screen view shares playback and the queue with the main window.
+
+### Replay
+
+Open **History → Replay** or **Listening stats → Replay**. Choose a month,
+a year or all time. Set a daily or weekly listening goal and export a PNG
+to share. Replay records listening time locally when you finish a song or
+move on. It starts with plays from this version. Older history entries lack
+the dates and listening times Replay needs. Guest mode and turning off
+listening history pause recording.
+
 ### Cider plugins · Ctrl+Alt+X
 
 1. Choose **Import plugin or commands**. Paste an absolute path to a
@@ -188,6 +216,12 @@ impulse up to four seconds long in place of EQ. The worker processes
 Pear's own output at 48 kHz on a temporary PipeWire route.
 Local Atmos requires the separate pear-atmos helper for unprotected files.
 
+Use the microphone button in lyrics to toggle **Sing**. Adjust its strength
+in Audio Studio. It reduces centered sound in the vocal range, which can also
+affect centered instruments. It needs PipeWire Pulse. **Sound Check** uses
+loudness data from Apple Music when available. A track without a loudness
+measurement plays at its original level.
+
 ### Dolby Atmos from Apple Music
 
 Firefox can't decode Atmos itself, so Apple Music songs with a Dolby Atmos
@@ -200,12 +234,28 @@ Audio Studio pauses for these songs, which are already rendered for
 headphones, and resumes after them. Turn the mix off with **Dolby Atmos
 as headphone mix** under Preferences › Audio. The change applies from the
 next song.
+
+### Synced lyrics and timing
+
 **Ctrl+Shift+Y** opens synced lyrics. **Ctrl+Shift+U** opens immersive lyrics.
-Pear loads adjacent local LRC files and cached lyrics. For Apple Music,
-import an LRC or choose **Find timed lyrics on LRCLIB** to share song
-metadata after approval. The player doesn't retrieve Apple's own lyrics.
+Pear loads adjacent LRC files, cached lyrics and available Apple Music lyrics.
+Choose **Find timed lyrics on LRCLIB** for another source. The renderer uses
+HarfBuzz and FriBidi to keep marks and joined letters together during timed
+highlighting. Install libthai for dictionary breaks in Thai titles and lyrics.
+Without it, Pear can wrap at syllable and grapheme boundaries.
 Select a timed line to seek on a track with a known duration. Use
-**Ctrl+Alt+Y** to edit or shift the timestamps and save a copy.
+**Ctrl+Alt+Y** to open the lyrics menu.
+
+In Preferences, enable **Show translated lyrics** to use translations from
+Apple when available. **Dual-language lyrics display** keeps the original
+above the translation. **Romanization** lets you put the pronunciation
+below the original or in its place.
+
+Choose **Synced lyrics → Edit timestamps**. Drag a line on the timeline or
+use the arrow keys. Press **T** for tap sync, then press **Space** at the
+start of each line. **Backspace** moves back one line. **Save LRC as…**
+writes the original lyrics and available word timing to a new file.
+Apple’s translation and pronunciation layers stay separate from that export.
 
 ### Google Cast and listening rooms
 
@@ -221,6 +271,112 @@ an address. Only share the invitation on a trusted network. Traffic is
 unencrypted. Guests can request songs. The host verifies them against the
 public Apple catalog and approves or declines them. Remote playback
 controls are off by default on a LAN. The invitation expires after two hours.
+
+### Remote control
+
+Open **Preferences → Integrations & desktop → Remote control**. The three
+switches work independently. Pear remembers the local API switch. Network
+sharing always starts off.
+
+#### Claude Code and Claude Desktop
+
+Turn on **AI apps and scripts**. In Claude Code, use **Copy Claude Code
+setup command** in Pear and run it in your terminal. The command contains
+only the executable path and options. A source build looks like this.
+
+```sh
+claude mcp add --scope user pear -- /absolute/path/to/native/build/pear-native --mcp
+```
+
+For Claude Desktop, merge the following entry into the existing MCP server
+configuration and restart the client. Replace the example path with the
+absolute path to the native executable on the same Linux machine.
+
+```json
+{
+  "mcpServers": {
+    "pear": {
+      "command": "/absolute/path/to/native/build/pear-native",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+The stdio bridge answers initialization, ping and tool discovery even when
+Pear is closed. Calls require a running player with its local API enabled.
+The bridge and Pear check each other's Linux user ID on a local Unix socket.
+The bridge reads the token for each call. Run it with the same data directory
+as Pear. If the bridge is unavailable, check for another player instance.
+
+Try asking for the current song or queue. The tools are `now_playing`,
+`queue_list`, `play`, `pause`, `next`, `previous`, `seek` (seconds),
+`set_volume` (0 to 1), `playback_control`, `search` and `search_and_play`.
+The last tool starts playback when catalog results arrive. Catalog searches
+require an online player.
+
+#### Local HTTP clients
+
+The opt-in API listens on `127.0.0.1:10767`. Pear generates a private
+`api-token` file (mode 0600) in `$XDG_DATA_HOME/pear-music`, normally
+`~/.local/share/pear-music`. Use the file's single line as a Bearer token or
+`apptoken` header. Keep it out of URLs, shell arguments, logs and shared
+configuration. Only grant access to trusted apps. The token authorizes
+playback and management endpoints. Public health and discovery responses
+do not authorize control.
+
+For Claude Code over HTTP, use the following MCP configuration with
+`PEAR_API_TOKEN` supplied privately to the client by your environment.
+Keep the placeholder in the file. Choose either this transport or stdio.
+
+```json
+{
+  "mcpServers": {
+    "pear": {
+      "type": "http",
+      "url": "http://127.0.0.1:10767/api/v2/mcp",
+      "headers": { "Authorization": "Bearer ${PEAR_API_TOKEN}" }
+    }
+  }
+}
+```
+
+Send one JSON-RPC message per POST with a Content-Length. Notifications
+receive HTTP 202. There is no GET stream. REST playback uses
+`/api/v1/playback/*`, and `/ws` accepts credentials in the upgrade headers.
+Socket.IO also accepts the token in its namespace connect packet.
+Cross-origin browser access and query-string credentials are disabled.
+
+Use **Change token** in Integrations to paste a new secret or confirm an
+empty field to generate one. Rotation invalidates subscriptions and replaces
+the private file. Update any clients holding the old token. The stdio
+bridge picks up the change automatically. Settings exports omit the token
+and API switch.
+
+#### Phone remote
+
+1. Turn on **Phone remote** and choose a private address on a trusted
+   network shared with your phone. Keep the Remote control panel open.
+2. Open the displayed HTTPS link on the phone. Pear creates a temporary
+   self-signed certificate for this sharing session. Before proceeding,
+   compare the certificate's full SHA-256 fingerprint with both halves in
+   Pear, in order. Stop if they differ or the browser cannot show it.
+   The fingerprint changes when you stop all sharing and start again.
+3. Enter the six-digit code on the phone. A code lasts five minutes and
+   changes after each pairing. **New pairing code** replaces it. Five
+   failed attempts lock pairing for the rest of the minute. Twenty failures
+   replace the code.
+4. Use the phone to pause, resume, skip, seek or adjust volume. Up to four
+   phones can pair. Each session is bound to the phone's address and expires
+   after 30 minutes of inactivity. The browser keeps its key in tab session
+   storage when available. **Forget paired phones** or switching off
+   **Phone remote** revokes all phone sessions.
+
+**Share now listening** makes the current title, artist, album, artwork
+and progress visible at `/now` to anyone on the selected network without
+pairing. Artwork may load from Apple's image servers. This page cannot
+control playback. Turn both switches off to close the LAN listener. The
+phone service never accepts the desktop API token or serves the desktop API.
 
 ### Not yet available
 

@@ -92,6 +92,7 @@ static const char *const loops[] = {"None", "Playlist", "Track"};
 static struct state state_of(const struct app *a) {
     const struct list *view = &a->tabs[a->tabs[QUEUE].n ? QUEUE : a->page];
     bool live = a->have_song && !strncmp(a->current.id, "ra.", 3);
+    bool seeded = live && a->ff && firefox_state(a->ff)->seeded;
     return (struct state){
         .song = a->have_song,
         .playing = a->playing,
@@ -99,8 +100,8 @@ static struct state state_of(const struct app *a) {
                                  !view->songs[view->selected].collection[0] &&
                                  (view->songs[view->selected].path || (a->ff && !a->offline))),
         .seek = a->have_song && !a->pending && !live && !a->local.second[0] && usec(a->duration) > 0,
-        .next = queue_step(a, 1, false) >= 0,
-        .previous = queue_step(a, -1, false) >= 0,
+        .next = seeded || queue_step(a, 1, false) >= 0,
+        .previous = seeded || queue_step(a, -1, false) >= 0,
         .shuffle = a->shuffle,
         .repeat = a->repeat,
         .volume = a->volume,
@@ -267,7 +268,7 @@ void media_publish(struct media *m) {
     const struct song *song = &m->a->current;
     const struct ff_state *ff = firefox_state(m->a->ff);
     const char *radio =
-        ff && now.playing && !strncmp(song->id, "ra.", 3) && *ff->radio_title ? ff->radio_id : "";
+        ff && (now.playing || ff->seeded) && !strncmp(song->id, "ra.", 3) && *ff->radio_title ? ff->radio_id : "";
     bool change =
         now.song != old.song ||
         (now.song && (song->path != m->current.path || strcmp(song->id, m->current.id) ||

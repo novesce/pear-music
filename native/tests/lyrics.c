@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "lyrics.h"
 #include "firefox.h"
+#include "lyric_language.h"
+#include "lyric_timeline.h"
+#include "controls.h"
 #include <assert.h>
 #include <dirent.h>
 #include <limits.h>
@@ -22,6 +25,17 @@ bool firefox_lyrics(struct firefox *f, const char *id, bool words, void (*done)(
     return false;
 }
 static struct app a;
+// The timeline uses the real lyric store and a deterministic player.
+static struct controls controls;
+bool player_seekable(const struct app *app) { return app->have_song; }
+void lyrics_ui_seek(struct app *app, double seconds) { app->position = seconds; }
+void player_action(struct app *app, enum action op, double value)
+{
+    if (op == PLAY) app->playing = !app->playing;
+    else assert(op == SEEK && fabs(value * app->duration - app->position) < .001);
+}
+void open_menu(struct app *app, enum sheet sheet) { app->controls->sheet = sheet; }
+
 static unsigned request;
 static bool fake_get(struct app *app, const char *url, int kind, unsigned version)
 {
@@ -73,6 +87,31 @@ static void online(void)
     assert(lyrics_shift(&a, 550) && lyrics_time(&a, 2) == 6.35);
     assert(!lyrics_lookup(&a, fake_get) && strstr(a.status, "Export"));
 }
+// The system locale picks the language of Apple's translations.
+static void language_tags(void)
+{
+    static const struct { const char *all, *lang, *list, *tag; } cases[] = {
+        {"", "pt_BR.UTF-8", "", "pt-BR"},     {"", "de_DE@euro", "", "de-DE"},
+        {"ja_JP.UTF-8", "fr_FR.UTF-8", "", "ja-JP"}, {"", "C.UTF-8", "fr", "en"},
+        {"", "POSIX", "", "en"},              {"", "", "", "en"},
+        {"", "es_419.UTF-8", "", "es-419"},   {"", "en_GB.UTF-8", "th:en", "th"},
+        {"", "fil_PH", "", "fil-PH"},         {"", "en_US'x", "", "en"},
+        {"", "x", "", "en"},                  {"", "sr_RS@latin", "", "sr-RS"},
+        {"", "zh_TW.Big5", "zh_TW", "zh-TW"}, {"", "ko_kr", "", "en"}};
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        setenv("LC_ALL", cases[i].all, 1);
+        unsetenv("LC_MESSAGES");
+        setenv("LANG", cases[i].lang, 1);
+        setenv("LANGUAGE", cases[i].list, 1);
+        char tag[LYRIC_LANGUAGE];
+        lyric_language(tag);
+        if (strcmp(tag, cases[i].tag)) fprintf(stderr, "case %zu: %s\n", i, tag);
+        assert(!strcmp(tag, cases[i].tag));
+    }
+    unsetenv("LANGUAGE");
+    unsetenv("LANG");
+    setenv("LC_ALL", "C", 1);
+}
 static void pump(uint64_t expected)
 {
     uint64_t tag;
@@ -115,6 +154,8 @@ static void word_timing(const char *dir)
     assert(lyrics_words(&a, 0, true, &w) == 2 && w[0].at == 0 && w[0].len == 5 && w[0].space && w[1].at == 6 && w[1].len == 2);
     assert(!lyrics_opposite(&a, 0) && lyrics_opposite(&a, 1));
     assert(strstr(lyrics_credit(&a), "Written by Ada Pear, Bo Quince"));
+    assert(lyrics_ripple(&a, 0, 2) && lyrics_end(&a, 0) == 3.7 && lyrics_time(&a, 1) == 4.5);
+    assert(lyrics_words(&a, 0, true, &w) == 2 && w[0].ms == 2900 && w[1].end == 3600);
     assert(lyrics_load(&a, lrc));
     pump(LRC_READ);
     assert(lyrics_count(&a) == 2 && !strcmp(lyrics_text(&a, 0), "Soft blue hum"));
@@ -181,6 +222,9 @@ static void word_timing(const char *dir)
     assert(!strcmp(lyrics_romanized(&a, 1, false), "arigatou shashin koohii"));
     assert(!strcmp(lyrics_romanized(&a, 2, false), "Privet shchedryy"));
     assert(!strcmp(lyrics_romanized(&a, 3, false), "Kalimera"));
+    assert(lyrics_retime(&a, 0, .75));
+    assert(lyrics_romanized_words(&a, 0, false, &w) == 3 && w[0].ms == 750 && w[2].end == 2750);
+    assert(lyrics_edit(&a, 1, "しゃしん") && !strcmp(lyrics_romanized(&a, 1, false), "shashin"));
     assert(!unlink(attml));
 
     // TTML <transliterations>, <translations>, inline x-roman/x-translation, and itunes:timing modes.
@@ -226,6 +270,141 @@ static bool fake_lp_get(struct app *app, const char *url, int kind, unsigned ver
     request = version;
     return true;
 }
+// Apple's localized TTML, shaped as /syllable-lyrics answers with
+// extend=ttmlLocalizations: a translation and a timed transliteration per
+// line key in the head. The words are made up.
+static void apple_localizations(const char *dir)
+{
+    char path[160], plain[160];
+    snprintf(path, sizeof path, "%s/localized.ttml", dir);
+    snprintf(plain, sizeof plain, "%s/unlocalized.ttml", dir);
+    static const char ns[] = "xmlns=\"http://www.w3.org/ns/ttml\"";
+    char doc[4096];
+    snprintf(doc, sizeof doc,
+             "<tt %s xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" itunes:timing=\"Word\" xml:lang=\"ko\">"
+             "<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/>"
+             "<iTunesMetadata xmlns=\"http://music.apple.com/lyric-ttml-internal\" leadingSilence=\"0.5\">"
+             "<translations><translation type=\"subtitle\" xml:lang=\"en-US\">"
+             "<text for=\"L1\">Paper boats</text><text for=\"L2\">Drift &amp; spin</text></translation></translations>"
+             "<songwriters><songwriter>Ida Plum</songwriter></songwriters>"
+             "<transliterations><transliteration xml:lang=\"ko-Latn\">"
+             "<text for=\"L1\"><span begin=\"1.0\" end=\"1.4\" %s>jong</span><span begin=\"1.4\" end=\"2.0\" %s>ibae</span></text>"
+             "<text for=\"L2\"><span begin=\"3\" end=\"4\" %s>bing</span></text>"
+             "</transliteration></transliterations></iTunesMetadata></metadata></head>"
+             "<body><div>"
+             "<p begin=\"1.0\" end=\"2.0\" itunes:key=\"L1\" ttm:agent=\"v1\"><span begin=\"1.0\" end=\"1.4\">qa</span>"
+             "<span begin=\"1.4\" end=\"2.0\">ze</span></p>"
+             "<p begin=\"3\" end=\"4\" itunes:key=\"L2\" ttm:agent=\"v1\"><span begin=\"3\" end=\"4\">vo</span></p>"
+             "<p begin=\"5\" end=\"6\" itunes:key=\"L3\" ttm:agent=\"v1\"><span begin=\"5\" end=\"6\">lu</span></p>"
+             "</div></body></tt>",
+             ns, ns, ns, ns);
+    put(path, doc);
+    assert(lyrics_load(&a, path));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 3 && lyrics_mode(&a) == LYRIC_SYLLABLE);
+    assert(!strcmp(lyrics_text(&a, 0), "qaze") && !strcmp(lyrics_translation(&a, 0), "Paper boats"));
+    assert(!strcmp(lyrics_translation(&a, 1), "Drift & spin") && !*lyrics_translation(&a, 2));
+    const struct lyric_word *w;
+    assert(!strcmp(lyrics_romanized(&a, 0, false), "jongibae"));
+    assert(lyrics_romanized_words(&a, 0, false, &w) == 2 && w[0].ms == 1000 && w[1].ms == 1400 && w[1].end == 2000);
+    assert(!strcmp(lyrics_romanized(&a, 1, false), "bing") && !*lyrics_romanized(&a, 2, false));
+    assert(strstr(lyrics_credit(&a), "Ida Plum"));
+    // Editing a line keeps the other lines' translations and transliterations.
+    assert(lyrics_edit(&a, 2, "lu la"));
+    assert(!strcmp(lyrics_translation(&a, 0), "Paper boats") && !strcmp(lyrics_translation(&a, 1), "Drift & spin"));
+    assert(!strcmp(lyrics_romanized(&a, 0, false), "jongibae") && !strcmp(lyrics_romanized(&a, 1, false), "bing"));
+    assert(lyrics_romanized_words(&a, 0, false, &w) == 2 && w[0].ms == 1000);
+    assert(lyrics_edit(&a, 0, "qa ze"));
+    assert(!*lyrics_translation(&a, 0) && !*lyrics_romanized(&a, 0, false));
+    assert(!strcmp(lyrics_translation(&a, 1), "Drift & spin") && !strcmp(lyrics_text(&a, 2), "lu la"));
+    // Without localizations, as the line route answers, nothing extra shows.
+    put(plain, "<tt xmlns=\"http://www.w3.org/ns/ttml\" itunes:timing=\"Line\"><head><metadata><iTunesMetadata>"
+               "<translations/></iTunesMetadata></metadata></head><body><div>"
+               "<p begin=\"1\" end=\"2\" itunes:key=\"L1\">qaze</p></div></body></tt>");
+    assert(lyrics_load(&a, plain));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 1 && !*lyrics_translation(&a, 0) && !*lyrics_romanized(&a, 0, false));
+    assert(!unlink(path) && !unlink(plain));
+}
+static void timeline(const char *dir)
+{
+    char source[160], saved[160];
+    snprintf(source, sizeof source, "%s/timeline.ttml", dir);
+    snprintf(saved, sizeof saved, "%s/timeline.lrc", dir);
+    put(source, "<tt itunes:timing=\"Word\"><body><div>"
+                "<p begin=\"1\" end=\"2\"><span begin=\"1\" end=\"2\">Moss</span>"
+                "<span ttm:role=\"x-roman\"><span begin=\"1\" end=\"2\" ttm:role=\"x-roman\">mos</span></span>"
+                "<span ttm:role=\"x-translation\">Foam</span></p>"
+                "<p begin=\"5\" end=\"6\">Slate</p><p begin=\"8\" end=\"9\">Quartz</p></div></body></tt>");
+    assert(lyrics_load(&a, source));
+    pump(LRC_READ);
+    a.controls = &controls;
+    a.duration = 20;
+    a.position = 2;
+    lyric_timeline_open(&a);
+    struct lyric_timeline *t = lyric_timeline();
+    t->strip_w = 1000;
+    lyric_timeline_press(&a, 0, 50);
+    lyric_timeline_move(&a, 102);
+    assert(t->drag_to == 2 && lyrics_time(&a, 0) == 1); // preview snaps to playhead
+    lyric_timeline_release(&a, true);
+    const struct lyric_word *w;
+    assert(lyrics_time(&a, 0) == 2 && lyrics_end(&a, 0) == 3);
+    assert(lyrics_words(&a, 0, false, &w) == 1 && w[0].ms == 2000 && w[0].end == 3000);
+    assert(lyrics_romanized_words(&a, 0, false, &w) == 1 && w[0].ms == 2000 && w[0].end == 3000);
+    assert(!strcmp(lyrics_translation(&a, 0), "Foam"));
+    lyric_timeline_press(&a, 1, 250);
+    lyric_timeline_move(&a, 900);
+    assert(t->drag_to == 7.95);
+    lyric_timeline_move(&a, 0);
+    assert(t->drag_to == 2.05);
+    assert(lyric_timeline_key(&a, XKB_KEY_Escape, 0));
+    lyric_timeline_release(&a, true);
+    assert(lyrics_time(&a, 1) == 5);
+    assert(lyric_timeline_key(&a, XKB_KEY_Right, 2) && lyrics_time(&a, 1) == 5.01);
+    assert(lyric_timeline_key(&a, XKB_KEY_t, 0) && t->tapping && t->next == 1);
+    assert(lyric_timeline_key(&a, XKB_KEY_space, 0) && a.playing && t->next == 1);
+    a.position = 1;
+    assert(!lyric_timeline_tap(&a) && t->next == 1); // cannot cross earlier line
+    a.position = 5.25;
+    assert(lyric_timeline_key(&a, XKB_KEY_space, 0) && t->next == 2);
+    assert(lyrics_time(&a, 1) == 5.25 && lyrics_time(&a, 2) == 8);
+    assert(lyric_timeline_key(&a, XKB_KEY_BackSpace, 0) && t->next == 1 && a.position == 2.25);
+    a.position_ns = 0;
+    a.position = 8.25;
+    lyric_timeline_tool(&a, TIMELINE_TO_PLAYHEAD);
+    assert(lyrics_time(&a, 1) == 8.25 && lyrics_time(&a, 2) == 11 && t->next == 2);
+    a.position = 10;
+    assert(lyric_timeline_tap(&a) && !t->tapping);
+    assert(lyric_timeline_key(&a, XKB_KEY_s, 1) && controls.sheet == LYRIC_SAVE);
+    assert(!lyrics_save(&a, source) && lyrics_save(&a, saved));
+    pump(LRC_WRITE);
+    assert(lyrics_load(&a, saved));
+    pump(LRC_READ);
+    assert(lyrics_count(&a) == 3 && lyrics_time(&a, 1) == 8.25 && lyrics_time(&a, 2) == 10);
+    assert(lyrics_words(&a, 0, false, &w) == 1 && w[0].ms == 2000 && w[0].end == 3000);
+    lyric_timeline_press(&a, 0, 100);
+    lyric_timeline_move(&a, 200);
+    ++a.play_count;
+    lyric_timeline_release(&a, true);
+    assert(lyrics_time(&a, 0) == 2);
+
+    assert(!unlink(source));
+    put(source, "<tt itunes:timing=\"None\"><body><p>Pin</p><p>Dot</p></body></tt>");
+    assert(lyrics_load(&a, source));
+    pump(LRC_READ);
+    lyric_timeline_open(&a);
+    lyric_timeline_tool(&a, TIMELINE_TAP);
+    assert(t->tapping && lyrics_time(&a, 0) < 0 && lyrics_mode(&a) == LYRIC_STATIC);
+    a.position = 4;
+    assert(lyric_timeline_tap(&a) && lyrics_time(&a, 0) == 4 && lyrics_time(&a, 1) == 12);
+    a.position = 6;
+    assert(lyric_timeline_tap(&a) && lyrics_time(&a, 1) == 6 && !t->tapping);
+    assert(!unlink(source) && !unlink(saved));
+    a.playing = false;
+    a.controls = NULL;
+}
+
 static void lyricsplus_upgrade(const char *dir)
 {
     char line_ttml[160], folder[160];
@@ -367,10 +546,12 @@ static bool any_lp_get(struct app *app, const char *url, int kind, unsigned vers
 // and a LyricsPlus copy once kept as Apple's is dropped.
 static void lyricsplus_check(const char *dir)
 {
-    char lines[160], lp_copy[256], apple_copy[256], body[1024], legacy[4096];
+    char lines[160], lp_copy[256], apple_copy[256], unlocalized[256], body[1024], legacy[4096];
     snprintf(lines, sizeof lines, "%s/harbor.ttml", dir);
     snprintf(lp_copy, sizeof lp_copy, "%s/lyrics/18c4419eec42d8a96f647782349cdf2e3c4191f1d3a6fc2d2e71405ce341a64a.ttml", dir);
-    snprintf(apple_copy, sizeof apple_copy, "%s/lyrics/2a7018bf8f09d8f654e51884d24ba32d726fecaa9304c1fee47c5ad4895926c0.ttml", dir);
+    // Apple's copy is kept per song and language ("apple/1900000001/en").
+    snprintf(apple_copy, sizeof apple_copy, "%s/lyrics/782719bf9ea3c3c745ab35c03072d4fc89ee64b08a1c8063324e78a9887d8d20.ttml", dir);
+    snprintf(unlocalized, sizeof unlocalized, "%s/lyrics/2a7018bf8f09d8f654e51884d24ba32d726fecaa9304c1fee47c5ad4895926c0.ttml", dir);
     size_t n = (size_t)snprintf(body, sizeof body, "<?xml version=\"1.0\"?><tt xmlns=\"http://www.w3.org/ns/ttml\""
                                                    " itunes:timing=\"Line\"><body><div>");
     for (int i = 0; i < 4; ++i) {
@@ -385,7 +566,19 @@ static void lyricsplus_check(const char *dir)
     a.have_song = true;
     a.current = song;
     a.duration = 60;
+    // Offline, a localized copy wins. An older build's copy is the fallback.
+    a.offline = true;
+    put(unlocalized, "<tt><body><p begin=\"1\"><span begin=\"1\" end=\"2\">Old copy</span></p></body></tt>");
+    put(apple_copy, "<tt><body><p begin=\"1\">Localized</p></body></tt>");
     lyrics_track(&a);
+    pump(LRC_READ);
+    assert(!strcmp(lyrics_text(&a, 0), "Localized"));
+    assert(!unlink(apple_copy));
+    lyrics_reload(&a);
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_SYLLABLE && !strcmp(lyrics_text(&a, 0), "Old copy"));
+    assert(!unlink(unlocalized));
+    a.offline = false;
     assert(lyrics_load(&a, lines));
     pump(LRC_READ);
     assert(lyrics_mode(&a) == LYRIC_LINE && lyrics_count(&a) == 4);
@@ -556,6 +749,8 @@ static void community_lyrics_tests(const char *dir)
 
 int main(void)
 {
+    setenv("LC_ALL", "C", 1); // kept Apple copies are named for English
+    language_tags();
     char dir[] = "/tmp/pear-native-lyrics-XXXXXX";
     assert(mkdtemp(dir));
     char local[128], sidecar[128], bad[128], exported[128], cache[160], folder[128];
@@ -615,6 +810,8 @@ int main(void)
     assert(!lyrics_lookup(&a, fake_get));
     online();
     word_timing(dir);
+    apple_localizations(dir);
+    timeline(dir);
     lyricsplus_upgrade(dir);
     lyricsplus_check(dir);
     community_lyrics_tests(dir);

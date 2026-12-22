@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <xkbcommon/xkbcommon.h>
 #include "cider_options_gen.h"
+#include "page_layout.h"
 
 struct app;
 struct hit;
@@ -26,6 +27,7 @@ struct preferences {
     bool no_atmos; // Dolby Atmos songs in stereo instead of Apple's headphone mix
     int start_page, last_page; // a START_* choice; the page open when Pear closed
     unsigned hidden_places;    // sidebar items turned off, one bit per place
+    unsigned hidden_widgets;
     unsigned sidebar_collapsed; // collapsible Cider sidebar sections (bit 0=Apple Music, 1=Library, 2=Playlists)
     int lyric_glow, lyric_lift; // percent; 50 is the default strength
     int anchors[9];             // scroll offsets of the sections the bar jumps to
@@ -43,7 +45,7 @@ struct preferences {
     json_t *song_offsets; // { "<song_key>": offset_ms }
     // Cider parity integrations (PR_CIDER = 970..1099).
     bool close_to_tray, notify_tracks, inhibit_idle, rpc_enabled;
-    char rpc_token[128], proxy_url[256];
+    char proxy_url[256];
     char discord_client_id[32];
     int discord_mode; // 0=Track/Artist, 1=Artist/Track, 2=Track/Album
     bool discord_no_timestamps, discord_buttons;
@@ -58,6 +60,7 @@ struct preferences {
     char filter[96];
     json_t *profiles, *desktop_profiles;
     CIDER_OPT_FIELDS
+    struct page_layout page_layouts[PAGE_KINDS]; // Edit page on artist and album pages
 };
 enum preference_id {
     PR_GLASS,
@@ -211,6 +214,7 @@ enum {
     PR_A11Y_BRIDGE,
     PR_CHECK_UPDATES,
     PR_UPDATE_CHANNEL,
+    PR_REMOTE_CONTROL,
     PR_CIDER_END = 1100
 };
 // Full Liquid Glass optics & recipes (1100..1139).

@@ -5,6 +5,7 @@
 #include "controls.h"
 #include "queue.h"
 #include "firefox.h"
+#include "pages.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <curl/curl.h>
@@ -447,8 +448,9 @@ void catalog_open(struct app *a, const char *route, const char *title) {
 // no account: a song's id gives its album and artist ids, and those give
 // the album's tracks or the artist's songs and albums.
 enum { STEP_RESOLVE_ALBUM, STEP_RESOLVE_ARTIST, STEP_ALBUM_SONGS, STEP_ARTIST_SONGS, STEP_ARTIST_ALBUMS,
-       STEP_AUTO_RESOLVE, STEP_AUTO_SONGS };
+       STEP_ARTIST_VIDEOS, STEP_AUTO_RESOLVE, STEP_AUTO_SONGS };
 static bool lookup(struct app *a, const char *id, const char *entity, int limit, int step) {
+    if (a->offline) return false;
     char url[256];
     if (entity)
         snprintf(url, sizeof url, "https://itunes.apple.com/lookup?id=%s&entity=%s&limit=%d&country=%s", id,
@@ -520,7 +522,9 @@ void catalog_show(struct app *a, const char *id, int how) {
     a->catalog_title[0] = a->catalog_artist[0] = a->catalog_year[0] = 0;
     bool artist = how == CATALOG_ARTIST_OF || how == CATALOG_ARTIST_ID;
     a->catalog_mode = artist;
-    if (artist && how == CATALOG_ARTIST_ID) COPY(a->catalog_artist_id, copy);
+    pages_open(a, artist);
+    a->catalog_artist_id[0] = 0;
+    if (how == CATALOG_ARTIST_ID) COPY(a->catalog_artist_id, copy);
     static const int steps[] = {STEP_RESOLVE_ALBUM, STEP_RESOLVE_ARTIST, STEP_ALBUM_SONGS, STEP_ARTIST_SONGS};
     bool ok = how >= CATALOG_ALBUM_ID ? lookup(a, copy, "song", artist ? 30 : 200, steps[how])
                                       : lookup(a, copy, NULL, 0, steps[how]);
@@ -534,16 +538,27 @@ static void id_of(char out[24], const json_t *item, const char *field) {
     else
         out[0] = 0;
 }
+static void lookup_results(struct app *, int step, json_t *items);
 void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, size_t len) {
     int step = (int)(version % 8);
     if (version / 8 != (step >= STEP_AUTO_RESOLVE ? a->autoplay_ticket : a->catalog_ticket)) return;
     a->dirty = true;
     if (step < STEP_AUTO_RESOLVE) a->catalog_pending = false;
     json_t *root = len ? json_loadb((const char *)data, len, JSON_REJECT_DUPLICATES, NULL) : NULL;
-    json_t *items = get(root, "results"), *first = json_array_get(items, 0);
+    lookup_results(a, step, get(root, "results"));
+    json_decref(root);
+}
+static void lookup_results(struct app *a, int step, json_t *items) {
+    json_t *first = json_array_get(items, 0);
     if (!json_is_object(first)) {
-        if (step != STEP_ARTIST_ALBUMS) COPY(a->status, "Not found in the Apple catalog for this region.");
-        json_decref(root);
+        // An artist without albums or videos is no error: the page says so.
+        if (step == STEP_ARTIST_ALBUMS) {
+            pages_albums(a, NULL);
+            if (a->catalog_mode) lookup(a, a->catalog_artist_id, "musicVideo", 50, STEP_ARTIST_VIDEOS);
+        } else if (step == STEP_ARTIST_VIDEOS)
+            pages_videos(a, NULL);
+        else
+            COPY(a->status, "Not found in the Apple catalog for this region.");
         return;
     }
     char id[24];
@@ -579,8 +594,9 @@ void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, 
         }
         a->status[0] = 0;
         if (!l->n) COPY(a->status, "No playable songs in the Apple catalog for this region.");
-        if (step == STEP_ARTIST_SONGS && *a->catalog_artist_id)
-            lookup(a, a->catalog_artist_id, "album", 40, STEP_ARTIST_ALBUMS);
+        if (step == STEP_ALBUM_SONGS) pages_album(a, first);
+        // Both pages list the artist's albums: the artist's own, or more by them.
+        if (*a->catalog_artist_id) lookup(a, a->catalog_artist_id, "album", 100, STEP_ARTIST_ALBUMS);
         break;
     case STEP_AUTO_RESOLVE:
         id_of(id, first, "artistId");
@@ -602,9 +618,32 @@ void catalog_lookup(struct app *a, unsigned version, const unsigned char *data, 
             snprintf(s->artist, sizeof s->artist, "%.4s", str(v, "releaseDate"));
             if (*s->id && *s->name) a->catalog_albums_n++;
         }
+        pages_albums(a, items);
+        if (a->catalog_mode) lookup(a, a->catalog_artist_id, "musicVideo", 50, STEP_ARTIST_VIDEOS);
+        break;
+    case STEP_ARTIST_VIDEOS:
+        pages_videos(a, items);
         break;
     }
-    json_decref(root);
+}
+
+// Feed offscreen fixtures through the same parsers as live catalog replies.
+// The first result is the artist or album, followed by its song rows.
+bool pages_snapshot(struct app *a, json_t *fixture) {
+    const char *kind = str(fixture, "kind");
+    bool artist = !strcmp(kind, "artist");
+    if (!a->guest || !a->offline || (!artist && strcmp(kind, "album"))) return false;
+    a->page = CATALOG;
+    a->catalog_mode = artist;
+    a->catalog_ticket++;
+    pages_open(a, artist);
+    if (!a->pages) return false;
+    lookup_results(a, artist ? STEP_ARTIST_SONGS : STEP_ALBUM_SONGS, get(fixture, "results"));
+    lookup_results(a, STEP_ARTIST_ALBUMS, get(fixture, "albums"));
+    if (artist) pages_videos(a, get(fixture, "videos"));
+    pages_extras(a, get(fixture, "extras"));
+    page_layouts_read(a->controls->view.page_layouts, fixture);
+    return *a->catalog_title != 0;
 }
 bool catalog_expand(struct app *a, int i) {
     if (a->page != LIBRARY || i < 0 || i >= a->tabs[LIBRARY].n) return false;
@@ -917,6 +956,9 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
         return;
     }
     bool search = request == -2 || request == -3;
+    // Consume one-shot autoplay even when the catalog returns no results.
+    bool start = request == -2 && version && a->play_first;
+    if (start) a->play_first = false;
     if (version) {
         if (search)
             a->load_search = false;
@@ -962,8 +1004,7 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
     if (version) COPY(a->status, l->n ? "" : "No matching tracks");
     json_decref(root);
     // --play starts the best match once the search is in.
-    if (search && version && a->play_first && a->page == SEARCH && l->n) {
-        a->play_first = false;
+    if (start && a->page == SEARCH && l->n) {
         player_select(a, 0);
     }
 }

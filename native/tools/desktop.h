@@ -52,7 +52,7 @@ static const struct { const char *name, *shortcut; unsigned mods, key; } shortcu
     [CMD_ROOM] = {"Listening room", "Ctrl+Shift+R", 3, XKB_KEY_r},
     [CMD_API] = {"Set up Apple Music API", "Ctrl+Shift+K", 3, XKB_KEY_k},
     [CMD_SAVEPLAYLIST] = {"Create or update Apple playlist", "Ctrl+Shift+N", 3, XKB_KEY_n},
-    [CMD_DETAILS] = {"Audio details", "Ctrl+I", 1, XKB_KEY_i},
+    [CMD_DETAILS] = {"Song details", "Ctrl+I", 1, XKB_KEY_i},
     [CMD_TOGGLE] = {"Play or pause", "Space", 0, XKB_KEY_space},
     [CMD_NEXT] = {"Next song", "Ctrl+Right", 1, XKB_KEY_Right},
     [CMD_PREVIOUS] = {"Previous song", "Ctrl+Left", 1, XKB_KEY_Left},

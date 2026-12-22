@@ -24,8 +24,14 @@ struct studio {
     pid_t pid;
     char sink[48];
     bool routed, active, track, monitor, waiting, save;
+    int sing; // the vocal reduction level the worker has
     struct studio_command candidate;
 };
+// Sing is the vocal reduction switch and level from Preferences.
+static int sing_level(const struct controls *c) {
+    int level = c->view.cider_vocal_level;
+    return !c->view.cider_vocal_cancel ? 0 : level < 0 ? 0 : level > 100 ? 100 : level;
+}
 const char *studio_status(const struct app *a) {
     return !a->studio              ? "Choose an effect, then apply to listen."
            : !a->studio->routed    ? "Preparing the private audio route…"
@@ -128,27 +134,40 @@ static void commit(struct controls *c, const struct studio_command *cmd) {
     c->scene = cmd->scene;
     c->changed = true;
 }
+static struct studio_command request(const struct app *a, bool save) {
+    const struct controls *c = a->controls;
+    struct mix_options m = a->local.automix;
+    struct studio_command cmd = {.op = CONFIGURE,
+                                 .apple = m.enabled && m.apple,
+                                 .scene = save ? c->scene_draft : c->scene,
+                                 .sing = sing_level(c)};
+    memcpy(cmd.bands, save ? c->draft_bands : c->bands, sizeof cmd.bands);
+    COPY(cmd.path, save ? c->draft_impulse : c->impulse);
+    return cmd;
+}
+// Whether anything besides Sing needs Studio.
+static bool effects(const struct studio_command *cmd) {
+    bool any = cmd->apple || cmd->scene || *cmd->path;
+    for (size_t i = 0; i < LEN(cmd->bands); i++)
+        any |= cmd->bands[i] != 0;
+    return any;
+}
 static bool configure(struct app *a, bool save) {
     if (a->guest) return false;
     struct controls *c = a->controls;
-    struct mix_options m = a->local.automix;
     if (a->studio && a->studio->waiting) {
         COPY(a->status, "Wait for the effect to finish loading.");
         return false;
     }
-    struct studio_command cmd = {
-        .op = CONFIGURE, .apple = m.enabled && m.apple, .scene = save ? c->scene_draft : c->scene};
-    memcpy(cmd.bands, save ? c->draft_bands : c->bands, sizeof cmd.bands);
-    COPY(cmd.path, save ? c->draft_impulse : c->impulse);
+    struct studio_command cmd = request(a, save);
     // Apple's headphone mix of a Dolby Atmos song is already rendered for
     // headphones: the scene sits out that song and comes back after it. The
-    // saved setting keeps the user's choice.
+    // saved setting keeps the user's choice. Sing keeps working there: a
+    // front-centre voice still reaches both ears alike.
     struct studio_command sent = cmd;
     c->scene_paused = studio_binaural(a);
     if (c->scene_paused) sent.scene = 0;
-    bool any = sent.apple || sent.scene || *sent.path;
-    for (size_t i = 0; i < LEN(sent.bands); i++)
-        any |= sent.bands[i] != 0;
+    bool any = effects(&sent) || c->view.cider_vocal_cancel;
     if (!any) {
         if (save) commit(c, &cmd);
         if (a->studio) {
@@ -162,6 +181,7 @@ static bool configure(struct app *a, bool save) {
         if (output_overridden(a) || cast_busy(a))
             return fail(a, "Stop casting, then apply Audio Studio again.");
         if (!launch(a)) return false;
+        a->studio->sing = sent.sing;
     }
     a->studio->waiting = true;
     a->studio->save = save;
@@ -173,6 +193,15 @@ bool studio_binaural(const struct app *a) {
     return f && f->spatial;
 }
 bool studio_sync(struct app *a) { return configure(a, false); }
+// The level reaches a running worker live from studio_update, so the
+// effects are not prepared again. The switch starts Studio when nothing else
+// has, and stops what only it kept.
+bool studio_sing(struct app *a) {
+    if (!a->studio) return studio_sync(a);
+    struct studio_command rest = request(a, false);
+    if (studio_binaural(a)) rest.scene = 0;
+    return a->controls->view.cider_vocal_cancel || effects(&rest) || studio_sync(a);
+}
 bool studio_apply(struct app *a) { return configure(a, true); }
 void pear_transition(struct app *a, int milliseconds, bool adaptive, int tempo, int loudness,
                      bool energy) {
@@ -193,6 +222,11 @@ void studio_update(struct app *a) {
         c->scene_paused = studio_binaural(a);
     }
     struct studio *s = a->studio;
+    // One message per pass at most, however fast a slider moves.
+    if (s && s->sing != sing_level(c)) {
+        if (!send_command(a, &(struct studio_command){.op = SING, .sing = sing_level(c)})) return;
+        s->sing = sing_level(c);
+    }
     if (!s || !s->routed) return;
     if (output_override_state(a) < 0) {
         fail(a, "Could not route Pear audio. Studio stopped.");
@@ -210,7 +244,9 @@ void studio_update(struct app *a) {
         if (!send_command(a, &(struct studio_command){.op = ACTIVE, .apple = active})) return;
         if (!active && !send_command(a, &(struct studio_command){.op = RESET_TRACK})) return;
     }
-    bool meter = (a->controls->sheet == STUDIO_SPECTRUM || cider_meter(a)) && active;
+    bool visualize = c->sheet == STUDIO_SPECTRUM || c->view.cider_bar_vis ||
+                     (c->sheet == IMMERSIVE && c->view.cider_imm_bg == 3);
+    bool meter = (visualize || cider_meter(a)) && active;
     if (!meter && s->monitor) cider_feed(a, NULL);
     if (s->monitor != meter) {
         s->monitor = meter;
@@ -234,7 +270,8 @@ bool studio_event(struct app *a, uint64_t tag, int result, bool more) {
     if (report.kind == LEVELS) {
         if (s->monitor) {
             cider_feed(a, report.levels);
-            if (a->controls->sheet == STUDIO_SPECTRUM) {
+            if (a->controls->sheet == STUDIO_SPECTRUM || a->controls->view.cider_bar_vis ||
+                (a->controls->sheet == IMMERSIVE && a->controls->view.cider_imm_bg == 3)) {
                 memcpy(a->controls->spectrum, report.levels, sizeof report.levels);
                 a->dirty = true;
             }

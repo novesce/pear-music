@@ -13,7 +13,8 @@ enum desktop_pick_kind {
     PICK_MUSIC_FOLDER,
     PICK_LYRICS_FILE,
     PICK_SETTINGS_IMPORT,
-    PICK_SETTINGS_EXPORT
+    PICK_SETTINGS_EXPORT,
+    PICK_REPLAY_CARD
 };
 
 struct desktop *desktop_open(struct app *a);

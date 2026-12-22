@@ -126,14 +126,19 @@ See the [upstream MIT license and copyright notices](third_party/Kapple-Music/LI
 Pear uses the Apple Music API to [add songs to favorites](https://developer.apple.com/documentation/applemusicapi/add-resource-to-favorites)
 and checks the catalog’s `inFavorites` flag for the selected song.
 
-## Cider v4.1.0 Feature Parity & Desktop Integrations
+## Listening tools and desktop integrations
 
-Pear Music implements native, open-source equivalents of Cider v4.1.0's local and desktop features:
-
+- [Synced lyrics](native/README.md#synced-lyrics-and-timing) support pronunciation, translations, tap sync and a draggable timeline.
+- [Artist and album pages](native/README.md#artist-and-album-pages) let you choose and reorder sections. Open a song’s menu for credits, key, tempo and stations.
+- [Replay](native/README.md#replay) tracks listening on this computer, with monthly and yearly summaries, goals and PNG export.
+- [Music tools](native/README.md#widget-board-and-full-screen-player) includes a customizable widget board and a full-screen player for another display.
 - **System tray (`StatusNotifierItem` + `dbusmenu`)**: play/pause, next, previous, show/hide, quit, track tooltip, embedded PNG icon, and opt-in **Close to system tray**.
-- **XDG Desktop integration**: track-change OS notifications (`org.freedesktop.Notifications`, replaces previous notification ID), idle inhibitor while playing with a 10 s pause grace (`org.freedesktop.ScreenSaver`), dark/light OS color-scheme tracking (`org.freedesktop.portal.Settings`), and async native file/folder picker (`org.freedesktop.portal.FileChooser`).
+- **XDG Desktop integration**: track-change OS notifications (`org.freedesktop.Notifications`, replaces previous notification ID, skipped while Pear's window has focus), idle inhibitor while playing with a 10 s pause grace (`org.freedesktop.ScreenSaver`), dark/light OS color-scheme tracking (`org.freedesktop.portal.Settings`), and async native file/folder picker (`org.freedesktop.portal.FileChooser`).
+- **Sound Check** uses the measured loudness in the Apple Music stream header. Audio normalization defaults to −14 LUFS. Choose −16, −14 or −11 LUFS in Preferences. Gain stays between −12 and +6 dB, never exceeding full player volume. Songs without metadata keep their original level.
+- **Sing** reduces centered vocals in stereo music. Use the microphone in lyrics or open Audio Studio to adjust the strength. This also affects other sounds in the center of the voice range. It needs PipeWire Pulse and adds about 21 ms of processing delay while active.
 - **Deep links & single-instance forwarding**: `pear://`, `cider://`, `music://`, `itms://`, `itmss://`, `itunes://`, and `https://music.apple.com/...` URLs via `desktop/pear-music.desktop`, MPRIS `OpenUri`/`Raise`, and `org.pear.Music` D-Bus forwarding.
-- **Loopback control API (`127.0.0.1:10767`, opt-in)**: Cider-compatible REST v1/v2 (`/healthcheck`, `/_/config/info`, `/device/ip`, `/api/v1/playback/*`, `/api/v1/diagnostics`), RFC 6455 WebSocket (`/ws`), and MCP JSON-RPC 2.0 (`/api/v2/mcp`) with optional Bearer/`apptoken` authentication.
+- **Loopback control API (`127.0.0.1:10767`, opt-in)**: Cider-compatible REST v1/v2 (`/healthcheck`, `/_/config/info`, `/device/ip`, `/api/v1/playback/*`, `/api/v1/diagnostics`), RFC 6455 WebSocket (`/ws`), and MCP JSON-RPC 2.0 (`/api/v2/mcp`) with mandatory Bearer or `apptoken` authentication for control. See [Remote control](native/README.md#remote-control) for Claude Code, Claude Desktop and the stdio bridge.
+- **Phone remote and now listening** share a private network address over HTTPS. Turn on phone pairing and read-only sharing independently in [Preferences](native/README.md#phone-remote). Both start off.
 - **Scrobbling**: Last.fm, Libre.fm, Maloja, and **ListenBrainz** (`playing_now` and `single`), plus loopback browser OAuth callback listener (`/callback/:provider/:nonce`) with CSRF navigation guard and 5-minute TTL.
 - **Discord Rich Presence customization**: custom Client ID override, Track/Artist, Artist/Track, or Track/Album display modes, timestamp toggle, and opt-in RPC buttons.
 - **Proxy support**: HTTP/HTTPS/SOCKS5 proxy URL applied to remote requests in `net.c`, `download.c`, and `scrobble.c` while keeping loopback (`127.0.0.1`), Firefox BiDi, and local Cast direct.

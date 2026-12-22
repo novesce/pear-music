@@ -16,7 +16,7 @@ static char route_name[176];
 static unsigned requested_offset;
 static void (*callback)(void *, json_t *);
 static const unsigned char chart[] = "{\"feed\":{\"results\":[{\"id\":\"31\",\"name\":\"Test\"}]}}";
-static char dir[] = "/tmp/pear-chart-XXXXXX";
+static char dir[PATH_MAX];
 
 bool apple_api_fetch(struct app *app, const char *url, int request, unsigned version) {
     assert(app == &a && request == -1 && version && strstr(url, "/us/music/"));
@@ -202,6 +202,8 @@ static void favorite_flags(void) {
     assert(favorites->n == 1 && favorites->songs[0].local_favorite);
 }
 int main(void) {
+    const char *tmp = getenv("TMPDIR");
+    assert(snprintf(dir, sizeof dir, "%s/pear-chart-XXXXXX", tmp && *tmp == '/' ? tmp : "/tmp") < PATH_MAX);
     assert(mkdtemp(dir) && !chdir(dir));
     const char *path = "native-top-us.json";
     start(DISCOVER);
@@ -239,6 +241,10 @@ int main(void) {
     finish();
     assert(access(path,F_OK) && !unlink("top-us.json"));
     assert(!rmdir(dir));
+    a.page = SEARCH;
+    a.play_first = true;
+    received(&a, -2, 1, (const unsigned char *)"{\"results\":[]}", 14);
+    assert(!a.play_first && !a.tabs[SEARCH].n);
     collections();
     favorite_flags();
     puts("Favorite collections, editable playlists, sparse scans and playlist fallback passed.");

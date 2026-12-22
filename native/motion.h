@@ -142,8 +142,7 @@ static inline float motion_switch(struct motion *m, int id, bool on) {
 static inline bool motion_target(struct hit h) {
     // The time bar has hover motion but no pressed highlight (see timeline).
     return h.w > 0 && h.h > 0 && h.action != NO_ACTION && h.action != TITLEBAR &&
-           h.action != PANEL_BLOCK && h.action != VOLUME &&
-           h.action != GAIN_SLIDER && h.action != PREF_SLIDER && h.h <= 66;
+           h.action != PANEL_BLOCK && (h.action == SEEK || !action_drags(h.action)) && h.h <= 66;
 }
 
 static inline bool motion_same(struct hit h, enum action action, int data, int x, int y) {

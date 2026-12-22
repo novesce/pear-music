@@ -3,6 +3,7 @@
 // storage lives in the worker and is allocated before rendering any blocks.
 #include "app.h"
 #include "studio_dsp.h"
+#include "sing.h"
 #include <complex.h>
 #include <math.h>
 #include <fcntl.h>
@@ -32,6 +33,7 @@ struct processor {
     int fade, cursor, samples;
     float taps[256], history[512];
     bin scratch[N], analysis[WINDOW];
+    struct sing sing;
 };
 extern const float pear_kemar[11][256][2];
 static void scene_init(struct processor *p) {
@@ -99,6 +101,7 @@ static void fft(bin *x, int n, bool inverse) {
         for (int i = 0; i < n; i++)
             x[i] /= n;
 }
+void studio_fft(bin *x, int n, bool inverse) { fft(x, n, inverse); }
 static void design(const int8_t gains[10], frame *ir) {
     bin x[EQ];
     double max = -9;
@@ -309,6 +312,7 @@ struct processor *processor_new(void) {
         return NULL;
     }
     scene_init(p);
+    sing_init(&p->sing);
     return p;
 }
 static void release_ir(struct response *r) {
@@ -341,6 +345,7 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
             if (c->bands[i] < -9 || c->bands[i] > 9) return false;
             eq |= c->bands[i] != 0;
         }
+        if (c->sing > 100) return false;
         if (*c->path) {
             if (c->path[PATH_MAX - 1] || !(next = wave(c->path))) return false;
         } else if (eq) {
@@ -352,6 +357,9 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
         p->ir = next;
         p->scene = c->scene;
         p->apple = c->apple;
+        // A worker starts with it. Later changes arrive as SING, which
+        // processor_adopt leaves to the live processor.
+        sing_set(&p->sing, c->sing);
         mix_request(p->mix, MIX_DIRECT, 0, 0, MIX_DEFAULTS);
         return true;
     }
@@ -363,6 +371,7 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
     }
     case RESET_TRACK:
         mix_request(p->mix, MIX_DIRECT, 0, 0, MIX_DEFAULTS);
+        sing_reset(&p->sing);
         p->cursor = p->fade = 0;
         memset(p->history, 0, sizeof p->history);
         if (p->ir) {
@@ -377,6 +386,10 @@ bool processor_command(struct processor *p, const struct studio_command *c) {
     case MONITOR:
         p->monitor = c->meter;
         p->samples = 0;
+        return true;
+    case SING:
+        if (c->sing > 100) return false;
+        sing_set(&p->sing, c->sing);
         return true;
     default:
         return false;
@@ -404,6 +417,8 @@ bool processor_run(struct processor *p, frame data[BLOCK], struct studio_report 
             ready = true;
         }
     }
+    // Sing reads the stereo image before anything widens or reverberates it.
+    sing_run(&p->sing, data);
     if (p->apple) mix_render(p->mix, data, NULL, data, BLOCK);
     if ((p->track && p->scene) || p->fade)
         for (int i = 0; i < BLOCK; i++)

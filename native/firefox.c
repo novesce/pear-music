@@ -4,8 +4,10 @@
 // ordered. One library read and one verified heart can overlap playback.
 #include "firefox.h"
 #include "app.h"
+#include "level.h"
 #include "output.h"
 #include "spicy_lyrics.h"
+#include "lyric_language.h"
 #include "sys.h"
 #include <curl/curl.h>
 #include <errno.h>
@@ -28,7 +30,9 @@
 #include <time.h>
 #include <unistd.h>
 
-extern const char js_MusicKit[], js_Session[], js_Favorite[], js_Transport[], js_HiddenMedia[], js_Spatial[];
+extern const char js_MusicKit[], js_Session[], js_SongInfo[], js_Favorite[], js_Transport[], js_HiddenMedia[], js_Spatial[];
+extern const char js_Loudness[];
+extern const char js_Pages[];
 
 enum tag { CHILD = 1000, LOG, IO, CLOCK, PREFS, READ_CLOCK, HEART_CLOCK, LAST_TAG };
 enum step {
@@ -40,6 +44,7 @@ enum step {
     VIEWPORT,
     GUARD,
     SPATIAL,
+    LOUDNESS,
     SUBSCRIBE,
     HOME,
     KIT,
@@ -54,7 +59,10 @@ enum step {
     STANDBY,
     CLOSING
 };
-enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, PLAYLIST_RENAME, PLAYLIST_REMOVE, PLAYLIST_REORDER, FORMATS, LYRICS, EDITORIAL };
+enum request { NONE, SONGS, SAVE, PLAYLIST, APPEND, PLAYLIST_RENAME, PLAYLIST_REMOVE, PLAYLIST_REORDER, FORMATS, LYRICS, EDITORIAL, SONG_INFO, PAGE };
+static bool background_read(enum request kind) {
+    return kind == SONGS || kind == FORMATS || kind == LYRICS || kind == EDITORIAL || kind == SONG_INFO || kind == PAGE;
+}
 struct firefox {
     struct area storage;
     struct ring *ring;
@@ -720,8 +728,7 @@ static bool yield_read(struct firefox *f) {
         if (f->song[0] || (f->request != NONE && !f->read_seq)) return tick(f);
         return standby(f);
     }
-    if ((!f->song[0] && !heart_waiting(f)) || f->step != REQUEST ||
-        (f->request != SONGS && f->request != FORMATS && f->request != LYRICS && f->request != EDITORIAL))
+    if ((!f->song[0] && !heart_waiting(f)) || f->step != REQUEST || !background_read(f->request))
         return true;
     if (!ring_timeout(f->ring, 15000, READ_CLOCK, false)) return true;
     f->read_seq = f->seq;
@@ -766,10 +773,22 @@ static bool request(struct firefox *f) {
     else if (f->request == PLAYLIST_REORDER)
         n = snprintf(code, sizeof code, "%s('PUT','/v1/me/library/playlists/%s/tracks',%s)", js_Session,
                      f->route, f->body);
+    else if (f->request == SONG_INFO)
+        n = snprintf(code, sizeof code, "%s('%s','%s')", js_SongInfo,
+                     country(f->region) ? f->region : f->market, f->favorite);
     else if (f->request == FORMATS)
         n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs?ids=%s&extend=audioVariants')",
                      js_Session, f->market, f->favorite);
-    else if (f->request == LYRICS)
+    else if (f->request == LYRICS && !strcmp(f->route, "syllable-lyrics")) {
+        // Word timing comes with translations into the system's language
+        // and Latin transliterations. Apple's line route ignores both.
+        char language[LYRIC_LANGUAGE];
+        lyric_language(language);
+        n = snprintf(code, sizeof code,
+                     "%s('GET','/v1/catalog/%s/songs/%s/%s?extend=ttmlLocalizations&l%%5Blyrics%%5D=%s"
+                     "&l%%5Bscript%%5D=en-Latn')",
+                     js_Session, f->market, f->favorite, f->route, language);
+    } else if (f->request == LYRICS)
         n = snprintf(code, sizeof code, "%s('GET','/v1/catalog/%s/songs/%s/%s')", js_Session, f->market,
                      f->favorite, f->route);
     else if (f->request == EDITORIAL) {
@@ -780,7 +799,9 @@ static bool request(struct firefox *f) {
                                                          : NULL;
         if (!ep) return false;
         n = snprintf(code, sizeof code, "%s('GET','%s')", js_Session, ep);
-    } else
+    } else if (f->request == PAGE)
+        n = snprintf(code, sizeof code, "%s('%s','%s','%s')", js_Pages, f->market, f->route, f->favorite);
+    else
         return false;
     if (n < 0 || (size_t)n >= sizeof code) return false;
     return eval(f, REQUEST, code, false) && yield_read(f);
@@ -819,6 +840,12 @@ static bool tick(struct firefox *f) {
         return eval(f, ACTION, video_cmd, false);
     }
     if (f->action[0]) {
+        if (f->station && (f->state.seeded || !strcmp(f->action, "next") || !strcmp(f->action, "previous"))) {
+            char code[128];
+            snprintf(code, sizeof code, "globalThis.pearKit?.controlStation(%u,'%s')", f->serial, f->action);
+            f->action[0] = 0;
+            return eval(f, ACTION, code, false);
+        }
         if (f->station) {
             f->action[0] = 0;
             if (f->state.playing) return eval(f, ACTION, "globalThis.pearKit?.stopStation()", false);
@@ -838,8 +865,7 @@ static bool tick(struct firefox *f) {
     // A paginated library callback can enqueue the next GET synchronously.
     // Hand control back to the song first. Never cancel or replay writes.
     if (f->state.authorized && f->request != NONE && !f->read_seq && !f->login &&
-        !((f->request == SONGS || f->request == FORMATS || f->request == LYRICS || f->request == EDITORIAL) &&
-          f->song[0] && f->state.pending))
+        !(background_read(f->request) && f->song[0] && f->state.pending))
         return request(f);
     return media(f);
 }
@@ -928,6 +954,10 @@ static bool check_session(struct firefox *f, json_t *status) {
     json_int_t rate = json_integer_value(json_object_get(status, "bitrate"));
     f->state.bitrate = rate == 64 || rate == 256 ? (int)rate : 0;
     f->state.spatial = !f->video && json_is_true(json_object_get(status, "spatial"));
+    // A queued item can briefly report the previous song's metadata.
+    double lkfs = level_parse(text(json_object_get(status, "loudness"), "track"));
+    bool current = f->station || !strcmp(f->song, text(status, "catalogId"));
+    f->state.loudness = current && !f->video && isfinite(lkfs) ? lkfs : 0;
     if (f->motion_covers && !f->video) {
         const char *mv = text(status, "motionVideo");
         const char *mp = text(status, "motionPoster");
@@ -943,8 +973,10 @@ static bool check_session(struct firefox *f, json_t *status) {
         COPY(f->state.radio_title, text(song, "title"));
         COPY(f->state.radio_artist, text(song, "artist"));
         COPY(f->state.radio_art, text(song, "artwork"));
+        COPY(f->state.radio_album, text(song, "album"));
         const char *id = text(song, "id");
         COPY(f->state.radio_id, numeric(id) ? id : "");
+        f->state.seeded = yes(status, "seeded") && numeric(id) && !strcmp(id, text(status, "catalogId"));
     }
     if (f->blocked) {
         fail(f, "Apple Music blocked playback. Choose the song again.");
@@ -1091,8 +1123,8 @@ static bool evaluated(struct firefox *f, json_t *value) {
         return media(f);
     case REQUEST: {
         bool ok = yes(value, "ok");
-        if (f->request == LYRICS)
-            ; // Many songs have no timed lyrics: nothing to report.
+        if (f->request == LYRICS || f->request == PAGE)
+            ; // Many songs have no timed lyrics, many pages no notes: nothing to report.
         else if (!ok)
             message(f, "Apple Music could not complete this request");
         else if (f->request == SONGS)
@@ -1219,6 +1251,11 @@ static bool reply(struct firefox *f, json_t *message_in) {
             f, SPATIAL, "script.addPreloadScript",
             json_pack("{s:[s],s:s}", "contexts", f->context, "functionDeclaration", js_Spatial));
     case SPATIAL:
+        // Each song's stated loudness, copied as MusicKit loads it.
+        return call(
+            f, LOUDNESS, "script.addPreloadScript",
+            json_pack("{s:[s],s:s}", "contexts", f->context, "functionDeclaration", js_Loudness));
+    case LOUDNESS:
         return subscribe(f);
     case SUBSCRIBE:
         f->signals = success;
@@ -1495,7 +1532,10 @@ void firefox_control(struct firefox *f, const char *command, double value) {
         f->speed = value;
     else if (!strcmp(command, "volume"))
         f->volume = fmax(0, fmin(value, 1));
-    else if (!strcmp(command, "seek")) {
+    else if (!strcmp(command, "next") || !strcmp(command, "previous")) {
+        if (!f->station || !f->state.seeded || !f->song[0] || f->state.pending) return;
+        strcpy(f->action, command);
+    } else if (!strcmp(command, "seek")) {
         if (!f->song[0] || f->station || value < 0 || value >= 1000000) return;
         f->seek = value;
         strcpy(f->action, "seek");
@@ -1546,6 +1586,14 @@ bool firefox_collection(struct firefox *f, const char *route, unsigned offset,
     f->offset = offset;
     return ensure(f, false);
 }
+bool firefox_song_details(struct firefox *f, const char *id, void (*done)(void *, json_t *), void *opaque) {
+    if (!f || !done || f->request != NONE || !numeric(id) || f->login) return false;
+    strcpy(f->favorite, id);
+    f->request = SONG_INFO;
+    f->done = done;
+    f->opaque = opaque;
+    return ensure(f, false);
+}
 bool firefox_variants(struct firefox *f, const char *id, void (*done)(void *, json_t *), void *opaque) {
     if (!f || !done || f->request != NONE || !numeric(id)) return false;
     strcpy(f->favorite, id);
@@ -1570,6 +1618,19 @@ bool firefox_editorial(struct firefox *f, const char *hub, void (*done)(void *, 
         return false;
     strcpy(f->route, hub);
     f->request = EDITORIAL;
+    f->done = done;
+    f->opaque = opaque;
+    return ensure(f, false);
+}
+// What an album or artist page shows beyond the public catalog: Pages.js.
+bool firefox_page(struct firefox *f, const char *kind, const char *id, void (*done)(void *, json_t *),
+                  void *opaque) {
+    if (!f || !done || f->request != NONE || !numeric(id) || f->login || !kind ||
+        (strcmp(kind, "artist") && strcmp(kind, "album")))
+        return false;
+    strcpy(f->favorite, id);
+    strcpy(f->route, kind);
+    f->request = PAGE;
     f->done = done;
     f->opaque = opaque;
     return ensure(f, false);

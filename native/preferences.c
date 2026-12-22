@@ -8,6 +8,7 @@
 #include "updater.h"
 #include "rpc.h"
 #include "studio.h"
+#include "sing.h"
 #include "firefox.h"
 #include "scroll.h"
 #include "lyrics.h"
@@ -179,6 +180,7 @@ void preferences_defaults(struct app *a) {
     p->volume_step = 5;
     p->early_ms = 250;
     p->motion_covers = true;
+    page_layouts_read(p->page_layouts, NULL);
     a->diffusion = 50;
     optics_defaults(p);
     cider_options_defaults(p);
@@ -212,7 +214,14 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         p->inhibit_idle = json_is_true(json_object_get(j, "inhibitIdle"));
         p->rpc_enabled = json_is_true(json_object_get(j, "rpcEnabled"));
         const char *tok = json_string_value(json_object_get(j, "rpcToken"));
-        if (tok) COPY(p->rpc_token, tok);
+        // Older versions kept the secret in the settings file. A rotated
+        // token in the private file always wins over a stale copy here.
+        if (tok && *tok && !a->guest && !a->native_test) {
+            char saved[RPC_TOKEN_MAX];
+            if (rpc_token_read(a->root, saved) || rpc_token_save(a->root, tok))
+                a->controls->changed = true;
+            else p->rpc_enabled = false;
+        }
         const char *prx = json_string_value(json_object_get(j, "proxyUrl"));
         if (prx && pear_proxy_valid(prx)) COPY(p->proxy_url, prx);
         const char *cid = json_string_value(json_object_get(j, "discordClientId"));
@@ -245,6 +254,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         if (reg && community_registry_url_valid(reg)) COPY(p->catalog_registry_url, reg);
         const char *hook = json_string_value(json_object_get(j, "widgetWebhookUrl"));
         if (hook && community_webhook_url_valid(hook)) COPY(p->widget_webhook_url, hook);
+        page_layouts_read(p->page_layouts, j);
     }
     p->compact = json_is_true(json_object_get(j, "compact"));
     p->hide_hero = json_is_false(json_object_get(j, "showHero"));
@@ -260,6 +270,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->start_page = number(j, "startPage", 0, START_COUNT - 1, 0);
     p->last_page = number(j, "lastPage", 0, PAGES - 1, DISCOVER);
     p->hidden_places = (unsigned)number(j, "hiddenSidebarItems", 0, 255, 0);
+    p->hidden_widgets = (unsigned)number(j, "hiddenWidgets", 0, 15, 0);
     p->sidebar_collapsed = (unsigned)number(j, "collapsedSidebarSections", 0, 7, 0);
     p->lyric_glow = number(j, "lyricGlow", 0, 100, 50);
     p->lyric_lift = number(j, "lyricLift", 0, 100, 50);
@@ -383,6 +394,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("startPage", p->start_page);
     NUM("lastPage", a->page == PREFS_PAGE || a->page == SEARCH || a->page == CATALOG ? p->last_page : (int)a->page);
     NUM("hiddenSidebarItems", (int)p->hidden_places);
+    NUM("hiddenWidgets", (int)p->hidden_widgets);
     NUM("collapsedSidebarSections", (int)p->sidebar_collapsed);
     NUM("lyricGlow", p->lyric_glow);
     NUM("lyricLift", p->lyric_lift);
@@ -434,7 +446,6 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "notifyTracks", json_boolean(p->notify_tracks));
     json_object_set_new(j, "inhibitIdle", json_boolean(p->inhibit_idle));
     json_object_set_new(j, "rpcEnabled", json_boolean(p->rpc_enabled));
-    json_object_set_new(j, "rpcToken", json_string(p->rpc_token));
     json_object_set_new(j, "proxyUrl", json_string(p->proxy_url));
     json_object_set_new(j, "discordClientId", json_string(p->discord_client_id));
     json_object_set_new(j, "discordMode", json_integer(p->discord_mode));
@@ -453,6 +464,7 @@ void preferences_write(struct app *a, json_t *j) {
     if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
     if (p->song_offsets) json_object_set(j, "songOffsets", p->song_offsets);
+    page_layouts_write(p->page_layouts, j);
 }
 static const char *song_offset_key(const struct app *a) {
     if (!a || !a->have_song) return NULL;
@@ -725,7 +737,8 @@ int start_page(const struct app *a) {
     if (p->start_page == START_LAST) {
         int last = p->last_page;
         return last == DISCOVER || last == TOP || last == LIBRARY || last == FAVORITES || last == HISTORY ||
-                       last == FILES || last == RADIO || last == VIDEOS || last == QUEUE || last == PLAYLISTS
+                       last == FILES || last == RADIO || last == VIDEOS || last == QUEUE || last == PLAYLISTS ||
+                       last == WIDGET_BOARD
                    ? last
                    : -1;
     }
@@ -822,10 +835,14 @@ static void cider_action(struct app *a, int id) {
         c->changed = true;
         break;
     case PR_RPC_SERVER:
-        p->rpc_enabled = !p->rpc_enabled;
-        c->changed = true;
-        COPY(a->status, p->rpc_enabled ? "Restart Pear or apply to start RPC on 127.0.0.1:10767"
-                                       : "Local RPC disabled (takes effect on restart)");
+        if (rpc_enable(a, !p->rpc_enabled)) {
+            p->rpc_enabled = rpc_running(a->rpc);
+            c->changed = true;
+            COPY(a->status, p->rpc_enabled ? "Control API on for this computer" : "Control API off");
+        } else COPY(a->status, "Could not start the API. Check port 10767 and data folder permissions.");
+        break;
+    case PR_REMOTE_CONTROL:
+        open_menu(a, REMOTE_PANEL);
         break;
     case PR_RPC_TOKEN:
         open_menu(a, RPC_TOKEN_EDIT);
@@ -909,7 +926,11 @@ void preferences_action(struct app *a, int id) {
                 static const double rates[4] = {0.75, 1.0, 1.25, 1.5};
                 a->speed = p->cider_speed_enable ? rates[clamp(p->cider_speed_rate, 0, 3)] : 1.0;
             }
+            // Sound Check changes the player volume of the playing song.
+            if (id == PR_CO_NORM || (id >= PR_CO_NORM_LUFS && id < PR_CO_NORM_LUFS + 3))
+                player_action(a, VOLUME, a->volume);
             if (id < PR_CO_TAB || id >= PR_CO_TAB + CIDER_OPT_TABS) c->changed = true;
+            if (id == PR_CO_VOCAL_CANCEL) sing_apply(a);
         }
         return;
     }
