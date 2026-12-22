@@ -43,6 +43,7 @@ int main(void) {
 
     // 2. Verify non-mutating filter & sort across all Cider sort columns
     struct list l = {0};
+    assert(list_reserve(&l, CAP));
     l.songs[l.n++] = make_song("1", "Weathergirl", "FLAVOR FOLEY", "CARDIAC CONTREPOINT", "2024-08-19", "Pop", 258, true, false);
     l.songs[l.n++] = make_song("2", "Final Escape", "Saster", "Final Escape", "2023-04-20", "Rock", 317, true, false);
     l.songs[l.n++] = make_song("3", "BUTCHER VANITY", "FLAVOR FOLEY", "CARDIAC CONTREPOINT", "2024-03-29", "Pop", 187, true, true);

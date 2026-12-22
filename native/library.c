@@ -12,7 +12,7 @@
 
 // Native edits never write the Avalonia library, which contains independent
 // queue, favorites and synchronization metadata. Snapshot its playlists once.
-enum { MAX_LISTS = 64, MAX_ENTRIES = 2000, MAX_NAME = 128, SNAPSHOT = 16 * MIB };
+enum { MAX_LISTS = 64, MAX_ENTRIES = LIST_MAX, MAX_NAME = 128, SNAPSHOT = 128 * MIB };
 struct native_library {
     struct area arena;
     int lock, active;
@@ -111,7 +111,7 @@ static bool valid(struct native_library *lib) {
     size_t entries = 0;
     struct song s;
     json_t *q = json_object_get(db, "queue");
-    if (q && (!json_is_array(q) || json_array_size(q) > CAP)) return false;
+    if (q && (!json_is_array(q) || json_array_size(q) > LIST_MAX)) return false;
     for (size_t i = 0; i < json_array_size(q); ++i)
         if (!decode(lib, json_array_get(q, i), &s)) return false;
     for (size_t i = 0; i <= json_array_size(p); i++) {
@@ -121,7 +121,7 @@ static bool valid(struct native_library *lib) {
             if (!valid_name(text(list, "name"))) return false;
             array = json_object_get(list, "tracks");
             entries += json_array_size(array);
-            if (!json_is_array(array) || json_array_size(array) > CAP || entries > MAX_ENTRIES)
+            if (!json_is_array(array) || entries > MAX_ENTRIES)
                 return false;
         }
         for (size_t j = 0; j < json_array_size(array); ++j)
@@ -149,7 +149,12 @@ static void show(struct app *a, int index) {
     lib->active = index;
     l->first = l->selected = l->n = 0;
     json_t *array = tracks(a, index);
-    for (size_t i = 0; i < json_array_size(array) && l->n < CAP; ++i)
+    if (!list_reserve(l, json_array_size(array))) {
+        lib->active = -1;
+        report(a, "Not enough memory for this playlist.");
+        return;
+    }
+    for (size_t i = 0; i < json_array_size(array); ++i)
         if (restore_song(a, json_array_get(array, i), l->songs + l->n)) l->n++;
     a->dirty = true;
 }
@@ -159,11 +164,16 @@ static void restore_queue(struct app *a) {
     struct list *q = a->tabs + QUEUE;
     json_t *stored = json_object_get(lib->db, "queue");
     if (q->n) return;
-    for (size_t i = 0; i < json_array_size(stored) && q->n < CAP; ++i) {
+    if (!queue_reserve(a, json_array_size(stored))) {
+        report(a, "Not enough memory to restore the queue.");
+        lib->disabled = true;
+        return;
+    }
+    for (size_t i = 0; i < json_array_size(stored); ++i) {
         if (!restore_song(a, json_array_get(stored, i), q->songs + q->n)) continue;
         a->queued[q->n] = json_is_true(json_object_get(json_array_get(stored, i), "afterList"))
                               ? Q_AFTER : Q_REQUEST;
-        a->queue_order[q->n] = (uint16_t)q->n;
+        a->queue_order[q->n] = q->n;
         ++q->n;
     }
     if (q->n) a->dirty = true;
@@ -202,7 +212,12 @@ static void restore_favorites(struct app *a) {
     struct native_library *lib = a->library_state;
     struct list *l = &a->tabs[FAVORITES];
     json_t *stored = json_object_get(lib->db, "appleFavorites");
-    for (size_t i = 0; i < json_array_size(stored) && i < CAP && l->n < CAP; ++i) {
+    if (!list_reserve(l, l->n + json_array_size(stored))) {
+        report(a, "Not enough memory to restore favorites.");
+        lib->disabled = true;
+        return;
+    }
+    for (size_t i = 0; i < json_array_size(stored); ++i) {
         struct song s;
         json_t *item = json_array_get(stored, i);
         if (json_object_get(item, "path") || !decode(lib, item, &s) || s.video) continue;
@@ -222,7 +237,7 @@ static void import_lists(struct app *a) {
     if (!lib->imported && !a->tabs[QUEUE].n) {
         json_t *pending = json_object_get(lib->desktop, "queue");
         json_t *queue = json_array();
-        for (size_t i = 0; i < json_array_size(pending) && json_array_size(queue) < CAP; ++i) {
+        for (size_t i = 0; i < json_array_size(pending) && json_array_size(queue) < LIST_MAX; ++i) {
             const char *id = json_string_value(json_array_get(pending, i));
             if (!song_id(id)) continue;
             json_t *item = json_object_get(songs, id);
@@ -243,7 +258,7 @@ static void import_lists(struct app *a) {
             if (!out || json_array_append_new(lists(a), out)) break;
             json_t *array = json_object_get(out, "tracks");
             for (size_t j = 0;
-                 j < json_array_size(ids) && json_array_size(array) < CAP && entries < MAX_ENTRIES; ++j) {
+                 j < json_array_size(ids) && entries < MAX_ENTRIES; ++j) {
                 const char *id = json_string_value(json_array_get(ids, j));
                 if (!song_id(id)) continue;
                 json_t *item = json_object_get(songs, id);
@@ -362,7 +377,7 @@ void library_event(struct app *a, uint64_t tag, int result) {
 void library_close(struct app *a) {
     struct native_library *lib = a->library_state;
     if (!lib) return;
-    if (lib->loaded) {
+    if (lib->loaded && !lib->disabled) {
         snapshot(a, QUEUE);
         snapshot(a, FAVORITES);
     }
@@ -416,6 +431,7 @@ bool playlist_select(struct app *a, int index) {
     if (!editable(a)) return false;
     if (index < 0 || index >= playlist_count(a)) return report(a, "Choose a playlist.");
     show(a, index);
+    if (a->library_state->active != index) return false;
     a->status[0] = 0;
     return true;
 }
@@ -456,15 +472,14 @@ bool playlist_add(struct app *a, const struct song *s) {
     if (!playable(s)) return report(a, "Choose a track to add.");
     json_t *array = tracks(a, index);
     if (position(array, s) >= 0) return report(a, "That track is already in this playlist.");
-    if (json_array_size(array) >= CAP) return report(a, "This playlist is full.");
     unsigned total = 0;
     for (int i = 0; i < playlist_count(a); i++)
         total += json_array_size(tracks(a, i));
-    if (total >= MAX_ENTRIES) return report(a, "Playlists have reached 2,000 entries.");
+    if (total >= MAX_ENTRIES) return report(a, "Playlists have reached the library size limit.");
     json_t *item = encode(s);
     if (!item || json_array_append_new(array, item)) return report(a, "Could not add track.");
     struct list *l = a->tabs + PLAYLISTS;
-    if (!restore_song(a, item, l->songs + l->n)) {
+    if (!list_reserve(l, l->n + 1) || !restore_song(a, item, l->songs + l->n)) {
         json_array_remove(array, json_array_size(array) - 1);
         return report(a, "Could not add track.");
     }

@@ -38,6 +38,12 @@ static double now(void)
 
 int main(int argc,char **argv)
 {
+    assert(!ff_guest_confirmed(false, true, 0, 30000));
+    assert(!ff_guest_confirmed(false, false, 3000, 30000));
+    assert(!ff_guest_confirmed(true, false, 0, 30000));
+    assert(!ff_guest_confirmed(true, false, 3000, 14999));
+    assert(ff_guest_confirmed(true, false, 3000, 15000));
+    assert(ff_guest_confirmed(true, true, 0, 10));
     bool unit=argc==2 && !strcmp(argv[1],"--unit");
     bool login=argc==2 && !strcmp(argv[1],"--login");
     bool repeat=argc==2 && !strcmp(argv[1],"--repeat");

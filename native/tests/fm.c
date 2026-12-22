@@ -21,6 +21,7 @@ int main(void) {
     assert(mkdtemp(dir));
 
     struct app a = {0};
+    assert(lists_init(&a));
     COPY(a.root, dir);
     a.storage = area_new(512 * 1024, true);
     a.ring = ring_open(false);

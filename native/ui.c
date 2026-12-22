@@ -86,7 +86,20 @@ struct backdrop_image {
     char cover[768];
     float colors[COVER_SIDE * COVER_SIDE][3];
 };
+struct library_layout {
+    const struct list *source;
+    unsigned revision;
+    int rows, mode, key, count, groups, albums, card_capacity;
+    char filter[192], selected[192], route[176];
+    struct cider_group_card *cards;
+};
 struct graphics {
+    struct library_layout library;
+    struct {
+        unsigned revision;
+        int start, count;
+        double seconds;
+    } queue_eta;
     int clip_top, clip_bottom;
     int hub_offset[HUB_COUNT];
     bool hub_reverse[HUB_COUNT];
@@ -151,6 +164,8 @@ bool ui_open(struct app *a) {
 }
 void ui_close(struct app *a) {
     if (!a->ui) return;
+    free(a->ui->library.cards);
+    a->ui->library.cards = NULL;
     text_close(a->ui->te);
     a->ui->te = NULL;
     free(a->ui->glyphs);
@@ -2618,7 +2633,7 @@ static void thumb_bar(struct app *a, int x, int top, int height, int thumb, int 
                       int width, uint32_t color) {
     int over = offset < 0 ? -offset : offset > maximum ? offset - maximum : 0;
     int size = clamp(thumb - over, clamp(thumb / 4, 6, 20), thumb);
-    int at = top + (height - thumb) * clamp(offset, 0, maximum) / maximum + (offset > maximum ? thumb - size : 0);
+    int at = top + (int64_t)(height - thumb) * clamp(offset, 0, maximum) / maximum + (offset > maximum ? thumb - size : 0);
     box(a, x, at, width, size, 1, color);
 }
 // Japanese Editorial Home Bento Dashboard (Cider appleMusic.home.layoutMode = "bento").
@@ -2753,7 +2768,7 @@ static void discover(struct app *a, int x, int end, int h) {
     int more = heading + 23 + size + 96;
     int row_top = more + 18 - pad;
     int rows = clamp((bottom - row_top) / stride, 1, 32);
-    int extra = clamp(l->n - num - 1 - rows, 0, CAP);
+    int extra = clamp(l->n - num - 1 - rows, 0, LIST_MAX);
     int maximum = tall + extra * stride;
     a->visible = num + rows + !tall;
     l->first = clamp(l->first, 0, extra + (tall != 0));
@@ -5374,11 +5389,20 @@ static void queue_panel(struct app *a, int w, int h) {
     }
     if (y < foot_y) reg(a, lx, y, lw, foot_y - y, QUEUE_END, q->n);
     double seconds = a->have_song ? fmax(0, a->duration - a->position) : 0;
-    bool known = !a->have_song || a->duration > 0;
-    for (int k = start; k < q->n; k++) {
-        if (q->songs[k].duration > 0) seconds += q->songs[k].duration;
-        else known = false;
+    // A long queue must not trigger a linear scan on every scroll frame.
+    struct graphics *g = a->ui;
+    if (g->queue_eta.revision != q->revision || g->queue_eta.start != start || g->queue_eta.count != q->n) {
+        g->queue_eta.revision = q->revision;
+        g->queue_eta.start = start;
+        g->queue_eta.count = q->n;
+        g->queue_eta.seconds = 0;
+        for (int k = start; k < q->n; k++) {
+            if (q->songs[k].duration <= 0) { g->queue_eta.seconds = -1; break; }
+            g->queue_eta.seconds += q->songs[k].duration;
+        }
     }
+    bool known = (!a->have_song || a->duration > 0) && g->queue_eta.seconds >= 0;
+    seconds += g->queue_eta.seconds;
     rule_h(a, lx, foot_y - 6, lw, RULE_SOFT);
     char eta[80];
     int used = snprintf(eta, sizeof eta, "%d track%s", remaining, remaining == 1 ? "" : "s");
@@ -6143,7 +6167,7 @@ static void collection(struct app *a, int x, int end, int h) {
             return;
         }
     }
-    int extra = clamp(l->n - rows, 0, CAP);
+    int extra = clamp(l->n - rows, 0, LIST_MAX);
     int maximum = tall + extra * stride;
     l->first = clamp(l->first, 0, extra + 1);
     int offset = scroll_offset(a, maximum, tall, stride), scrolled = offset;
@@ -6168,6 +6192,27 @@ static void collection(struct app *a, int x, int end, int h) {
         thumb_bar(a, end + 18, BAR, height, thumb, scrolled, maximum, 3, GRAY);
     }
 }
+// Index the model once per change, then draw only visible rows on scroll.
+enum { INDEX_GRID = 1, INDEX_TABLE, INDEX_BROWSER };
+static bool reindex(struct app *a, int mode) {
+    struct library_layout *cache = &a->ui->library;
+    const struct list *l = a->tabs + a->page;
+    int key = a->cider_view.lib_sort * 4 + a->cider_view.lib_desc * 2 + a->cider_view.lib_favs_only;
+    if (cache->source == l && cache->revision == l->revision && cache->rows == l->n &&
+        cache->mode == mode && cache->key == key && !strcmp(cache->route, a->library_route) &&
+        !strcmp(cache->filter, a->browser.filter) && !strcmp(cache->selected, a->browser.selected))
+        return false;
+    cache->source = l;
+    cache->revision = l->revision;
+    cache->rows = l->n;
+    cache->mode = mode;
+    cache->key = key;
+    COPY(cache->route, a->library_route);
+    COPY(cache->filter, a->browser.filter);
+    COPY(cache->selected, a->browser.selected);
+    return true;
+}
+
 // Cider v4.1.0 Library 4-column rich grid (Albums, Artists, Recently Added, Genres, All Playlists)
 // with Cider LibraryToolbar strip and RichAlbumGrid cards.
 static void cider_library_grid(struct app *a, int x, int end, int h) {
@@ -6175,9 +6220,23 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
     int w = end - x, bottom = top_lcd_mode(a) ? h - 12 : h - (foot_reserve(a) + 20);
     const char *title = *a->library_title ? a->library_title : names[a->page];
     bool is_recent = !strcmp(a->library_route, "recently-added");
-    struct cider_group_card cards[CAP];
-    int n = cider_build_grid_cards(l, a->library_route, a->cider_view.lib_favs_only,
-                                   a->cider_view.lib_sort, a->cider_view.lib_desc, cards, CAP);
+    struct library_layout *cache = &a->ui->library;
+    if (reindex(a, INDEX_GRID)) {
+        if (cache->card_capacity < l->n) {
+            struct cider_group_card *cards = realloc(cache->cards, l->capacity * sizeof *cards);
+            if (!cards) {
+                cache->mode = 0;
+                text(a, x, 152, w, 15, GRAY, "Not enough memory to display albums.", false);
+                return;
+            }
+            cache->cards = cards;
+            cache->card_capacity = l->capacity;
+        }
+        cache->count = cider_build_grid_cards(l, a->library_route, a->cider_view.lib_favs_only,
+                                               a->cider_view.lib_sort, a->cider_view.lib_desc, cache->cards, l->n);
+    }
+    const struct cider_group_card *cards = cache->cards;
+    int n = cache->count;
     // Cider LibraryToolbar strip (rounded subtle tinted header + right-aligned icon controls)
     box(a, x - 8, 76, w + 16, 40, 8, PAINT(TEXT_INK, a->glass ? 10 : 14));
     ring(a, x - 8, 76, w + 16, 40, 8, 1, RULE_SOFT);
@@ -6196,7 +6255,7 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
          a->cider_view.lib_sort ? LIME : GRAY, CIDER_VIEW_OP, 2);
     tool(a, rx - 102, iy, ICON_LIST, LIME, CIDER_VIEW_OP, 1);
     tool(a, rx - 136, iy, ICON_STAR, a->cider_view.lib_favs_only ? LIME : GRAY, CIDER_VIEW_OP, 0);
-    if (a->next_offset && w >= 620)
+    if (a->next_offset && !a->getting_library && w >= 620)
         pill(a, rx - 246, 80, 96, "Load more", REFRESH, 0);
     if (!n) {
         const char *msg = a->getting_library ? "Loading Apple Library…" :
@@ -6234,10 +6293,12 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
     int pull = offset < 0 ? -offset : 0, shown = offset < 0 ? 0 : offset;
     a->ui->clip_top = top;
     a->ui->clip_bottom = bottom;
-    for (int i = 0; i < n; i++) {
+    int i = clamp(shown / row_h - 1, 0, total_rows) * cols;
+    for (; i < n; i++) {
         int r = i / cols, c = i % cols;
         int cy = top + 6 + r * row_h - shown + pull;
-        if (cy + row_h < top || cy > bottom) continue;
+        if (cy > bottom) break;
+        if (cy + row_h < top) continue;
         int cx = x + c * (col_w + gap) + (col_w - sz) / 2;
         const struct cider_group_card *card = &cards[i];
         const struct song *s = &l->songs[card->song_idx];
@@ -6285,6 +6346,8 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
         }
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
+    for (int j = i; j < n && j < i + cols; ++j)
+        prefetch_cover(a, l->songs[cards[j].song_idx].art);
     if (maximum > 0) {
         int thumb = clamp(view_h * view_h / (view_h + maximum), 24, view_h);
         box(a, end + 14, top, 3, view_h, 1, FAINT);
@@ -6297,9 +6360,11 @@ static void cider_library_grid(struct app *a, int x, int end, int h) {
 static void cider_songs_table(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[a->page];
     int w = end - x, bottom = top_lcd_mode(a) ? h - 12 : h - (foot_reserve(a) + 20);
-    int order[CAP];
-    int n = cider_filter_sort_list(l, a->cider_view.lib_favs_only, a->cider_view.lib_sort,
-                                   a->cider_view.lib_desc, order, CAP);
+    int *order = l->work;
+    if (reindex(a, INDEX_TABLE))
+        a->ui->library.count = cider_filter_sort_list(l, a->cider_view.lib_favs_only, a->cider_view.lib_sort,
+                                                       a->cider_view.lib_desc, order, l->n);
+    int n = a->ui->library.count;
     // Column geometry matching Cider's Songs table (responsive to width)
     bool show_rel = w >= 660;
     bool show_gen = w >= 790;
@@ -6327,6 +6392,12 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
     };
     for (int i = 0; i < 6; i++) {
         if (cols[i].cw <= 0) continue;
+        if (cols[i].key == CIDER_SORT_TIME && a->page == LIBRARY && a->next_offset &&
+            !a->getting_library) {
+            text(a, col_time, hy + 19, 74, 11, LIME, "Load more", true);
+            reg(a, col_time - 4, hy, 78, hh, REFRESH, 0);
+            continue;
+        }
         bool lit = a->cider_view.lib_sort == cols[i].key;
         char hdr[32];
         snprintf(hdr, sizeof hdr, "%s%s", cols[i].lbl, lit ? (a->cider_view.lib_desc ? " ↓" : " ↑") : "");
@@ -6336,8 +6407,9 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
     int top = hy + hh + 2;
     int stride = a->controls->view.compact ? 34 : 38;
     int view_h = bottom - top;
-    a->visible = clamp(view_h / stride, 1, 24);
-    int extra = clamp(n - a->visible, 0, CAP);
+    // Leave space to scroll the last row clear of the floating controls.
+    a->visible = clamp((view_h - 54) / stride, 1, 128);
+    int extra = clamp(n - a->visible, 0, LIST_MAX);
     int maximum = extra * stride;
     int offset = scroll_offset(a, maximum, stride, stride);
     if (!n) {
@@ -6347,7 +6419,7 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
         text(a, x + 8, top + 34, w - 16, 15, GRAY, msg, false);
     } else {
         int pull = offset < 0 ? -offset : 0, shown = offset < 0 ? 0 : offset;
-        int first = shown / stride, count = a->visible + 2;
+        int first = shown / stride, count = a->visible + 3;
         a->ui->clip_top = top;
         a->ui->clip_bottom = bottom;
         for (int i = 0; i < count && first + i < n; i++) {
@@ -6394,6 +6466,8 @@ static void cider_songs_table(struct app *a, int x, int end, int h) {
             tool(a, col_more + 10, cy, ICON_MORE, GRAY, TRACK_MENU, idx);
         }
         a->ui->clip_top = a->ui->clip_bottom = 0;
+        for (int i = first + count - 1; i < n && i < first + count + 4; ++i)
+            prefetch_cover(a, l->songs[order[i]].art);
         if (maximum > 0) {
             int thumb = clamp(view_h * a->visible / n, 22, view_h);
             box(a, end + 14, top, 3, view_h, 1, FAINT);
@@ -6672,7 +6746,7 @@ static void tracks(struct app *a, int x, int end, int h) {
     int stride = compact ? 48 : 60, top = start - (compact ? 1 : 6);
     int bottom = content_bottom(a, h);
     a->visible = clamp((bottom - top) / stride, 1, 32);
-    int extra = clamp(l->n - a->visible, 0, CAP);
+    int extra = clamp(l->n - a->visible, 0, LIST_MAX);
     l->first = clamp(l->first, 0, extra);
     int maximum = extra * stride;
     int offset = scroll_offset(a, maximum, stride, stride);

@@ -26,10 +26,11 @@ unsigned queue_random(struct app *a, unsigned count) { return count ? choose(a, 
 static void swap(struct app *a, int i, int j) {
     if (i == j) return;
     struct list *q = &a->tabs[QUEUE];
+    ++q->revision;
     struct song song = q->songs[i];
     q->songs[i] = q->songs[j];
     q->songs[j] = song;
-    uint16_t rank = a->queue_order[i];
+    int rank = a->queue_order[i];
     a->queue_order[i] = a->queue_order[j];
     a->queue_order[j] = rank;
     enum queue_kind manual = a->queued[i];
@@ -37,31 +38,37 @@ static void swap(struct app *a, int i, int j) {
     a->queued[j] = manual;
 }
 
-static void reorder(struct app *a, int start) {
-    // Explicitly queued entries keep their positions and take precedence over
-    // automatic suggestions. Leave the played prefix alone for Previous.
-    int slots[CAP], count = 0;
-    for (int i = start; i < a->tabs[QUEUE].n; ++i)
-        if (!a->queued[i]) slots[count++] = i;
-    for (int i = count - 1; i > 0; --i) {
-        int target;
-        if (a->shuffle)
-            target = (int)choose(a, i + 1);
-        else {
-            // Restore ascending source order. At most one song copy per slot.
-            target = i;
-            for (int j = 0; j < i; ++j)
-                if (a->queue_order[slots[j]] > a->queue_order[slots[target]]) target = j;
-        }
-        swap(a, slots[i], slots[target]);
+static void sift(struct app *a, int *slots, int i, int count) {
+    while (2 * i + 1 < count) {
+        int child = 2 * i + 1;
+        if (child + 1 < count && a->queue_order[slots[child+1]] > a->queue_order[slots[child]]) child++;
+        if (a->queue_order[slots[child]] <= a->queue_order[slots[i]]) break;
+        swap(a, slots[i], slots[child]);
+        i = child;
     }
 }
 
-bool queue_can_start(const struct app *a, enum page page) {
-    if (page == QUEUE || a->tabs[QUEUE].n < CAP) return true;
-    for (int i = 0; i < CAP; i++)
-        if (!a->queued[i] || a->queued[i] == Q_AUTO) return true;
-    return false;
+static void reorder(struct app *a, int start) {
+    // Only move automatic entries. Heap sort restores order in O(n log n)
+    // even for a shuffled library, without allocating on the UI thread.
+    int *slots = a->tabs[QUEUE].work, count = 0;
+    for (int i = start; i < a->tabs[QUEUE].n; ++i)
+        if (!a->queued[i]) slots[count++] = i;
+    if (!a->shuffle)
+        for (int i = count / 2; i > 0; i--) sift(a, slots, i - 1, count);
+    for (int i = count - 1; i > 0; --i) {
+        swap(a, slots[i], slots[a->shuffle ? (int)choose(a, i + 1) : 0]);
+        if (!a->shuffle) sift(a, slots, 0, i);
+    }
+}
+
+bool queue_can_start(struct app *a, enum page page) {
+    if (page == QUEUE) return true;
+    int need = a->tabs[page].n;
+    if (need < 1) need = 1;
+    for (int i = 0; i < a->tabs[QUEUE].n; i++)
+        if (a->queued[i] == Q_REQUEST || a->queued[i] == Q_AFTER) ++need;
+    return queue_reserve(a, need);
 }
 
 bool queue_active(const struct app *a) {
@@ -83,20 +90,20 @@ static void start_source(struct app *a, const struct song *source, int count, in
         // Build a fresh snapshot only on explicit selection from a source list.
         // Retain manual requests across searches and page changes.
         int manual = 0, later = 0;
-        // Compact requests first. Rotate deferred entries behind the new
-        // source without copying whole songs onto the UI thread's stack.
-        for (int i = 0; i < q->n; i++) {
-            if (a->queued[i] != Q_REQUEST && a->queued[i] != Q_AFTER) continue;
-            int at = manual + later;
-            q->songs[at] = q->songs[i];
-            if (a->queued[i] == Q_AFTER) ++later;
-            else {
-                struct song request = q->songs[at];
-                memmove(q->songs + manual + 1, q->songs + manual, later * sizeof request);
-                q->songs[manual++] = request;
-            }
-        }
-        int tracks[CAP] = {0}, total = 0, cursor = 0;
+        // Assign destinations before moving any songs. Each request goes
+        // to its final slot once, even when a large queue interleaves
+        // explicit requests, automatic entries and deferred tracks.
+        for (int i = 0; i < q->n; ++i)
+            if (a->queued[i] == Q_REQUEST) ++manual;
+        int next = 0;
+        for (int i = 0; i < q->n; ++i)
+            a->queue_order[i] = a->queued[i] == Q_REQUEST ? next++ :
+                                a->queued[i] == Q_AFTER ? manual + later++ : -1;
+        for (int i = 0; i < q->n; ++i)
+            while (a->queue_order[i] >= 0 && a->queue_order[i] != i)
+                swap(a, i, a->queue_order[i]);
+        ++q->revision;
+        int *tracks = q->work, total = 0, cursor = 0;
         for (int i = 0; i < count; ++i) {
             if (source[i].collection[0]) continue;
             if (source == a->tabs[LIBRARY].songs && browser_page(a) && browser_matches(a, source + index) &&
@@ -104,14 +111,14 @@ static void start_source(struct app *a, const struct song *source, int count, in
             if (i == index) cursor = total;
             tracks[total++] = i;
         }
-        int n = total < CAP - manual - later ? total : CAP - manual - later;
-        int start = cursor + n > total ? total - n : cursor;
-        int selected = a->shuffle ? 0 : cursor - start;
+        int n = total;
+
+        int selected = a->shuffle ? 0 : cursor;
         memmove(q->songs + manual + n, q->songs + manual, (size_t)later * sizeof *q->songs);
         memmove(q->songs + selected + 1, q->songs, (size_t)manual * sizeof(struct song));
         q->n = n + manual + later;
         q->first = 0;
-        memset(a->queued, 0, sizeof a->queued);
+        memset(a->queued, 0, (size_t)q->n * sizeof *a->queued);
         for (int i = 0; i < manual; i++)
             a->queued[selected + 1 + i] = Q_REQUEST;
         for (int i = q->n - later; i < q->n; i++) a->queued[i] = Q_AFTER;
@@ -122,8 +129,8 @@ static void start_source(struct app *a, const struct song *source, int count, in
             if (a->shuffle && i == 0)
                 q->songs[i] = source[index];
             else {
-                if (a->shuffle && start + j == cursor) ++j;
-                q->songs[i] = source[tracks[start + j++]];
+                if (a->shuffle && j == cursor) ++j;
+                q->songs[i] = source[tracks[j++]];
             }
         }
         index = selected;
@@ -157,6 +164,7 @@ int queue_step(const struct app *a, int direction, bool automatic) {
 static void remove_at(struct app *a, int i) {
     struct list *q = &a->tabs[QUEUE];
     bool active = queue_active(a);
+    ++q->revision;
     size_t tail = --q->n - i;
     memmove(q->songs + i, q->songs + i + 1, tail * sizeof(struct song));
     memmove(a->queue_order + i, a->queue_order + i + 1, tail * sizeof(*a->queue_order));
@@ -164,24 +172,6 @@ static void remove_at(struct app *a, int i) {
     if (active && i < a->queue_index) --a->queue_index;
     if (q->selected > i || (q->selected && q->selected >= q->n)) --q->selected;
     if (q->first && q->first >= q->n) q->first = q->selected;
-}
-
-static bool make_room(struct app *a) {
-    struct list *q = &a->tabs[QUEUE];
-    if (q->n < CAP) return true;
-    bool active = queue_active(a);
-    // Evict a past track first, or trim the tail of the automatic list.
-    for (int i = 0; active && i < a->queue_index; i++)
-        if (!a->queued[i]) {
-            remove_at(a, i);
-            return true;
-        }
-    for (int i = q->n - 1; i >= 0; i--)
-        if ((!a->queued[i] || a->queued[i] == Q_AUTO) && (!active || i != a->queue_index)) {
-            remove_at(a, i);
-            return true;
-        }
-    return false;
 }
 
 static void insert_gap(struct app *a, int i, int count, enum queue_kind kind) {
@@ -194,6 +184,7 @@ static void insert_gap(struct app *a, int i, int count, enum queue_kind kind) {
         a->queued[j] = kind;
         a->queue_order[j] = j;
     }
+    ++q->revision;
     q->n += count;
     select_row(a, queue_active(a) ? i : 0);
     a->dirty = true;
@@ -216,7 +207,7 @@ static int insertion_index(const struct app *a, enum action action) {
 }
 
 static void insert(struct app *a, struct song song, enum action action) {
-    if (!make_room(a)) {
+    if (!queue_reserve(a, a->tabs[QUEUE].n + 1)) {
         COPY(a->status, "Queue full. Remove a song first.");
         return;
     }
@@ -230,10 +221,10 @@ static void insert(struct app *a, struct song song, enum action action) {
 bool queue_batch(struct app *a, enum action action) {
     if (a->page == QUEUE || (action != PLAY_NEXT && action != PLAY_AFTER)) return false;
     const struct list *source = &a->tabs[a->page];
-    int rows[CAP];
+    int *rows = source->work + source->capacity;
     bool grouped = browser_page(a);
     int count = grouped ? browser_indices(a, rows, false) : source->n;
-    if (!count || count > CAP - a->tabs[QUEUE].n) return false;
+    if (!count || !queue_reserve(a, a->tabs[QUEUE].n + count)) return false;
     for (int j = 0; j < count; j++)
         if (*source->songs[grouped ? rows[j] : j].collection) return false;
     int index = insertion_index(a, action);
@@ -267,7 +258,7 @@ bool queue_drop(struct app *a, int before) {
         a->queued[before] = Q_REQUEST;
         select_row(a, before);
     } else {
-        if (q->n == CAP) return false;
+        if (!queue_reserve(a, q->n + 1)) return false;
         place(a, *s, before, Q_REQUEST);
     }
     a->dirty = true;
@@ -275,26 +266,30 @@ bool queue_drop(struct app *a, int before) {
     return true;
 }
 
-static bool catalog_song_fits(const struct app *a, const struct song *s) {
+static bool catalog_song_fits(const struct song *s) {
     return s && !s->path && *s->name && !s->video && !*s->collection && *s->id &&
-           strspn(s->id, "0123456789") == strlen(s->id) && a->tabs[QUEUE].n < CAP;
+           strspn(s->id, "0123456789") == strlen(s->id);
 }
 
 bool queue_suggest(struct app *a, const struct song *s) {
-    if (!catalog_song_fits(a, s)) return false;
-    place(a, *s, a->tabs[QUEUE].n, Q_AUTO);
+    if (!catalog_song_fits(s)) return false;
+    struct song copy = *s;
+    if (!queue_reserve(a, a->tabs[QUEUE].n + 1)) return false;
+    place(a, copy, a->tabs[QUEUE].n, Q_AUTO);
     return true;
 }
 
 bool queue_request(struct app *a, const struct song *s) {
-    if (!catalog_song_fits(a, s)) return false;
-    insert(a, *s, ENQUEUE);
+    if (!catalog_song_fits(s)) return false;
+    struct song copy = *s;
+    if (!queue_reserve(a, a->tabs[QUEUE].n + 1)) return false;
+    insert(a, copy, ENQUEUE);
     return true;
 }
 
 bool queue_control(struct app *a, enum action action, double value) {
     struct list *q = &a->tabs[QUEUE];
-    int i = value >= 0 && value < CAP && trunc(value) == value ? (int)value : -1;
+    int i = value >= 0 && value < LIST_MAX && trunc(value) == value ? (int)value : -1;
     switch (action) {
     case SHUFFLE:
         a->shuffle = !a->shuffle;
@@ -338,6 +333,7 @@ bool queue_control(struct app *a, enum action action, double value) {
         break;
     }
     case CLEAR_QUEUE:
+        ++q->revision;
         q->n = queue_active(a) ? 1 : 0;
         if (q->n) q->songs[0] = q->songs[a->queue_index];
         a->queue_index = q->first = q->selected = 0;

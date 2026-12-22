@@ -444,6 +444,7 @@ static void sheets(void) {
 }
 
 int main(void) {
+    assert(lists_init(&app));
     scanout();
     springs();
     seeking();

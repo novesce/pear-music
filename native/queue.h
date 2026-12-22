@@ -4,7 +4,7 @@
 #include "app.h"
 
 // QUEUE owns the playback snapshot. Local paths live in the app arena.
-bool queue_can_start(const struct app *, enum page);
+bool queue_can_start(struct app *, enum page);
 bool queue_active(const struct app *);
 void queue_start(struct app *, enum page, int index);
 void queue_station(struct app *, const struct song *station);

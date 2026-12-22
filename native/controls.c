@@ -694,7 +694,7 @@ void open_menu(struct app *a, enum sheet type) {
         text_entry(a, "Minimum plays", "0 or more");
         break;
     case RULE_LIMIT:
-        text_entry(a, "Track limit", "1 to 200 tracks");
+        text_entry(a, "Track limit", "1 to 262144 tracks");
         break;
     case RULE_DELETE:
         COPY(c->title, "Delete this smart playlist?");
@@ -1064,7 +1064,7 @@ void open_menu(struct app *a, enum sheet type) {
     }
     case BROWSER_OPTIONS: {
         COPY(c->title, a->browser.selected);
-        int songs[CAP];
+        int *songs = a->tabs[LIBRARY].work + a->tabs[LIBRARY].capacity;
         int n = browser_indices(a, songs, false);
         if (!browser_page(a) || !n) break;
         c->row = songs[0];
@@ -1203,7 +1203,7 @@ static void submit(struct app *a, enum sheet sheet) {
     case RULE_LIMIT: {
         long n = strtol(s, NULL, 10);
         if (strspn(s, "0123456789") != strlen(s) || n > 604800 ||
-            (sheet == RULE_LIMIT && (n < 1 || n > CAP))) {
+            (sheet == RULE_LIMIT && (n < 1 || n > LIST_MAX))) {
             show(a, "Choose a number in range");
             break;
         }
@@ -1593,7 +1593,7 @@ void choose(struct app *a, int i) {
             break;
         }
         if (item.op == QUEUE_BATCH) {
-            int rows[CAP];
+            int *rows = a->tabs[LIBRARY].work + a->tabs[LIBRARY].capacity;
             int n = origin == BROWSER_OPTIONS ? browser_indices(a, rows, false) : l->n;
             if (n != abs(x)) show(a, "Track list changed. Choose the list again.");
             else if (!queue_batch(a, x > 0 ? PLAY_NEXT : PLAY_AFTER))

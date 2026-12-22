@@ -980,7 +980,12 @@ static bool check_session(struct firefox *f, json_t *status) {
             message(f, "Sign in on Apple's page in Firefox");
             return timeout_ms(f, 700);
         }
-        if (!(f->fresh && f->guest) && now - f->guest_since < 4000) return timeout_ms(f, 250);
+        if (!ff_guest_confirmed(f->guest, f->fresh, f->button_since, now)) {
+            if (now - f->guest_since < 20000) return timeout_ms(f, 250);
+            f->state.account = FF_UNKNOWN;
+            fail(f, "Apple Music could not confirm your session. Try Refresh.");
+            return true;
+        }
         f->state.account = FF_SIGNED_OUT;
         f->forget_pages = true;
         fail(f, "Sign in to Apple Music first");
@@ -1195,8 +1200,8 @@ static bool evaluated(struct firefox *f, json_t *value) {
             // through the restore grace period. Slow navigation cannot
             // count toward this interval.
             int64_t now = millis();
-            if (f->guest && !f->login && !f->state.authorized &&
-                (f->fresh || (f->button_since && now - f->button_since >= 12000))) {
+            if (!f->login && !f->state.authorized &&
+                ff_guest_confirmed(f->guest, f->fresh, f->button_since, now)) {
                 f->state.account = FF_SIGNED_OUT;
                 f->forget_pages = true;
                 fail(f, "Sign in to Apple Music first");

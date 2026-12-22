@@ -3,7 +3,8 @@
 static void browser_index(struct app *a, int x, int end, int bottom, bool artists) {
     struct library_browser *b = &a->browser;
     const struct list *l = &a->tabs[LIBRARY];
-    int group[CAP], n = browser_indices(a, group, true);
+    const int *group = l->work;
+    int n = a->ui->library.groups;
     int w = end - x, cy = BAR + 21, top = BAR + 53, stride = artists ? 56 : 40;
     int height = bottom - top, field = w - 82;
     box(a, end, BAR, 1, bottom - BAR, 0, RULE_SOFT);
@@ -19,7 +20,7 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
     reg(a, x + 38, cy - 15, field, 30, BROWSE_SEARCH, 0);
     if (*b->filter) tool(a, end - 58, cy, ICON_CLOSE, GRAY, BROWSE_SEARCH, 1);
     if (!b->narrow) tool(a, end - 22, cy, ICON_LIST, GRAY, BROWSE_LIST, 0);
-    b->limit = clamp(n * stride - height, 0, CAP * stride);
+    b->limit = clamp(n * stride - height, 0, LIST_MAX * stride);
     b->offset = clamp(b->offset, 0, b->limit);
     a->ui->clip_top = top;
     a->ui->clip_bottom = bottom;
@@ -58,6 +59,13 @@ static void browser_switch(struct app *a, int x, int cy, bool songs) {
 static void library_browser_view(struct app *a, int x, int end, int h) {
     struct library_browser *b = &a->browser;
     struct list *l = &a->tabs[LIBRARY];
+    int *songs = l->work + l->capacity, *albums = songs + l->capacity;
+    struct library_layout *cache = &a->ui->library;
+    if (reindex(a, INDEX_BROWSER)) {
+        cache->groups = browser_indices(a, l->work, true);
+        cache->count = browser_indices(a, songs, false);
+        cache->albums = browser_albums(l, songs, cache->count, albums);
+    }
     bool artists = !strcmp(a->library_route, "artists");
     int bottom = top_lcd_mode(a) ? h - 12 : h - foot_reserve(a) - 20;
     int pane = clamp((end - x) * 27 / 100, 178, 246);
@@ -73,7 +81,7 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
         if (narrow) b->list_end = x;
     }
     int w = end - x, mid = x + w / 2;
-    int songs[CAP], albums[CAP], n = browser_indices(a, songs, false);
+    int n = cache->count;
     if (!n) {
         const char *msg = a->getting_library && !l->n ? "Loading Apple Library…" :
             !l->n && *a->status ? a->status : !l->n ? "No songs in your library" :
@@ -83,7 +91,7 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
         scroll_offset(a, 0, 1, 1);
         return;
     }
-    int count = browser_albums(l, songs, n, albums);
+    int count = cache->albums;
     bool stacked = w < 590;
     int cy = BAR + (stacked ? 62 : clamp((bottom - BAR) / 7, 64, 118));
     bool star = artists && b->favorite_known && *b->artist_id;
@@ -110,13 +118,13 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     int cols = clamp((w + 18) / 198, 1, count), size = clamp((w + 18) / cols - 18, 1, 200);
     int stride = b->songs ? (a->controls->view.compact ? 48 : 60) : size + 67;
     int rows = b->songs ? n : (count + cols - 1) / cols;
-    int max = clamp(rows * stride - height, 0, CAP * stride);
+    int max = clamp(rows * stride - height, 0, LIST_MAX * stride);
     a->visible = clamp(height / stride, 1, CAP);
     l->first = clamp(l->first, 0, rows - 1);
     int offset = scroll_offset(a, max, stride, stride);
     a->ui->clip_top = top;
     a->ui->clip_bottom = top + height;
-    for (int j = 0; j < rows; j++) {
+    for (int j = clamp(offset / stride, 0, rows); j < rows; j++) {
         int y = top + j * stride - offset;
         if (y + stride < top) continue;
         if (y >= top + height) break;
@@ -142,6 +150,10 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
         }
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
+    int ahead = (clamp(offset, 0, max) + height + stride - 1) / stride;
+    if (!b->songs) ahead *= cols;
+    for (int j = ahead; j < ahead + 5 && j < (b->songs ? n : count); ++j)
+        prefetch_cover(a, l->songs[b->songs ? songs[j] : albums[j]].art);
     page_thumb(a, end, top, height, offset, max);
     char total[80];
     snprintf(total, sizeof total, "%d %s, %d %s", count, count == 1 ? "ALBUM" : "ALBUMS",

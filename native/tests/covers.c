@@ -114,7 +114,12 @@ int main(void) {
     assert(!cover(&a, &album) && downloads == 1);
     complete(1, (const unsigned char *)"bad", 3);
     assert(!cover(&a, &album) && downloads == 1);
-    a.covers[1].retry_ns = 1;
+    assert(a.cover_retry_armed && a.covers[1].failures == 1);
+    uint64_t tag;
+    int res;
+    bool more;
+    assert(ring_next(a.ring, &tag, &res, &more, true) == 1 && tag == ART_RETRY);
+    a.cover_retry_armed = false;
     assert(!cover(&a, &album) && downloads == 2);
     clear_cache(&a);
     complete(1, data, len);

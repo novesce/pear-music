@@ -42,6 +42,7 @@ int main(void)
     assert(!mkdirat(fd, "nested.wav", 0700));
 
     static struct app a;
+    assert(lists_init(&a));
     a.storage = area_new(MIB, false);
     assert(restrict_self());
     a.ring = ring_open(false);
@@ -62,7 +63,24 @@ int main(void)
         for (int k = 1; k < a.tabs[FILES].n; ++k)
             assert(strcmp(a.tabs[FILES].songs[k-1].path, a.tabs[FILES].songs[k].path) < 0);
     }
+    char name[48];
+    for (int i = 0; i < 250; ++i) {
+        snprintf(name, sizeof name, "Track-%03d.wav", i);
+        int file = openat(fd, name, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
+        assert(file >= 0);
+        close(file);
+    }
+    for (int i = 0; i < 2; ++i) {
+        assert(folder_open(&a, dir));
+        drain(&a);
+        assert(a.tabs[FILES].n == 256);
+    }
+    for (int i = 0; i < 250; ++i) {
+        snprintf(name, sizeof name, "Track-%03d.wav", i);
+        assert(!unlinkat(fd, name, 0));
+    }
     folder_free(&a);
+    lists_close(&a);
     ring_close(a.ring);
     area_free(&a.storage);
     assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);

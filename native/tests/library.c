@@ -11,7 +11,9 @@ static struct app app;
 static char dir[] = "/tmp/pear-native-library-XXXXXX";
 static void start(void)
 {
+    lists_close(&app);
     memset(&app, 0, sizeof app);
+    assert(lists_init(&app));
     COPY(app.root, dir);
     app.ring = ring_open(false);
     assert(app.ring && library_open(&app));
@@ -108,6 +110,25 @@ int main(void)
     library_import(&app, db);
     assert(playlist_count(&app) == 0 && app.tabs[QUEUE].n == 0 && !app.tabs[FAVORITES].n);
     assert(app.tabs[HISTORY].n == 2);
+    finish();
+    start();
+    pump(LIBRARY_READ);
+    assert(playlist_create(&app, "Long set"));
+    assert(queue_reserve(&app, 550));
+    for (int i = 0; i < 550; ++i) {
+        struct song s = {.name = "Test"};
+        snprintf(s.id, sizeof s.id, "%d", 1000 + i);
+        assert(playlist_add(&app, &s));
+        app.tabs[QUEUE].songs[i] = s;
+        app.queued[i] = Q_AFTER;
+    }
+    app.tabs[QUEUE].n = 550;
+    finish();
+    start();
+    pump(LIBRARY_READ);
+    assert(app.tabs[PLAYLISTS].n == 550 && app.tabs[QUEUE].n == 550);
+    assert(!strcmp(app.tabs[PLAYLISTS].songs[549].id, "1549"));
+    assert(app.queued[549] == Q_AFTER && app.queue_order[549] == 549);
     finish();
     assert(!unlink(file));
     FILE *broken = fopen(file, "w");

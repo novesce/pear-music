@@ -30,7 +30,7 @@ SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.
 # Invented complex-script titles and lyrics for PEAR_SNAPSHOT_SCRIPTS.
 SRC += script_sample.c
 SRC += page_cache.c cover_cache.c
-SRC += touch.c player_screen.c
+SRC += touch.c player_screen.c x11.c
 $(BUILD)/player_screen.o: $(BUILD)/xdg-shell-client-protocol.h
 SRC += replay.c replay_panel.c
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)

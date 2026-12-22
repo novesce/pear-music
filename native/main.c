@@ -18,6 +18,7 @@
 #include "songinfo.h"
 #include "queue.h"
 #include "shm.h"
+#include "x11.h"
 #include "discord.h"
 #include "download.h"
 #include "output.h"
@@ -139,6 +140,8 @@ struct view {
     struct xkb_context *keys;
     struct xkb_state *state;
     struct pear_gpu *gpu;
+    struct x11 *x11;
+    bool force_x11, renderer_ready;
     struct shm_out *soft; // legacy mode
     struct wl_shm *shm;
     const char *device;
@@ -225,16 +228,18 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         a->finished = true;
         break;
     case TITLEBAR:
-        xdg_toplevel_move(v->top, v->seat, serial);
+        if (v->top) xdg_toplevel_move(v->top, v->seat, serial);
         break;
     case MAXIMIZE:
+        if (!v->top) break;
         if (v->maximized)
             xdg_toplevel_unset_maximized(v->top);
         else
             xdg_toplevel_set_maximized(v->top);
         break;
     case MINIMIZE:
-        xdg_toplevel_set_minimized(v->top);
+        if (v->x11) x11_visible(v->x11, false);
+        else if (v->top) xdg_toplevel_set_minimized(v->top);
         break;
     case QUEUE_ROW:
         player_select_from(a, QUEUE, h.data);
@@ -443,7 +448,7 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         a->browser.editing = true;
         break;
     case BROWSE_PLAY: {
-        int rows[CAP];
+        int *rows = a->tabs[LIBRARY].work + a->tabs[LIBRARY].capacity;
         int n = browser_indices(a, rows, false);
         if (!browser_page(a) || !n) break;
         if (a->shuffle != !!h.data) player_action(a, SHUFFLE, 0);
@@ -785,7 +790,7 @@ static void click(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
     if (!v->inside) return;
     plugins_serial(v->a, v->seat, serial);
     unsigned edge = resize_edge(v);
-    if (edge && button == BTN_LEFT) {
+    if (edge && v->top && button == BTN_LEFT) {
         xdg_toplevel_resize(v->top, v->seat, serial, edge);
         return;
     }
@@ -1030,7 +1035,8 @@ static void modifiers(void *d, struct wl_keyboard *k, uint32_t s, uint32_t dep, 
 }
 static bool browser_key(struct app *a, unsigned sym, unsigned mods, const char *utf) {
     struct library_browser *g = &a->browser;
-    int rows[CAP], step = sym == XKB_KEY_Down ? 1 : sym == XKB_KEY_Up ? -1 : 0;
+    struct list *library = a->tabs + LIBRARY;
+    int *rows = library->work, step = sym == XKB_KEY_Down ? 1 : sym == XKB_KEY_Up ? -1 : 0;
     if (g->editing) {
         size_t n = strlen(g->filter), bytes = strlen(utf);
         if (sym == XKB_KEY_Escape) {
@@ -1064,6 +1070,7 @@ static bool browser_key(struct app *a, unsigned sym, unsigned mods, const char *
         return true;
     }
     struct list *l = &a->tabs[LIBRARY];
+    rows += library->capacity;
     int n = browser_indices(a, rows, false);
     if (!n) return true;
     int at = 0;
@@ -1078,28 +1085,26 @@ static bool browser_key(struct app *a, unsigned sym, unsigned mods, const char *
     }
     return true;
 }
+static void dispatch_key(struct view *v, xkb_keysym_t sym, unsigned mods, const char *utf);
 static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, uint32_t code,
                 uint32_t state) {
     (void)k;
     (void)serial;
     (void)when;
     struct view *v = d;
-    struct app *a = v->a;
     if (!v->state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
-    plugins_serial(a, v->seat, serial);
+    plugins_serial(v->a, v->seat, serial);
     code += 8;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(v->state, code);
     if (v->screen.window.keyboard) {
-        screen_key(a, sym);
+        screen_key(v->a, sym);
         return;
     }
     if (v->keyboard_in_popover) {
-        popover_key(a->popover, sym);
+        popover_key(v->a->popover, sym);
         return;
     }
     bool ctrl = xkb_state_mod_name_is_active(v->state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
-    struct list *l = a->tabs + a->page;
-    a->dirty = true;
     unsigned mods = ctrl;
     if (xkb_state_mod_name_is_active(v->state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0)
         mods |= 2;
@@ -1109,6 +1114,13 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
     char utf[16] = {0};
     int nbytes = xkb_state_key_get_utf8(v->state, code, utf, sizeof utf);
     if (nbytes < 0 || (size_t)nbytes >= sizeof utf) utf[0] = 0;
+    dispatch_key(v, sym, mods, utf);
+}
+static void dispatch_key(struct view *v, xkb_keysym_t sym, unsigned mods, const char *utf) {
+    struct app *a = v->a;
+    struct list *l = a->tabs + a->page;
+    bool ctrl = mods & 1;
+    a->dirty = true;
     if (browser_page(a) && a->controls->sheet == HIDDEN && browser_key(a, sym, mods, utf)) return;
     if (menu_key(a, sym, mods, utf)) return;
     if (a->page == CATALOG && !a->typing && pages_key(a, sym)) return;
@@ -1127,11 +1139,9 @@ static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t when, 
             }
             a->query[n] = 0;
         } else if (!ctrl) {
-            char bytes[12];
-            int count = xkb_state_key_get_utf8(v->state, code, bytes, sizeof bytes);
-            if (count > 0 && count < (int)sizeof bytes && n + count < sizeof a->query &&
-                (unsigned char)bytes[0] >= 32)
-                memcpy(a->query + n, bytes, count + 1);
+            size_t count = strlen(utf);
+            if (n + count < sizeof a->query && (unsigned char)utf[0] >= 32)
+                memcpy(a->query + n, utf, count + 1);
         }
     } else if (sym == XKB_KEY_Up || sym == XKB_KEY_Down) {
         if (sym == XKB_KEY_Up && l->selected > 0) l->selected--;
@@ -1371,16 +1381,19 @@ static void resized(void *d, struct xdg_toplevel *top, int w, int h, struct wl_a
 static struct view *active_view;
 void pear_window_raise(struct app *a) {
     (void)a;
-    if (!active_view || !active_view->surface) return;
+    if (!active_view) return;
+    if (active_view->x11) x11_visible(active_view->x11, true);
+    else if (!active_view->surface) return;
     active_view->hidden = false;
     active_view->a->dirty = true;
     if (active_view->top) wl_surface_commit(active_view->surface);
 }
 void pear_window_hide(struct app *a) {
     (void)a;
-    if (!active_view || !active_view->top) return;
+    if (!active_view || (!active_view->top && !active_view->x11)) return;
     active_view->hidden = true;
-    xdg_toplevel_set_minimized(active_view->top);
+    if (active_view->x11) x11_visible(active_view->x11, false);
+    else xdg_toplevel_set_minimized(active_view->top);
 }
 void pear_window_toggle(struct app *a) {
     if (pear_window_hidden(a)) pear_window_raise(a);
@@ -1436,31 +1449,34 @@ static void sync_display(struct view *v) {
     v->sync = wl_display_sync(v->display);
     wl_callback_add_listener(v->sync, &wake, v);
 }
+static void frame_ready(struct view *v, uint32_t id) {
+    frame_tick(&v->frame_time, id, (uint64_t)motion_ms());
+    v->frame = NULL;
+    if (v->stats) v->stats->callback = stats_ns();
+    if (v->scroll_probe && v->frames == 1)
+        scroll_pixels(v->a, 78, true, v->frame_time.mapped);
+    // PEAR_BENCH_SCROLL: glide between the ends of the page for the
+    // whole smoke run, so PEAR_FRAME_STATS has animation to measure.
+    bool menu = v->a->controls->sheet != HIDDEN;
+    struct scroll_motion *s = menu ? &v->sheet_scroller : &v->scroller;
+    bool still = s->phase == SCROLL_GLIDE && s->position == s->target;
+    if (v->bench && v->frames > 1 && s->limit > 0 && still) {
+        int toward = s->target > s->limit / 2 ? -1 : 1;
+        // Simulate a wheel glide or a finger drag followed by a fling.
+        double now = motion_ms();
+        int by = v->fling_bench ? 24 * toward : toward * s->limit;
+        for (int i = 0; i < (v->fling_bench ? 4 : 1); i++) {
+            if (menu) sheet_scroll(v->a, by, !v->fling_bench, now);
+            else scroll_pixels(v->a, by, !v->fling_bench, now);
+        }
+        if (v->fling_bench) scroll_lift(v->a, 6000.0 * toward, now);
+    }
+}
 static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     struct view *v = d;
     wl_callback_destroy(cb);
     if (cb == v->frame) {
-        frame_tick(&v->frame_time, id, (uint64_t)motion_ms());
-        v->frame = NULL;
-        if (v->stats) v->stats->callback = stats_ns();
-        if (v->scroll_probe && v->frames == 1)
-            scroll_pixels(v->a, 78, true, v->frame_time.mapped);
-        // PEAR_BENCH_SCROLL: glide between the ends of the page for the
-        // whole smoke run, so PEAR_FRAME_STATS has animation to measure.
-        bool menu = v->a->controls->sheet != HIDDEN;
-        struct scroll_motion *s = menu ? &v->sheet_scroller : &v->scroller;
-        bool still = s->phase == SCROLL_GLIDE && s->position == s->target;
-        if (v->bench && v->frames > 1 && s->limit > 0 && still) {
-            int toward = s->target > s->limit / 2 ? -1 : 1;
-            // Simulate a wheel glide or a finger drag followed by a fling.
-            double now = motion_ms();
-            int by = v->fling_bench ? 24 * toward : toward * s->limit;
-            for (int i = 0; i < (v->fling_bench ? 4 : 1); i++) {
-                if (menu) sheet_scroll(v->a, by, !v->fling_bench, now);
-                else scroll_pixels(v->a, by, !v->fling_bench, now);
-            }
-            if (v->fling_bench) scroll_lift(v->a, 6000.0 * toward, now);
-        }
+        frame_ready(v, id);
         return;
     }
     v->sync = NULL;
@@ -1537,7 +1553,7 @@ static bool present(struct view *v) {
     a->fps_last = monotonic_ns();
     // Start browser IPC and socket work before blocking this thread on the frame.
     if (a->dirty && !ring_flush(a->ring)) return false;
-    if (!v->gpu && !v->soft) {
+    if (!v->renderer_ready) {
         if (v->direct) gpu_direct(true);
         ring_pin_worker(a->ring);
         // Legacy mode, or no usable Vulkan: the CPU draws whole frames.
@@ -1547,7 +1563,7 @@ static bool present(struct view *v) {
         if (!v->gpu) {
             if (!a->legacy) fprintf(stderr, "Pear: Vulkan unavailable, drawing in legacy mode\n");
             a->legacy = true;
-            v->soft = soft_open(v->shm);
+            if (!v->x11) v->soft = soft_open(v->shm);
             v->resize = true;
         }
         // Still on the worker CPUs, so raster helpers inherit that mask and
@@ -1558,7 +1574,8 @@ static bool present(struct view *v) {
         if (v->boost) raster_priority(-10);
         raster_start(raster_helpers());
         ring_pin_ui(a->ring);
-        if (!v->gpu && !v->soft) return false;
+        if (!v->gpu && !v->soft && !v->x11) return false;
+        v->renderer_ready = true;
     }
     if (v->mini != a->mini) {
         v->mini = a->mini;
@@ -1572,17 +1589,21 @@ static bool present(struct view *v) {
             v->w = v->old_w;
             v->h = v->old_h;
         }
-        xdg_toplevel_set_min_size(v->top, 820, v->mini ? 210 : 632);
-        xdg_toplevel_set_max_size(v->top, v->mini ? 820 : 0, v->mini ? 210 : 0);
+        if (v->x11) x11_size(v->x11, v->w, v->h, v->mini);
+        else {
+            xdg_toplevel_set_min_size(v->top, 820, v->mini ? 210 : 632);
+            xdg_toplevel_set_max_size(v->top, v->mini ? 820 : 0, v->mini ? 210 : 0);
+        }
         v->resize = true;
     }
     if (v->resize) {
         unsigned sc = v->scale;
         if (!v->h || !v->w || v->h > 8192 || v->w > 8192) return false;
         if (!ui_resize(a, v->w * sc, v->h * sc, sc) ||
-            !(v->gpu ? gpu_resize(v->gpu, a->width, a->height) : soft_resize(v->soft, a->width, a->height)))
+            (v->gpu && !gpu_resize(v->gpu, a->width, a->height)) ||
+            (v->soft && !soft_resize(v->soft, a->width, a->height)))
             return false;
-        wl_surface_set_buffer_scale(v->surface, (int)sc);
+        if (v->surface) wl_surface_set_buffer_scale(v->surface, (int)sc);
         v->resize = v->uploaded = false;
     }
     // Draw straight into the GPU's upload memory when the CPU caches it: the
@@ -1609,13 +1630,29 @@ static bool present(struct view *v) {
     }
     uint64_t composed = v->stats ? stats_ns() : 0;
     if (v->stats && !partial) stats_add(v->stats, STAT_COMPOSE, composed - start);
-    v->frame = wl_surface_frame(v->surface);
-    wl_callback_add_listener(v->frame, &wake, v);
+    if (v->surface) {
+        v->frame = wl_surface_frame(v->surface);
+        wl_callback_add_listener(v->frame, &wake, v);
+    }
     // Requested before the swapchain's commit inside gpu_draw_region.
     struct feedback *feedback = request_feedback(v);
     struct preferences *prefs = &a->controls->view;
     int fd = -4;
-    if (v->soft) {
+    if (v->x11) {
+        prefs->can_blend = false;
+        uint32_t *frame = x11_pixels(v->x11, a->width, a->height);
+        if (!frame) return false;
+        ui_flatten(a, frame, true);
+        x11_present(v->x11);
+        // XPutImage has no Wayland frame callback. Only schedule ticks
+        // for active frames and the initial scroll probe.
+        if (a->motion->next || v->bench || (v->scroll_probe && !v->frames)) {
+            uint64_t cost = (monotonic_ns() - a->fps_last) / 1000000;
+            v->retry = ring_timeout(a->ring, cost >= 16 ? 1 : 16 - cost, RETRY, false);
+            if (!v->retry) return false;
+        }
+        fd = -1;
+    } else if (v->soft) {
         prefs->can_blend = false;
         uint32_t *frame = soft_next(v->soft);
         if (frame) {
@@ -1694,6 +1731,7 @@ static void dispose(struct view *v) {
     if (v->gpu) gpu_close(v->gpu);
     screen_dispose(v->a);
     soft_close(v->soft);
+    x11_close(v->x11);
     if (v->shm) wl_shm_destroy(v->shm);
     gpu_globals_close();
     if (v->keyboard) wl_keyboard_release(v->keyboard);
@@ -1815,7 +1853,10 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
         cache_event(a, tag, res);
     else if (tag == ART_DONE)
         art_event(a, res);
-    else if (tag == NET_TIMER || (tag >= NET_START && tag < NET_END))
+    else if (tag == ART_RETRY) {
+        a->cover_retry_armed = false;
+        a->dirty = true;
+    } else if (tag == NET_TIMER || (tag >= NET_START && tag < NET_END))
         net_event(a, tag, res, more);
     else if (tag >= 300 && tag < 400)
         folder_event(a, tag, res, more);
@@ -1824,6 +1865,46 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
     else
         player_event(a, tag, res, more);
 }
+static void xevents(struct view *v) {
+    struct xevent e;
+    while (x11_next(v->x11, &e)) {
+        switch (e.kind) {
+        case X_REDRAW: v->a->dirty = true; break;
+        case X_RESIZE:
+            if (v->w != (unsigned)e.x || v->h != (unsigned)e.y) {
+                v->w = e.x;
+                v->h = e.y;
+                v->a->dirty = v->resize = true;
+            }
+            break;
+        case X_POINT:
+        case X_BUTTON:
+            v->inside = e.x >= 0 && e.y >= 0 && (unsigned)e.x < v->w && (unsigned)e.y < v->h;
+            point(v, NULL, 0, wl_fixed_from_int(e.x), wl_fixed_from_int(e.y));
+            if (e.kind == X_POINT) break;
+            if ((e.button == 4 || e.button == 5) && e.down) {
+                v->scroll.frame.ticks = e.button == 4 ? -120 : 120;
+                axis_frame(v, NULL);
+            } else if (e.button == 1 || e.button == 3) {
+                click(v, NULL, 0, 0, e.button == 1 ? BTN_LEFT : BTN_RIGHT,
+                      e.down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
+            }
+            break;
+        case X_LEAVE: leave(v, NULL, 0, NULL); break;
+        case X_FOCUS:
+            v->a->focused = e.down;
+            if (!e.down) leave(v, NULL, 0, NULL);
+            break;
+        case X_CLOSE: closed(v, NULL); break;
+        case X_KEY: {
+            char utf[16] = {0};
+            if (xkb_keysym_to_utf8(e.sym, utf, sizeof utf) <= 0) utf[0] = 0;
+            dispatch_key(v, e.sym, e.mods, utf);
+            break;
+        }
+        }
+    }
+}
 static bool run(struct view *v) {
     struct app *a = v->a;
     active_view = v;
@@ -1831,12 +1912,19 @@ static bool run(struct view *v) {
     a->motion = &v->motion;
     a->scroller = &v->scroller;
     a->sheet_scroller = &v->sheet_scroller;
-    v->display = wl_display_connect(NULL);
-    if (!v->display) {
-        fprintf(stderr, "A Wayland session is required\n");
+    int fd = -1;
+    const char *session = getenv("XDG_SESSION_TYPE");
+    bool native_x = session && !strcmp(session, "x11") && getenv("DISPLAY") &&
+                    !getenv("WAYLAND_DISPLAY") && !getenv("WAYLAND_SOCKET");
+    if (!v->force_x11 && !native_x) v->display = wl_display_connect(NULL);
+    if (v->display) fd = wl_display_get_fd(v->display);
+    else if (getenv("DISPLAY") && (v->x11 = x11_open(v->w, v->h, &fd))) {
+        a->legacy = a->decorated = v->configured = v->resize = a->dirty = true;
+        fprintf(stderr, "Pear: X11 software renderer\n");
+    } else {
+        fprintf(stderr, "Pear could not open a Wayland or X11 display. Check the desktop session.\n");
         return false;
     }
-    int fd = wl_display_get_fd(v->display);
     if (!ring_watch(a->ring, fd, POLLIN, DISPLAY, true)) return false;
     v->keys = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (!v->keys) return false;
@@ -1850,7 +1938,7 @@ static bool run(struct view *v) {
     }
 #endif
     if (!a->guest) {
-        a->popover = popover_open(a);
+        if (v->display) a->popover = popover_open(a);
         a->motion_cover = motion_cover_open(a);
     }
     if (!a->guest && !a->native_test && a->controls && a->controls->view.rpc_enabled &&
@@ -1867,12 +1955,15 @@ static bool run(struct view *v) {
         int init_hub = editorial_hub_for_page(a->page);
         if (init_hub >= 0) editorial_load(a, init_hub, false);
     }
-    v->registry = wl_display_get_registry(v->display);
-    wl_registry_add_listener(v->registry, &registry_listen, v);
-    sync_display(v);
+    if (v->display) {
+        v->registry = wl_display_get_registry(v->display);
+        wl_registry_add_listener(v->registry, &registry_listen, v);
+        sync_display(v);
+    }
     bool private_mode = a->controls->view.no_history;
     while (!a->finished) {
-        if (wl_display_dispatch_pending(v->display) < 0) return false;
+        if (v->x11) xevents(v);
+        else if (wl_display_dispatch_pending(v->display) < 0) return false;
         if (a->finished) break;
         bool reset = firefox_forget_pages(a->ff);
         bool privacy = a->controls->view.no_history;
@@ -1930,10 +2021,10 @@ static bool run(struct view *v) {
         }
         screen_present(a);
         if (!present(v)) return false;
-        if (wl_display_prepare_read(v->display) != 0) continue;
-        if (wl_display_flush(v->display) < 0) {
+        if (v->display && wl_display_prepare_read(v->display) != 0) continue;
+        if (v->display && wl_display_flush(v->display) < 0) {
             if (errno != EAGAIN || (!v->waiting && !ring_watch(a->ring, fd, POLLOUT, WRITABLE, false))) {
-                wl_display_cancel_read(v->display);
+                if (v->display) wl_display_cancel_read(v->display);
                 return false;
             }
             v->waiting = true;
@@ -1943,27 +2034,28 @@ static bool run(struct view *v) {
         bool more;
         int got = ring_next(a->ring, &tag, &res, &more, true);
         if (got != 1) {
-            wl_display_cancel_read(v->display);
+            if (v->display) wl_display_cancel_read(v->display);
             return false;
         }
         if (tag == DISPLAY) {
             if (res < 0 || res & (POLLERR | POLLHUP)) {
-                wl_display_cancel_read(v->display);
+                if (v->display) wl_display_cancel_read(v->display);
                 return false;
             }
-            if (wl_display_read_events(v->display) < 0) return false;
+            if (v->display && wl_display_read_events(v->display) < 0) return false;
             if (!more && !ring_watch(a->ring, fd, POLLIN, DISPLAY, true)) return false;
             continue;
         }
-        wl_display_cancel_read(v->display);
+        if (v->display) wl_display_cancel_read(v->display);
         if (tag == FINISHED) {
             if (v->stats) stats_add(v->stats, STAT_GPU, stats_ns() - v->stats->submitted);
             if (!ring_close_fd(a->ring, v->sync_file)) close(v->sync_file);
             v->sync_file = -1;
             if (res < 0) return false;
-        } else if (tag == RETRY)
+        } else if (tag == RETRY) {
             v->retry = false;
-        else if (tag == WRITABLE)
+            if (v->x11) frame_ready(v, (uint32_t)(uint64_t)motion_ms());
+        } else if (tag == WRITABLE)
             v->waiting = false;
 #ifdef PEAR_DBUS
         else if (v->media && tag >= 400 && tag < 600)
@@ -2392,7 +2484,7 @@ static bool offscreen(struct view *v, bool picture) {
     const char *scripts = picture ? getenv("PEAR_SNAPSHOT_SCRIPTS") : NULL;
     if (scripts) script_sample_songs(a);
     if (picture && getenv("PEAR_SNAPSHOT_FAVORITES") && a->tabs[a->page].n) {
-        a->tabs[FAVORITES] = a->tabs[a->page];
+        if (!list_copy(&a->tabs[FAVORITES], &a->tabs[a->page])) return false;
         a->tabs[FAVORITES].first = a->tabs[FAVORITES].selected = 0;
         a->page = FAVORITES;
     }
@@ -2713,7 +2805,7 @@ static bool offscreen(struct view *v, bool picture) {
 }
 static void usage(void) {
     fprintf(stderr, "Usage: pear-native [--market us] [--search TERM] [--play TERM] [--folder PATH] [--offline] "
-                    "[--gpu NAME] [--dmabuf] [--sqpoll] [--] [TRACK...]\n"
+                    "[--gpu NAME] [--legacy] [--x11] [--dmabuf] [--sqpoll] [--] [TRACK...]\n"
                     "Runtime: --install-gecko, --scheduled-gecko, --mcp (MCP over stdio for AI apps).\n"
                     "Views: --preferences, --glass, --top, --tools, --mix, --studio, --plugins, --cast. "
                     "Tests: --test, "
@@ -2731,7 +2823,7 @@ int main(int argc, char **argv) {
     bool enable_sq = false, smoke = false, picture = false, use_curl = false;
     struct area storage = area_new(80 * MIB, false);
     struct app *a = take(&storage, sizeof(*a));
-    if (!a) return 1;
+    if (!a || !lists_init(a)) { area_free(&storage); return 1; }
     a->storage = storage;
     local_init(a);
     a->volume = .7;
@@ -2768,6 +2860,8 @@ int main(int argc, char **argv) {
             v.device = argv[++i];
         else if (!strcmp(arg, "--dmabuf"))
             v.direct = true;
+        else if (!strcmp(arg, "--x11"))
+            v.force_x11 = true;
         else if (!strcmp(arg, "--legacy"))
             a->legacy = true;
         else if (!strcmp(arg, "--offline"))
@@ -2951,7 +3045,7 @@ int main(int argc, char **argv) {
                 v.probe_frames, v.scroller.position);
         if (!v.probe_frames || v.scroller.position != 78 || v.motion.next) code = 1;
     }
-    if (smoke) fprintf(stderr, "Wayland smoke test drew %u frames\n", v.frames);
+    if (smoke) fprintf(stderr, "%s smoke test drew %u frames\n", v.x11 ? "X11" : "Wayland", v.frames);
     stats_print(v.stats, a->width, a->height);
     if (v.stats)
         fprintf(stderr, "Animation clock: %s\n",
@@ -3015,6 +3109,7 @@ out:
     ui_close(a);
     area_free(&a->cover_area);
     area_free(&a->frame);
+    lists_close(a);
     area_free(&storage);
     return code;
 }

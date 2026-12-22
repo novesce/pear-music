@@ -9,7 +9,9 @@
 static struct app a;
 
 static void reset(int count) {
+    lists_close(&a);
     memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
     a.visible = 5;
     a.page = TOP;
     a.random_state = 1234567;
@@ -74,7 +76,7 @@ int main(void) {
     assert(queue_batch(&a, PLAY_NEXT));
     order("1123231238");
     assert(a.queued[1] == Q_REQUEST && a.queued[6] == Q_AFTER && a.queued[9] == Q_AUTO);
-    a.tabs[TOP].n = CAP;
+    COPY(a.tabs[TOP].songs[1].collection, "album");
     assert(!queue_batch(&a, PLAY_NEXT));
     order("1123231238");
     reset(5);
@@ -161,21 +163,18 @@ int main(void) {
     reset(CAP);
     start(TOP, CAP - 1);
     for (int i = 0; i < CAP + 20; ++i) action(ENQUEUE, 0);
-    assert(a.queue_index == 0 && a.tabs[QUEUE].n == CAP);
-    assert(!strcmp(a.tabs[QUEUE].songs[0].id, a.current.id));
+    assert(a.queue_index == CAP - 1 && a.tabs[QUEUE].n == 2 * CAP + 20);
+    assert(!strcmp(a.tabs[QUEUE].songs[a.queue_index].id, a.current.id));
     action(DEQUEUE, NAN);
     action(ENQUEUE, -1);
     action(MOVE_UP, INFINITY);
     action(DEQUEUE, 1.5);
-    assert(a.tabs[QUEUE].n == CAP);
+    assert(a.tabs[QUEUE].n == 2 * CAP + 20);
     start(TOP, CAP / 2);
-    assert(a.queue_index == 0 && a.tabs[QUEUE].n == CAP);
-    a.have_song = false;
-    action(ENQUEUE, 1);
-    assert(!queue_can_start(&a, TOP) && queue_can_start(&a, QUEUE));
+    assert(a.queue_index == CAP / 2 && a.tabs[QUEUE].n == 2 * CAP + 20);
     struct song seed = {.id = "ra.33", .name = "Station · Night Trio"};
     queue_station(&a, &seed);
-    assert(a.tabs[QUEUE].n == CAP && strcmp(a.tabs[QUEUE].songs[0].id, seed.id));
+    assert(a.tabs[QUEUE].n == CAP + 21 && !strcmp(a.tabs[QUEUE].songs[0].id, seed.id));
     reset(3);
     action(SHUFFLE, 0);
     action(ENQUEUE, 1);
@@ -185,7 +184,7 @@ int main(void) {
     assert(queue_active(&a) && a.tabs[QUEUE].n == 2 && a.queued[1] && !strcmp(a.tabs[QUEUE].songs[1].id, "2"));
     reset(4);
     a.page = LIBRARY;
-    a.tabs[LIBRARY] = a.tabs[TOP];
+    assert(list_copy(&a.tabs[LIBRARY], &a.tabs[TOP]));
     struct song *s = a.tabs[LIBRARY].songs;
     strcpy(a.library_route, "artists");
     strcpy(s[0].artist, "Harbour"); strcpy(s[2].artist, "Harbour");
@@ -209,5 +208,34 @@ int main(void) {
     strcpy(a.browser.selected, "Pop");
     assert(queue_batch(&a, PLAY_NEXT));
     order("3124");
+    reset(0);
+    a.page = LIBRARY;
+    struct list *big = &a.tabs[LIBRARY];
+    assert(list_reserve(big, 4097));
+    big->n = 4097;
+    for (int i = 0; i < big->n; i++)
+        snprintf(big->songs[i].id, sizeof big->songs[i].id, "%d", i + 1);
+    start(LIBRARY, 255);
+    action(SHUFFLE, 0);
+    action(SHUFFLE, 0);
+    for (int i = 0; i < big->n; i++) assert(!strcmp(a.tabs[QUEUE].songs[i].id, big->songs[i].id));
+    assert(queue_batch(&a, PLAY_AFTER) && a.tabs[QUEUE].n == 8194);
+    action(PLAY_NEXT, 4096);
+    assert(!strcmp(a.tabs[QUEUE].songs[256].id, "4097"));
+    start(QUEUE, 8194);
+    assert(!strcmp(a.current.id, "4097"));
+    strcpy(a.library_route, "artists");
+    for (int i = 0; i < big->n; ++i) {
+        snprintf(big->songs[i].artist, sizeof big->songs[i].artist, "Artist %04d", i % 1000);
+        snprintf(big->songs[i].album, sizeof big->songs[i].album, "Album %d", i);
+        strcpy(big->songs[i].genre, "Pop");
+    }
+    assert(browser_indices(&a, big->work, true) == 1000 && big->work[999] == 999);
+    strcpy(a.library_route, "genres");
+    strcpy(a.browser.selected, "Pop");
+    int *all = big->work + big->capacity;
+    assert(browser_indices(&a, all, false) == big->n);
+    assert(browser_albums(big, all, big->n, all + big->capacity) == big->n);
+    lists_close(&a);
     puts("Queue snapshot, manual requests, reorder, shuffle, repeat and capacity checks passed.");
 }

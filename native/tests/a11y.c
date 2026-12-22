@@ -98,6 +98,7 @@ static void check_set_value(struct app *a, enum a11y_node node, double val) {
 
 int main(void) {
     struct app a = {0};
+    assert(lists_init(&a));
     struct controls c = {0};
     a.controls = &c;
     a.width = 1280;

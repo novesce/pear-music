@@ -87,7 +87,7 @@ static bool check_pages_view(struct app *a) {
 // Use only the guest chart or an offline fixture to preview a library.
 static void preview_browser(struct app *a, const char *route) {
     if (strcmp(route, "artists") && strcmp(route, "genres")) return;
-    a->tabs[LIBRARY] = a->tabs[a->page];
+    if (!list_copy(&a->tabs[LIBRARY], &a->tabs[a->page])) return;
     a->page = LIBRARY;
     COPY(a->library_route, route);
     if (getenv("PEAR_SNAPSHOT_PICK")) browser_pick(a, atoi(getenv("PEAR_SNAPSHOT_PICK")));
@@ -146,7 +146,7 @@ static bool check_library_browser(struct app *a) {
         bool offline = a->offline;
         a->net = NULL;
         a->offline = false;
-        a->tabs[SEARCH] = *l;
+        if (!list_copy(&a->tabs[SEARCH], l)) return false;
         COPY(a->tabs[SEARCH].songs[0].artist_id, "901");
         a->page = SEARCH;
         compose(a);

@@ -157,8 +157,14 @@ static int cider_cmp_songs(const struct song *a, const struct song *b, int key) 
     return d ? d : cider_cmp_str(a->name, b->name);
 }
 
-// Non-mutating filter & insertion sort (stable, O(N) on already-sorted lists,
-// zero heap allocations, N <= CAP=200).
+// Sort source indices with the original position as the stable tie breaker.
+struct cider_order { const struct list *list; int key; bool desc; };
+static int cider_cmp_index(const void *x, const void *y, void *ctx) {
+    const struct cider_order *o = ctx;
+    int i = *(const int *)x, j = *(const int *)y;
+    int d = cider_cmp_songs(&o->list->songs[i], &o->list->songs[j], o->key);
+    return d ? (o->desc ? -d : d) : i - j;
+}
 static int cider_filter_sort_list(const struct list *l, bool favs_only, int sort_by,
                                   bool desc, int *out_idx, int max_out) {
     if (!l || !out_idx || max_out <= 0) return 0;
@@ -174,18 +180,8 @@ static int cider_filter_sort_list(const struct list *l, bool favs_only, int sort
         }
         return n;
     }
-    for (int i = 1; i < n; i++) {
-        int cur = out_idx[i];
-        int j = i - 1;
-        while (j >= 0) {
-            int cmp = cider_cmp_songs(&l->songs[out_idx[j]], &l->songs[cur], sort_by);
-            if (desc) cmp = -cmp;
-            if (cmp <= 0) break;
-            out_idx[j + 1] = out_idx[j];
-            j--;
-        }
-        out_idx[j + 1] = cur;
-    }
+    struct cider_order order = {l, sort_by, desc};
+    qsort_r(out_idx, n, sizeof *out_idx, cider_cmp_index, &order);
     return n;
 }
 
@@ -204,8 +200,8 @@ static inline void cider_copy_str(char *dst, size_t cap, const char *src) {
 static int cider_build_grid_cards(const struct list *l, const char *route, bool favs_only,
                                   int sort_by, bool desc, struct cider_group_card *out, int cap) {
     if (!l || !out || cap <= 0) return 0;
-    int order[CAP];
-    int m = cider_filter_sort_list(l, favs_only, sort_by, desc, order, CAP);
+    int *order = l->work;
+    int m = cider_filter_sort_list(l, favs_only, sort_by, desc, order, l->n);
     bool is_artists = route && !strcmp(route, "artists");
     bool is_genres = route && !strcmp(route, "genres");
     bool is_albums = route && (!strcmp(route, "albums") || !strcmp(route, "recently-added"));

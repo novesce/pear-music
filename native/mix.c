@@ -535,7 +535,7 @@ int mix_stream_ms(struct mix_options o, bool eligible, const char *current, cons
     if (!eligible || !o.enabled || !o.apple || !current || !next || !*current || !*next ||
         !strcmp(current, next) || !strncmp(current, "ra.", 3) || !strncmp(next, "ra.", 3))
         return 0;
-    return (int)clamp(o.seconds, 1, 3) * 1000;
+    return (int)clamp(o.seconds, 1, MIX_STREAM_SECONDS) * 1000;
 }
 
 int mix_stream(struct ring *r, int fd1, const char *fmt1, int fd2, const char *fmt2,

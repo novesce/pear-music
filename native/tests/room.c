@@ -459,6 +459,7 @@ static void listening_party_upgrades(void) {
 }
 
 int main(void) {
+    assert(lists_init(&a));
     assert(restrict_self());
     a.storage = area_new(1024 * 1024, true);
     a.ring = ring_open(false);

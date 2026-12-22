@@ -32,7 +32,7 @@ static bool valid(const struct smart_rule *r) {
     return r && field(r->name, sizeof r->name, 60) && field(r->text, sizeof r->text, 60) &&
            field(r->artist, sizeof r->artist, 120) && r->source >= SMART_BOTH &&
            r->source <= SMART_FAVORITES && r->order >= SMART_LATEST && r->order <= SMART_TITLE &&
-           r->limit >= 1 && r->limit <= 250 && r->minimum >= 0 && r->minimum <= MAX_PLAYS &&
+           r->limit >= 1 && r->limit <= LIST_MAX && r->minimum >= 0 && r->minimum <= MAX_PLAYS &&
            r->max_seconds >= 0 && r->max_seconds <= 604800;
 }
 static void trim(char *s) {
@@ -190,37 +190,43 @@ static int title(const void *a, const void *b) {
     int order = strcasecmp(l->song->name, r->song->name);
     return order ? order : recent(a, b);
 }
+static int by_key(const void *a, const void *b) {
+    const struct match *l = a, *r = b;
+    int d = strcmp(l->key, r->key);
+    return d ? d : recent(a, b);
+}
 static int collect(const struct smart_set *set, const struct app *a, const struct smart_rule *r,
-                   struct match rows[2 * CAP]) {
+                   struct match *rows) {
     int n = 0;
     for (int source = 0; source < 2; source++) {
         const struct list *list = a->tabs + (source ? FAVORITES : HISTORY);
         if (source && r->source == SMART_HISTORY) continue;
-        for (int i = 0; i < list->n && i < CAP; i++) {
+        for (int i = 0; i < list->n; i++) {
             const struct song *s = list->songs + i;
             char key[33];
             if (!identify(s, key)) continue;
-            int j = 0;
-            while (j < n && strcmp(key, rows[j].key))
-                j++;
-            if (j < n) {
-                if (source) {
-                    rows[j].favorite = true;
-                    if (r->source == SMART_FAVORITES) rows[j].song = s;
-                }
-                continue;
-            }
             int at = lookup(set, key);
             rows[n] = (struct match){.song = s,
-                                     .history = source ? CAP + i : i,
+                                     .history = source ? a->tabs[HISTORY].n + i : i,
                                      .favorite = source != 0,
-                                     .plays = at >= 0  ? set->starts[at].plays
-                                              : source ? 0u
-                                                       : 1u};
+                                     .plays = at >= 0 ? set->starts[at].plays : source ? 0u : 1u};
             COPY(rows[n].key, key);
             n++;
         }
     }
+    // Deduplicate before filtering. Keep the recent play count when a
+    // favorite also appears in the listening history.
+    qsort(rows, n, sizeof *rows, by_key);
+    int unique = 0;
+    for (int j = 0; j < n; ++j) {
+        if (unique && !strcmp(rows[unique - 1].key, rows[j].key)) {
+            if (rows[j].favorite) {
+                rows[unique - 1].favorite = true;
+                if (r->source == SMART_FAVORITES) rows[unique - 1].song = rows[j].song;
+            }
+        } else rows[unique++] = rows[j];
+    }
+    n = unique;
     int matches = 0;
     for (int j = 0; j < n; j++) {
         const struct song *s = rows[j].song;
@@ -244,15 +250,21 @@ int smart_apply(const struct smart_set *set, struct app *a, const struct smart_r
         a->tabs[SMART].n = a->tabs[SMART].first = a->tabs[SMART].selected = 0;
         return 0;
     }
-    struct match rows[2 * CAP];
-    int n = collect(set, a, rule, rows);
-    if (n > rule->limit) n = rule->limit;
-    if (n > CAP) n = CAP;
+    int count = a->tabs[HISTORY].n + (rule->source == SMART_HISTORY ? 0 : a->tabs[FAVORITES].n);
+    struct match *rows = count ? malloc((size_t)count * sizeof *rows) : NULL;
     struct list *list = a->tabs + SMART;
+    int n = rows ? collect(set, a, rule, rows) : 0;
+    if (n > rule->limit) n = rule->limit;
+    if ((count && !rows) || !list_reserve(list, n)) {
+        COPY(a->status, "Not enough memory to build this smart playlist.");
+        n = 0;
+    }
+    ++list->revision;
     list->n = n;
     list->first = list->selected = 0;
     for (int i = 0; i < n; i++)
         list->songs[i] = *rows[i].song;
+    free(rows);
     a->dirty = true;
     return n;
 }
@@ -270,7 +282,8 @@ void smart_stats(const struct smart_set *set, const struct app *a, struct smart_
     *out = (struct smart_stats){0};
     struct smart_rule r = smart_default();
     r.source = SMART_HISTORY;
-    struct match rows[2 * CAP];
+    struct match rows[CAP];
+    if (a->tabs[HISTORY].n > CAP) return;
     int n = collect(set, a, &r, rows);
     for (int i = 0; i < n; i++) {
         const char *artist = rows[i].song->artist;

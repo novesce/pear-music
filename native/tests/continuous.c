@@ -101,7 +101,7 @@ static void settings(void) {
     assert(json_equal(obj, roundtrip));
     json_decref(obj);
     json_decref(roundtrip);
-    assert(mix_stream_ms(o, true, "123", "456") == 3000);
+    assert(mix_stream_ms(o, true, "123", "456") == 4000);
     assert(!mix_stream_ms(o, true, "ra.22", "456") && !mix_stream_ms(o, true, "123", "123"));
 }
 
@@ -267,7 +267,7 @@ static void streams(void) {
     a.started = a.playing = true;
     a.pending = false;
     player_action(&a, NEXT, 0);
-    assert(transition == 3000);
+    assert(transition == 4000);
     a.started = a.playing = true;
     a.pending = false;
     player_action(&a, NEXT, 0);
@@ -367,6 +367,7 @@ static void stations(void) {
     a.ff = NULL;
 }
 int main(void) {
+    assert(lists_init(&a));
     settings();
     assert(restrict_self());
     a.ring = ring_open(false);

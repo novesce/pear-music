@@ -1330,7 +1330,7 @@ static bool request(struct app *a, int i, const char *body, size_t body_len) {
     if (!strcmp(s, "GET")) {
         unsigned first = 0;
         if (!strcmp(path, "/state")) return state(a, i, 0);
-        if (!strncmp(path, "/state?from=", 12) && number(path + 12, &first) && first < CAP)
+        if (!strncmp(path, "/state?from=", 12) && number(path + 12, &first) && first < LIST_MAX)
             return state(a, i, (int)first);
         if (!strcmp(path, "/settings")) {
             json_t *out = settings_json(&r->settings);

@@ -41,16 +41,56 @@ static int seconds(json_t *ms) {
     double d = json_number_value(ms);
     return d >= 1000 && d <= 86400000 ? (int)(d / 1000) : 0;
 }
-static struct song *add(struct list *l, const char *id, const char *name, const char *artist,
+// A growing library gets an open-addressed index. Values are row + 1,
+// so zero-initialized slots are empty. Collections have no song ID.
+static int *id_slot(struct app *a, const char *id) {
+    unsigned hash = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)id; *p; ++p)
+        hash = (hash ^ *p) * 16777619u;
+    unsigned mask = a->library_slots - 1, i = hash & mask;
+    while (a->library_ids[i] &&
+           strcmp(id, a->tabs[LIBRARY].songs[a->library_ids[i] - 1].id))
+        i = (i + 1) & mask;
+    return &a->library_ids[i];
+}
+static bool library_space(struct app *a, size_t count) {
+    struct list *l = a->tabs + LIBRARY;
+    if (!list_reserve(l, count)) return false;
+    int slots = 512;
+    while (slots < 2 * l->capacity) slots *= 2;
+    if (a->library_slots != slots || a->library_revision != l->revision ||
+        a->library_indexed != l->n || !l->n) {
+        if (a->library_slots != slots) {
+            int *table = calloc(slots, sizeof *table);
+            if (!table) return false;
+            free(a->library_ids);
+            a->library_ids = table;
+            a->library_slots = slots;
+        } else memset(a->library_ids, 0, (size_t)slots * sizeof(int));
+        for (int i = 0; i < l->n; ++i)
+            if (*l->songs[i].id) *id_slot(a, l->songs[i].id) = i + 1;
+    }
+    return true;
+}
+
+static struct song *add(struct app *a, struct list *l, const char *id, const char *name, const char *artist,
                         const char *art, int duration, bool favorite) {
     if (!song_id(id) || !*name) return NULL;
-    for (int i = 0; i < l->n; i++)
-        if (!strcmp(id, l->songs[i].id)) {
-            l->songs[i].favorite |= favorite;
-            return &l->songs[i];
-        }
-    if (l->n >= CAP) return NULL;
+    int *slot = l == a->tabs + LIBRARY ? id_slot(a, id) : NULL;
+    if (slot && *slot) {
+        struct song *old = l->songs + *slot - 1;
+        old->favorite |= favorite;
+        return old;
+    }
+    if (!slot)
+        for (int i = 0; i < l->n; i++)
+            if (!strcmp(id, l->songs[i].id)) {
+                l->songs[i].favorite |= favorite;
+                return &l->songs[i];
+            }
+    if (l->n >= l->capacity) return NULL;
     struct song *s = &l->songs[l->n++];
+    if (slot) *slot = l->n;
     *s = (struct song){0};
     COPY(s->id, id);
     COPY(s->name, name);
@@ -73,7 +113,7 @@ static void from_history(struct app *a, json_t *obj) {
             json_t *s = get(tracks, id);
             // Pear's local library stores seconds. Apple returns milliseconds.
             double duration = json_number_value(get(s, "duration"));
-            struct song *entry = add(l, id, str(s, "title"), str(s, "artist"), str(s, "artwork"),
+            struct song *entry = add(a, l, id, str(s, "title"), str(s, "artist"), str(s, "artwork"),
                                      duration > 0 && duration <= 604800 ? (int)duration : 0,
                                      apple_favorite(a, id));
             if (entry && k) entry->local_favorite = true;
@@ -334,11 +374,14 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
         locate_favorites(a,items,next);
         return;
     }
+    if (!library_space(a, l->n + json_array_size(items))) {
+        COPY(a->status, "Library too large or out of memory. Loaded songs are still available.");
+        return;
+    }
     int previous=l->n;
     json_t *item;
     size_t i;
     json_array_foreach(items,i,item) {
-        if (l->n==CAP) break;
         json_t *d=get(item,"attributes");
         const char *type=str(item,"type"), *cid=str(item,"id");
         json_t *cat = !strcmp(type,"songs") ? item :
@@ -391,20 +434,21 @@ static void apply_library(struct app *a, json_t *page, bool cached) {
         if (a->library_kind==FAVORITE_ROWS && strcmp(a->library_route,"songs")) continue;
         int duration=seconds(get(d,"durationInMillis"));
         if (!duration) duration=seconds(get(related,"durationInMillis"));
-        struct song *entry = add(l, id, name, artist, art, duration, fav || apple_favorite(a, id));
+        struct song *entry = add(a, l, id, name, artist, art, duration, fav || apple_favorite(a, id));
         if (!entry) continue;
         if (!*entry->album) COPY(entry->album, label(d, related, "albumName"));
         fill_meta(entry, d, related);
         // A later duplicate may be the first row with an Apple favorite flag.
         if (!cached && fav) player_favorite(a, id, true);
     }
+    a->library_indexed = l->n;
+    a->library_revision = ++l->revision;
     if (cached) return;
-    a->next_offset=l->n<CAP?next:0;
-    // Empty filtered pages are common. A bounded scan prevents an endless
-    // loop on changing or malformed server pagination. More can resume it.
-    bool grouping = a->library_kind == ALL_ROWS && (!strcmp(a->library_route, "genres") ||
-                                                    !strcmp(a->library_route, "artists"));
-    if (a->next_offset && (l->n == previous || grouping) && a->library_scan < 6 && a->page == LIBRARY) {
+    a->next_offset = next;
+    // A valid page resets the empty-page watchdog. Keep exactly one
+    // request outstanding and stop on navigation or non-advancing offsets.
+    if (l->n > previous) a->library_scan = 0;
+    if (next && a->library_scan < 6 && a->page == LIBRARY) {
         fetch_library(a);
         return;
     }
@@ -477,8 +521,7 @@ void catalog_open(struct app *a, const char *route, const char *title) {
         a->browser = (struct library_browser){0};
         if (a->offline || a->guest) {
             const struct list *src = a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];
-            l->n = src->n;
-            memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
+            if (!list_copy(l, src)) { COPY(a->status, "Could not load this list."); return; }
             COPY(a->status, l->n ? "" : "No tracks available to group by genre.");
             a->dirty = true;
             return;
@@ -487,8 +530,7 @@ void catalog_open(struct app *a, const char *route, const char *title) {
         fetch_library(a);
         if (!a->getting_library && !l->n) {
             const struct list *src = a->tabs[TOP].n ? &a->tabs[TOP] : &a->tabs[FAVORITES];
-            l->n = src->n;
-            memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
+            if (!list_copy(l, src)) { COPY(a->status, "Could not load this list."); return; }
             COPY(a->status, l->n ? "Showing catalog music (sign in for your library)" : "Sign in to load your library");
         }
         return;
@@ -501,8 +543,7 @@ void catalog_open(struct app *a, const char *route, const char *title) {
     if (!strcmp(route, "recently-added") && (a->offline || a->guest)) {
         const struct list *src = a->tabs[HISTORY].n ? &a->tabs[HISTORY] :
                                  a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];
-        l->n = src->n;
-        memcpy(l->songs, src->songs, (size_t)src->n * sizeof *l->songs);
+        if (!list_copy(l, src)) { COPY(a->status, "Could not load this list."); return; }
         COPY(a->status, "");
         a->dirty = true;
         return;
@@ -657,7 +698,7 @@ static void lookup_results(struct app *a, int step, json_t *items) {
         json_array_foreach(items, i, v) {
             if (strcmp(str(v, "wrapperType"), "track") || strcmp(str(v, "kind"), "song")) continue;
             id_of(id, v, "trackId");
-            struct song *s = add(l, id, str(v, "trackName"), str(v, "artistName"), str(v, "artworkUrl100"),
+            struct song *s = add(a, l, id, str(v, "trackName"), str(v, "artistName"), str(v, "artworkUrl100"),
                                  seconds(get(v, "trackTimeMillis")), apple_favorite(a, id));
             if (s) {
                 COPY(s->album, str(v, "collectionName"));
@@ -839,6 +880,12 @@ static bool download_cover(struct app *a, struct art *slot) {
         strcpy(tail, "/320x320bb.jpg");
     return fetch(a, url, (int)(slot - a->covers), 0);
 }
+// One wakeup for all visible misses. Recheck visibility and account epoch
+// at redraw instead of retaining URLs or cache-slot pointers in the timer.
+static void cover_wakeup(struct app *a, unsigned ms) {
+    if (a->ring && !a->cover_retry_armed)
+        a->cover_retry_armed = ring_timeout(a->ring, ms, ART_RETRY, false);
+}
 static struct art *load_cover(struct app *a, const char *url, bool ahead) {
     if (a->offline || !cover_url(url)) return NULL;
     struct art *slot = NULL;
@@ -851,9 +898,15 @@ static struct art *load_cover(struct app *a, const char *url, bool ahead) {
                 c->ahead = false;
             }
             if (c->ready) return c;
-            if (c->pending || (c->retry_ns && monotonic_now_ns() < c->retry_ns)) return NULL;
+            if (c->pending || ahead) return NULL;
+            uint64_t now = monotonic_now_ns();
+            if (c->retry_ns > now) {
+                if (c->failures < 3) cover_wakeup(a, (c->retry_ns - now + 999999) / 1000000);
+                return NULL;
+            }
             // A disk miss may have found every download slot busy.
-            if (!ahead) c->pending = download_cover(a, c);
+            c->pending = download_cover(a, c);
+            if (!c->pending) cover_wakeup(a, 250);
             return NULL;
         }
         if (c->pending) {
@@ -871,6 +924,7 @@ static struct art *load_cover(struct app *a, const char *url, bool ahead) {
                          .pending = true, .ahead = ahead};
     COPY(slot->url, url);
     if (!cache_covers(a) || !art_lookup(a, slot)) slot->pending = download_cover(a, slot);
+    if (!slot->pending && !ahead) cover_wakeup(a, 250);
     return NULL;
 }
 struct art *cover(struct app *a, const struct song *s) {
@@ -928,8 +982,12 @@ static void art_done(struct app *a, int request, bool ok) {
         struct art *c = a->covers + request;
         c->pending = false;
         c->ready = ok;
-        // A failed transfer should not pin a permanent placeholder.
-        c->retry_ns = ok ? 0 : monotonic_now_ns() + 30000000000ULL;
+        // Two automatic retries. After that require another user-driven
+        // redraw after the cooldown, so dead URLs cannot keep Pear awake.
+        if (ok) c->failures = 0;
+        else if (c->failures < 3) ++c->failures;
+        unsigned seconds = c->failures == 1 ? 1 : c->failures == 2 ? 4 : 30;
+        c->retry_ns = ok ? 0 : monotonic_now_ns() + seconds * 1000000000ULL;
     }
 }
 
@@ -1157,7 +1215,7 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
         else
             COPY(id, str(v, "id"));
         int count = l->n;
-        add(l, id, str(v, search ? "trackName" : "name"), str(v, "artistName"), str(v, "artworkUrl100"),
+        add(a, l, id, str(v, search ? "trackName" : "name"), str(v, "artistName"), str(v, "artworkUrl100"),
             seconds(get(v, "trackTimeMillis")), request != -3 && apple_favorite(a, id));
         if (l->n > count) {
             COPY(l->songs[count].album, str(v, "collectionName"));
@@ -1187,7 +1245,7 @@ void received(struct app *a, int request, unsigned version, const unsigned char 
 }
 void add_local(struct app *a, const char *path) {
     struct list *l = a->tabs + FILES;
-    if (l->n == CAP || !path || !*path) return;
+    if (!path || !*path || !list_reserve(l, l->n + 1)) return;
     char cwd[PATH_MAX];
     if (path[0] != '/' && !getcwd(cwd, sizeof cwd)) return;
     size_t prefix = path[0] == '/' ? 0 : strlen(cwd) + 1;
@@ -1201,7 +1259,7 @@ void add_local(struct app *a, const char *path) {
     }
     memcpy(p + prefix, path, n - prefix);
     struct song *s = &l->songs[l->n++];
-    s->path = p;
+    *s = (struct song){.path = p};
     COPY(s->artist, "Local audio");
     COPY(s->name, strrchr(p, '/') + 1);
     char *ext = strrchr(s->name, '.');

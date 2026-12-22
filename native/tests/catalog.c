@@ -74,7 +74,7 @@ void player_favorite(struct app *app, const char *id, bool on) {
                           strcmp(fav->songs[i].id, id)))
         ++i;
     if (on) {
-        if (matched && i == fav->n && i < CAP && *matched->name) {
+        if (matched && i == fav->n && list_reserve(fav, i + 1) && *matched->name) {
             fav->songs[fav->n++] = *matched;
             fav->songs[i].favorite = true;
             fav->songs[i].local_favorite = false;
@@ -84,7 +84,9 @@ void player_favorite(struct app *app, const char *id, bool on) {
     }
 }
 static void start(enum page page) {
+    lists_close(&a);
     memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
     a.storage = area_new(12 * MIB, false);
     a.ring = ring_open(false);
     assert(a.storage.base && a.ring);
@@ -119,7 +121,9 @@ static void deliver(const char *route,unsigned offset,const char *data) {
     json_decref(obj);
 }
 static void collections(void) {
+    lists_close(&a);
     memset(&a,0,sizeof a);
+    assert(lists_init(&a));
     browsing=true;
     struct list *l=&a.tabs[LIBRARY];
     catalog_open(&a,"favorites/albums","Favorite albums");
@@ -176,9 +180,34 @@ static void collections(void) {
     refresh(&a);
     deliver("playlists",300,"{\"data\":[],\"next\":\"?offset=250\"}");
     assert(!callback && !a.next_offset);
+    const char *routes[] = {"songs", "artists", "genres", "playlists/p.good/tracks"};
+    for (unsigned k = 0; k < LEN(routes); ++k) {
+        catalog_open(&a, routes[k], "Large library");
+        const char *key = k == 3 ? routes[k] : "songs";
+        for (int page = 0; page < 32; ++page) {
+            assert(callback && !strcmp(key, route_name) && requested_offset == (unsigned)page * 50);
+            json_t *data = json_array();
+            for (int j = 0; j < 50; ++j) {
+                char id[32];
+                snprintf(id, sizeof id, "%d", 1000 + page * 49 + j);
+                json_array_append_new(data, json_pack("{s:s,s:s,s:{s:s,s:s}}",
+                    "type","songs","id",id,"attributes","name","Song","artistName","North"));
+            }
+            json_t *reply = json_pack("{s:o}", "data", data);
+            if (page < 31) json_object_set_new(reply, "next", json_sprintf("?offset=%d", (page+1)*50));
+            void (*done)(void *,json_t *) = callback;
+            callback = NULL;
+            done(callback_arg, reply);
+            json_decref(reply);
+        }
+        assert(!callback && !a.next_offset && !a.getting_library);
+        assert(l->n == 1569 && !strcmp(l->songs[1568].id,"2568"));
+    }
 }
 static void favorite_flags(void) {
+    lists_close(&a);
     memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
     char desktop[] = "{\"tracks\":{\"31\":{\"title\":\"Legacy\"}},"
                      "\"favorites\":[\"31\"],\"events\":[{\"id\":\"31\"}]}";
     a.library = desktop;
@@ -257,7 +286,9 @@ static void expect_page(const char *key) {
     assert(loaded && !strcmp(loaded, key));
 }
 static void snapshots(void) {
+    lists_close(&a);
     memset(&a,0,sizeof a);
+    assert(lists_init(&a));
     a.ring=ring_open(false);
     assert(a.ring);
     a.ff=(struct firefox *)&a;

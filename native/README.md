@@ -1,15 +1,19 @@
-# Pear Music for native Wayland
+# Pear Music for Linux
 
-This C11 player opens its own xdg-shell window and composites the
-interface with Vulkan. It builds with GCC on glibc or musl. It is the only
+This C11 player uses Wayland and Vulkan by default. It also supports
+software drawing on Wayland and X11. It builds with GCC on glibc or musl. It is the only
 Pear Music client: the C# and Avalonia app was retired after git43. The
 Debian and AUR packages install it as `pear-music`.
 
 ## Play music
 
 Close any other Pear player using the same private Firefox profile.
-Run `pear-native` in a Wayland session, or `build/pear-native` from this
-source directory. Select a row to start playback.
+Run `pear-native`, or `build/pear-native` from this source directory.
+Select a row to start playback. On Wayland, `--legacy` forces software
+drawing. If no Wayland display is available, Pear can open a standard
+TrueColor X11 display using libX11. Use `--x11` to select it explicitly.
+The X11 fallback supports mouse, wheel and keyboard input. It omits
+GPU glass, Wayland touch gestures and separate Wayland popovers.
 The initial player volume is 70%. System volume is left alone.
 
 Discover opens with the featured track, Heavy Rotation and More to Explore.
@@ -171,14 +175,17 @@ performs the change. A missing response triggers a read-only check.
 The approach follows [Kapple's player controls](https://github.com/Kapy2003/Kapple_Music/blob/64d0bfedda03c5b2bf5c266443fb979a3be8c895/electron/src/engine-playback.js#L6210-L6254).
 
 **Pear favorites** also keeps titles from the desktop app. A cached title
-alone never triggers removal from Apple. The local list holds up to 200 rows.
+alone never triggers removal from Apple. The local list grows as you add favorites.
 Use Apple Library's Favorite Songs collection for an online refresh.
 
 ## Data and compatibility
 
 - The native player reads the desktop library and stores its own edits
   in `native-library.json` and `native-settings.json` under the Pear data
-  directory. Lists and the queue hold up to 200 entries each.
+  directory. The library and queue grow as needed, with a safety limit
+  of 262,144 rows per list. Up to 64 local playlists share a 262,144-entry
+  limit. The saved library including explicit queue requests must fit in
+  128 MiB. Smart playlists can use all your favorites. Recent history keeps 200 rows.
 - The download arrow matches an unprotected file or an entry in the
   configured download manifest. Ambiguous matches stop for review.
   Subscription streams and previews are excluded. The Downloads view
@@ -201,8 +208,10 @@ Use Apple Library's Favorite Songs collection for an online refresh.
 
 In **Library → Artists** or **Genres**, filter the list on the left, select
 a name and switch between **Albums** and **Songs**. Both views group the
-loaded library tracks (up to 200). Play, shuffle and queue actions apply to
-that selection. At narrow widths, use the list button to return to the index.
+tracks as Apple returns each page. Keep the view open while it loads.
+Pear stops on a missing or invalid next offset, or after six consecutive
+pages without new matches. Use Refresh to resume an interrupted load.
+Play, shuffle and queue actions use the selection loaded when you click. At narrow widths, use the list button to return to the index.
 
 Click an artist’s name in the player or search results, or the chevron by
 their library heading, to open their catalog profile. It includes Top Songs,
@@ -227,7 +236,7 @@ current song. **Play later** puts it at the end of your requests.
 **Play after this list** puts it after the rest of the source album or
 playlist, before Autoplay. On an album or playlist, **Play all next**
 and **Play all after this list** queue the displayed number of loaded
-tracks in order. If the batch would exceed 200 tracks, nothing changes.
+tracks in order. If the whole batch cannot fit, the queue stays unchanged.
 
 Drag a track to the gap between two upcoming songs in the queue drawer.
 Drop it on the Queue tab to append it. Open the full queue with **Ctrl+Q**
@@ -292,9 +301,11 @@ short lead by gently stretching the outgoing audio without changing pitch.
 It starts playing immediately. The tempo adjustment is capped at 6%.
 The scrubber and lyrics follow the sound you hear.
 
-When the next song starts, the unplayed ending and new intro mix at equal
-power for up to three seconds. This uses one authorized player and a temporary
-stereo buffer in Pear’s private PipeWire route. A late seek, early skip, quiet
+Choose a transition length from 1 to 10 seconds. Pear targets that overlap
+plus two seconds of extra audio to cover loading. If the next song loads
+early, Pear holds its intro until the outgoing ending fits the transition.
+It then mixes the two at equal power using a single authorized player and a
+temporary stereo buffer in Pear’s private PipeWire route. A late seek, early skip, quiet
 outro or slow load can shorten the overlap or leave a gap. Pause holds the
 buffer. Seek and stop clear it. Previews, radio, videos and repeat-one skip
 the effect. Beat detection and tempo and energy controls apply to local mixes.
@@ -503,12 +514,12 @@ source of truth. Edit them directly.
 ## Build
 
 Use a recent Linux host with unprivileged io_uring, clone3, pidfds and
-a Wayland compositor. Use current kernel headers. Tests exercise
+a Wayland compositor or X server. Use current kernel headers. Tests exercise
 io_uring futex operations and multishot timeouts. The renderer checks
 for Vulkan 1.4.340 or newer, `VK_EXT_descriptor_heap`,
 `VK_KHR_shader_untyped_pointers`, DRM properties, buffer device address,
-timeline semaphores and exportable sync file fences. A compatible driver
-is required even for offscreen checks. The build also needs recent
+timeline semaphores and exportable sync file fences. GPU checks require a
+compatible driver. Software drawing still needs the Vulkan loader. The build also needs recent
 SPIRV-Tools with [SPV_EXT_descriptor_heap](https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_descriptor_heap.html)
 and libcurl with HTTPS and WebSockets.
 
@@ -519,7 +530,7 @@ can embed the font, icon and Apple player scripts from the parent directory.
 
 ```sh
 apk add build-base linux-headers pkgconf vulkan-headers vulkan-loader-dev \
-  wayland-dev wayland-protocols spirv-tools freetype-dev libpng-dev \
+  wayland-dev wayland-protocols libx11-dev spirv-tools freetype-dev libpng-dev \
   libjpeg-turbo-dev libxkbcommon-dev curl-dev jansson-dev dbus-dev openssl-dev zlib-dev
 apk add ca-certificates mesa-vulkan-ati mpv curl ffmpeg
 make -j4 CC=gcc

@@ -60,7 +60,7 @@ static void mix_settings(struct app *a, enum sheet page) {
         button(a, ICON_LEFT, "Back to Auto Mix", OPEN, AUTO_MIX);
     } else if (page == AUTO_MIX) {
         COPY(c->title, "Auto Mix");
-        COPY(c->hint, "Apple Music crossfades for up to 3 seconds.");
+        COPY(c->hint, "Apple Music uses the available ending, up to 10 seconds.");
         option(a, ICON_CHECK, "Apply settings", "Next transition", MIX_SAVE, 0);
         for (int i = 0; i < 4; i++)
             option(a, ICON_SOUND, labels[i], toggle(*mix_switch(m, i)), MIX_TOGGLE, i);

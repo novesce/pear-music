@@ -29,6 +29,7 @@ enum event {
     READ_PREFS,
     WRITE_PREFS,
     ART_DONE,
+    ART_RETRY,
     TIP_TIMER,
     FPS_TIMER, // the frame rate limit lets the next lyric frame through
     NET_TIMER = 100,
@@ -152,13 +153,16 @@ struct song {
 // decodes a cover again. Their pixels fault in only as covers arrive.
 enum { CAP = 200, ART = 128, COVER = 320, POSTER = 1200, COVER_STREAMS = 16 };
 struct list {
-    struct song songs[CAP];
-    int n, first, selected;
+    struct song *songs;
+    int *work;
+    int n, first, selected, capacity;
+    unsigned revision;
 };
 struct art {
     char url[768];
     uint64_t serial;
     uint64_t retry_ns;
+    unsigned failures;
     unsigned epoch;
     bool pending, ready, ahead;
     uint32_t *pixels; // COVER x COVER in cover_area, assigned on first use
@@ -233,6 +237,7 @@ struct app {
     struct song current, favorite_target;
     struct art covers[ART];
     struct area cover_area;
+    bool cover_retry_armed;
     // One high-resolution panorama, in a lazy allocation separate from the tile cache.
     struct {
         uint32_t *pixels;
@@ -247,8 +252,10 @@ struct app {
     bool shuffle, started;
     enum repeat_mode repeat;
     unsigned play_count;
-    uint16_t queue_order[CAP];
-    enum queue_kind queued[CAP];
+    int *queue_order, queue_capacity;
+    enum queue_kind *queued;
+    int *library_ids, library_slots, library_indexed;
+    unsigned library_revision;
     struct {
         bool dragging;
         int x, y, before, source;
@@ -308,6 +315,7 @@ struct app {
     struct lens lenses[32];
     unsigned count;
 };
+#include "lists.h"
 static inline bool apple_favorite(const struct app *a, const char *id) {
     const struct list *list = &a->tabs[FAVORITES];
     for (int i = 0; i < list->n; ++i)

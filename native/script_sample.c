@@ -48,7 +48,8 @@ static const struct sample_line lines[] = {
 
 void script_sample_songs(struct app *a) {
     struct list *l = &a->tabs[a->page];
-    memset(l, 0, sizeof *l);
+    l->first = l->selected = l->n = 0;
+    memset(l->songs, 0, CAP * sizeof *l->songs);
     for (size_t i = 0; i < sizeof songs / sizeof *songs && l->n < CAP; i++) {
         struct song *s = &l->songs[l->n++];
         snprintf(s->id, sizeof s->id, "%zu", 900000001 + i);

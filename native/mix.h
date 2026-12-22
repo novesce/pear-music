@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 struct ring;
+enum { MIX_STREAM_SECONDS = 10 };
 struct mix_options {
     int seconds, tempo, loudness;
     bool adaptive, energy, enabled, apple, skips, albums, playlists, live, dj;

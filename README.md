@@ -28,10 +28,11 @@ in appearance settings from the C# app. **Profiles → Restore C# appearance**
 reloads that look. A few desktop features are not in the native player
 yet. See [what is not available](native/README.md#not-yet-available).
 
-The native player needs a Wayland session, io_uring and a Vulkan driver
-with `VK_EXT_descriptor_heap`. There is no X11 version. To stay on the C#
-app, keep `pear-music-bin` 0.1+git43 or earlier, or build commit
-[`e14c65e`](https://github.com/novesce/pear-music/tree/e14c65e).
+Pear needs Linux with io_uring. On Wayland, a compatible Vulkan driver
+with `VK_EXT_descriptor_heap` enables Liquid Glass. Pear uses software
+drawing when that driver is unavailable or when running on X11.
+Use `pear-music --legacy` to force software drawing on Wayland or
+`pear-music --x11` to select the X11 window explicitly.
 
 ## Binary packages
 
@@ -68,7 +69,7 @@ On Arch or CachyOS, install the build and playback dependencies.
 
 ```sh
 sudo pacman -S --needed base-devel git rust vulkan-headers vulkan-icd-loader wayland \
-  wayland-protocols spirv-tools freetype2 libpng libjpeg-turbo libxkbcommon curl \
+  wayland-protocols libx11 spirv-tools freetype2 libpng libjpeg-turbo libxkbcommon curl \
   jansson dbus openssl zlib libpulse mpv ffmpeg gnupg
 ```
 

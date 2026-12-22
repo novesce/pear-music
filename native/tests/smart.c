@@ -15,6 +15,7 @@ static void played(const struct song *s) {
     assert(!smart_played(&set, &app));
 }
 int main(void) {
+    assert(lists_init(&app));
     struct smart_rule r = smart_default();
     assert(!smart_put(&set, -1, &r));
     COPY(r.name, "  Instrumentals ");
@@ -87,5 +88,18 @@ int main(void) {
     json_decref(root);
     assert(restored.count == 1 && restored.rules[0].limit == 25);
     assert(smart_apply(&restored, &app, restored.rules) == 3);
+    assert(list_reserve(f, 600));
+    f->n = 600;
+    for (int i = 0; i < f->n; ++i) {
+        f->songs[i] = (struct song){.name = "Large collection"};
+        snprintf(f->songs[i].id, sizeof f->songs[i].id, "%d", 10000 + i);
+    }
+    r = smart_default();
+    COPY(r.name, "All favorites");
+    r.source = SMART_FAVORITES;
+    r.limit = 600;
+    assert(smart_put(&set, 0, &r));
+    assert(smart_apply(&set, &app, &r) == 600 && !strcmp(out->songs[599].id, "10599"));
+    lists_close(&app);
     puts("Smart playlist filters, privacy, repeat starts, rankings and desktop profile import passed.");
 }

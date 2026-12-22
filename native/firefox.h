@@ -10,6 +10,11 @@ struct firefox;
 // Display state belongs to the profile. Only authorized, checked on the
 // current document, permits transport or account operations.
 enum ff_account { FF_UNKNOWN, FF_CHECKING, FF_SIGNING_IN, FF_SIGNED_IN, FF_SIGNED_OUT };
+// MusicKit can be present but still restoring a returning profile. Only a
+// continuously visible sign-in prompt is evidence of a signed-out account.
+static inline bool ff_guest_confirmed(bool guest, bool fresh, int64_t since, int64_t now) {
+    return guest && (fresh || (since > 0 && now - since >= 12000));
+}
 struct ff_state {
     enum ff_account account;
     bool playing, pending, authorized, ended;

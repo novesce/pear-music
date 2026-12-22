@@ -27,11 +27,11 @@ static void crossfade(void) {
         }
         for (int i = 0; i < STUDIO_BLOCK; ++i) assert(f[i].l == .25f && !f[i].r);
     }
-    assert(delay >= 1730 && delay <= 1750);
+    assert(delay >= 1890 && delay <= 1920);
     assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 1000, .generation = 1}));
     // The player keeps producing A for 0.1 s, then falls silent for 0.8 s.
     int marker = 0, both = 0;
-    for (int n = 0; n < 410; ++n) {
+    for (int n = 0; n < 430; ++n) {
         for (int i = 0; i < STUDIO_BLOCK; ++i)
             f[i] = (struct mix_frame){n < 19 ? .25f : 0, n >= 169 ? .25f : 0};
         processor_run(p, f, &r);
@@ -46,7 +46,7 @@ static void crossfade(void) {
             if (l > .001f && right > .001f) ++both;
         }
     }
-    assert(marker == 1 && both > 44000 && both < 46000);
+    assert(marker == 1 && both > 47600 && both <= 48000);
     assert(f[0].l == 0 && f[0].r == .25f);
     // A seek discards both the lead and any in-flight fade. Commands from
     // the old generation must not start building another lead.
@@ -58,7 +58,7 @@ static void crossfade(void) {
         assert(!processor_run(p, f, &r));
         assert(f[0].r == .2f && f[0].l == 0);
     }
-    // Long tracks reach the three-second limit. Attenuation and mute
+    // A quick start must preserve both the ending and the incoming intro. Attenuation and mute
     // take effect on buffered frames without waiting for the source.
     assert(processor_command(p, &(struct studio_command){
         .op = ARM_FADE, .ms = 3000, .remaining_ms = 62000, .generation = 2}));
@@ -76,7 +76,7 @@ static void crossfade(void) {
     assert(processor_command(p, &(struct studio_command){.op = STREAM_GAIN, .gain = 1}));
     assert(processor_command(p, &(struct studio_command){.op = TRANSITION, .ms = 3000, .generation = 3}));
     both = 0;
-    for (int n = 0; n < 700; ++n) {
+    for (int n = 0; n < 830; ++n) {
         for (int i = 0; i < STUDIO_BLOCK; ++i)
             f[i] = (struct mix_frame){0, n > 50 ? .2f : 0};
         processor_run(p, f, &r);
@@ -84,6 +84,8 @@ static void crossfade(void) {
             if (f[i].l > .00001f && f[i].r > .00001f) ++both;
     }
     assert(both > 143950 && both <= 144000);
+    // A new seek clears the carry from the previous transition.
+    assert(processor_command(p, &(struct studio_command){.op = RESET_TRACK, .generation = 3}));
     // An incoming song that takes too long must never loop old audio.
     assert(processor_command(p, &(struct studio_command){
         .op = ARM_FADE, .ms = 1000, .remaining_ms = 9000, .generation = 3}));
@@ -97,8 +99,47 @@ static void crossfade(void) {
     processor_free(p);
 }
 
+// Simulate a run of tracks and artificial load delays. The final marker
+// used to disappear when B arrived before the reserve was exhausted.
+static void load_jitter(int seconds, int wait_blocks) {
+    struct processor *p = processor_new();
+    assert(p);
+    struct studio_report report = {0};
+    struct mix_frame b[STUDIO_BLOCK];
+    assert(processor_command(p, &(struct studio_command){.op=CONFIGURE, .apple=true}));
+    assert(processor_command(p, &(struct studio_command){.op=APPLE_TRACK, .apple=true}));
+    assert(processor_command(p, &(struct studio_command){
+        .op=ARM_FADE, .ms=seconds*1000, .remaining_ms=216000}));
+    for (int n = 0; n < 40500; n++) {
+        for (int i = 0; i < STUDIO_BLOCK; i++) b[i] = (struct mix_frame){.2f, 0};
+        if (n == 40490) b[0].l = -.2f;
+        processor_run(p, b, &report);
+    }
+    assert(processor_command(p, &(struct studio_command){.op=TRANSITION, .ms=seconds*1000, .generation=1}));
+    int marker = 0, intro = 0, both = 0;
+    for (int n = 0; n < 2400; ++n) {
+        for (int j = 0; j < STUDIO_BLOCK; j++)
+            b[j] = (struct mix_frame){0, n < wait_blocks ? 0 : .2f};
+        if (n == wait_blocks + 10) b[0].r = -.2f;
+        if (n == wait_blocks)
+            assert(processor_command(p, &(struct studio_command){.op=ARM_FADE, .generation=1}));
+        processor_run(p, b, &report);
+        for (int j = 0; j < STUDIO_BLOCK; ++j) {
+            float l = b[j].l, r = b[j].r;
+            assert(fabsf(l*l+r*r-.04f) < .00001f);
+            if (l < 0) ++marker;
+            if (r < 0) ++intro;
+            if (l && r) ++both;
+        }
+    }
+    assert(marker == 1 && intro == 1 && both == STUDIO_RATE * seconds - 1);
+    processor_free(p);
+}
+
 int main(void) {
     crossfade();
+    load_jitter(4, 0);
+    load_jitter(10, 330); // 1.76 s of silence while B loads
     struct processor *p = processor_new();
     assert(p);
     struct mix_frame f[STUDIO_BLOCK], dry[STUDIO_BLOCK];

@@ -6,9 +6,12 @@
 
 // One sequential player. Make room for its next load by stretching the outgoing
 // song a little, then spend that lead exactly once. No replay of the last beat.
-// All indices count stereo frames. The ring covers 3 s + 750 ms of load time
-// and the overlap-add search window. Nothing allocates in the render callback.
-enum { FADE_RING = 1 << 18, FADE_MASK = FADE_RING - 1, FADE_MAX_MS = 3000 };
+// Count stereo frames. Leave space for the load reserve, the search
+// window and a full write block. No allocations in the render callback.
+enum { FADE_RING = 1 << 20, FADE_MASK = FADE_RING - 1, FADE_MAX_MS = MIX_STREAM_SECONDS * 1000,
+       FADE_RESERVE = 2 * STUDIO_RATE };
+_Static_assert(FADE_RING > MIX_STREAM_SECONDS * STUDIO_RATE + FADE_RESERVE + 1280,
+               "fade buffer too short");
 struct stream_fade {
     struct mix_frame ring[FADE_RING];
     float gain, levels[FADE_RING / STUDIO_BLOCK];
@@ -25,7 +28,7 @@ static inline unsigned fade_frames(int ms) {
     return ms <= 0 ? 0 : (ms > FADE_MAX_MS ? FADE_MAX_MS : ms) * (STUDIO_RATE / 1000);
 }
 static void fade_arm(struct stream_fade *f, int ms, int remaining_ms) {
-    unsigned goal = ms > 0 ? fade_frames(ms) + STUDIO_RATE * 3 / 4 : 0;
+    unsigned goal = ms > 0 ? fade_frames(ms) + FADE_RESERVE : 0;
     f->s.goal = goal;
     // Prefer a small, steady tempo adjustment. A late seek or short song
     // earns only a partial fade. Don't chase the deadline with a speed jump.
@@ -41,6 +44,7 @@ static void fade_begin(struct stream_fade *f, int ms) {
     f->s.read = write - delay;
     f->s.left = delay - quiet;
     f->s.limit = fade_frames(ms);
+    f->s.stretch = .06; // drain any unused reserve if B has no successor
     // On a skip, old audio can still be on the monitor for a few blocks.
     // Wait for a gap or the player's confirmation before opening deck B.
     f->s.incoming = quiet >= STUDIO_BLOCK;
@@ -111,21 +115,35 @@ static void fade_run(struct stream_fade *f, struct mix_frame *b) {
             for (int i = 0; i < STUDIO_BLOCK; ++i) b[i] = fade_read(f, f->s.read++);
             return;
         }
-        if (!f->s.length && signal) f->s.length = f->s.left < f->s.limit ? f->s.left : f->s.limit;
-        for (int i = 0; i < STUDIO_BLOCK && f->s.left; ++i) {
-            struct mix_frame a = fade_read(f, f->s.read++);
-            --f->s.left;
-            if (!f->s.length) {
-                // A slow load must run out cleanly, never loop the tail.
-                float g = fminf(1, f->s.left / (float)STUDIO_BLOCK);
+        if (!f->s.length && signal) {
+            f->s.length = f->s.left < f->s.limit ? f->s.left : f->s.limit;
+            // A fast load used to discard the last part of A. Keep B's
+            // intro in the same ring while the surplus plays, then line
+            // the end of the overlap up with the last sample of A.
+            f->s.delay = f->s.left - f->s.length;
+        }
+        if (!f->s.length) {
+            for (int i = 0; i < STUDIO_BLOCK && f->s.left; ++i) {
+                struct mix_frame a = fade_read(f, f->s.read++);
+                float g = fminf(1, --f->s.left / (float)STUDIO_BLOCK);
                 b[i] = (struct mix_frame){a.l * g, a.r * g};
+            }
+            return;
+        }
+        unsigned pos = f->s.write - f->s.delay;
+        fade_write(f, b);
+        f->s.history += STUDIO_BLOCK;
+        for (int i = 0; i < STUDIO_BLOCK; ++i) {
+            if (f->s.left > f->s.length) {
+                b[i] = fade_read(f, f->s.read++);
+                --f->s.left;
                 continue;
             }
-            if (++f->s.mixed == f->s.length) {
-                f->s.left = 0;
-                break; // unity gain on B, exactly zero on A
-            }
-            float phase = (float)M_PI_2 * f->s.mixed / f->s.length;
+            b[i] = fade_read(f, pos + i);
+            if (!f->s.left) continue;
+            struct mix_frame a = fade_read(f, f->s.read++);
+            if (!--f->s.left) continue; // exact unity on B
+            float phase = (float)M_PI_2 * ++f->s.mixed / f->s.length;
             float x = cosf(phase), y = sinf(phase);
             b[i] = (struct mix_frame){a.l * x + b[i].l * y, a.r * x + b[i].r * y};
         }

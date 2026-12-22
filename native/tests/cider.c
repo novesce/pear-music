@@ -275,6 +275,7 @@ static void folder(const char *dir, bool isolated) {
     puts("Cider build folder import and link rejection passed.");
 }
 int main(int argc, char **argv) {
+    assert(lists_init(&app));
     assert(restrict_self());
     char dir[] = "/tmp/pear-cider-XXXXXX", example[PATH_MAX], path[128], file[128];
     assert(mkdtemp(dir));

@@ -22,7 +22,7 @@ enum { OPEN_DIR = 300, SCAN_PID, CHECK_START, BATCH = 4 };
 struct listing {
     _Atomic unsigned ready;
     unsigned n;
-    char names[CAP][NAME_MAX + 1];
+    char names[LIST_MAX][NAME_MAX + 1];
 };
 
 struct folder {
@@ -32,7 +32,7 @@ struct folder {
     int dir, pidfd;
     pid_t pid;
     unsigned checked, busy;
-    bool valid[CAP];
+    bool valid[LIST_MAX];
 };
 
 static void drop(struct ring *r, int fd) {
@@ -100,12 +100,12 @@ _Static_assert(offsetof(struct kernel_entry, d_name) == 19, "getdents64 entry");
 
 static bool collect(int fd, struct listing *out) {
     _Alignas(8) char buf[16384];
-    while (out->n < CAP) {
+    while (out->n < LIST_MAX) {
         long n = pear_syscall6(SYS_getdents64, fd, (long)buf, sizeof buf, 0, 0, 0);
         if (n == -EINTR) continue;
         if (n < 0) return false;
         if (!n) break;
-        for (size_t offset = 0; offset < (size_t)n && out->n < CAP;) {
+        for (size_t offset = 0; offset < (size_t)n && out->n < LIST_MAX;) {
             const size_t fixed = offsetof(struct kernel_entry, d_name);
             if ((size_t)n - offset <= fixed) return false;
             struct kernel_entry *de = (void *)(buf + offset);
@@ -146,19 +146,30 @@ static bool start(struct app *a) {
 
 static int compare(const void *a, const void *b) { return strcmp(a, b); }
 
+static int compare_path(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 static void append(struct app *a) {
     struct folder *f = a->folder;
     struct list *l = &a->tabs[FILES];
     size_t prefix = strlen(f->path);
-    for (unsigned i = 0; i < f->listing.n && l->n < CAP; ++i) {
+    // Directory entries are sorted and unique. Only look up paths already
+    // in Files, which may have come from other directories or the CLI.
+    size_t n = 0;
+    const char **existing = l->n ? malloc((size_t)l->n * sizeof *existing) : NULL;
+    if (l->n && !existing) return;
+    for (int i = 0; i < l->n; ++i)
+        if (l->songs[i].path) existing[n++] = l->songs[i].path;
+    if (n) qsort(existing, n, sizeof *existing, compare_path);
+    for (unsigned i = 0; i < f->listing.n && l->n < LIST_MAX; ++i) {
         const char *name = f->listing.names[i];
         if (!f->valid[i] || strlen(name) + prefix >= PATH_MAX) continue;
         strcpy(f->path + prefix, name);
-        bool seen = false;
-        for (int k = 0; k < l->n && !seen; ++k)
-            seen = l->songs[k].path && !strcmp(l->songs[k].path, f->path);
-        if (!seen) add_local(a, f->path);
+        const char *path = f->path;
+        if (!n || !bsearch(&path, existing, n, sizeof *existing, compare_path)) add_local(a, path);
     }
+    free(existing);
     a->dirty = true;
 }
 
@@ -174,7 +185,7 @@ void folder_event(struct app *a, uint64_t tag, int res, bool more) {
     if (tag == SCAN_PID) {
         reap(a, res < 0);
         if (res < 0 || !atomic_load_explicit(&f->listing.ready, memory_order_acquire) ||
-            f->listing.n > CAP) {
+            f->listing.n > LIST_MAX) {
             folder_free(a);
             return;
         }

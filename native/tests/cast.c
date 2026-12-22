@@ -581,6 +581,7 @@ static void custom_receiver_and_fallback(void) {
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 }
 int main(void) {
+    assert(lists_init(&app));
     signal(SIGPIPE, SIG_IGN);
     alarm(22);
     assert(!setenv("PIPEWIRE_REMOTE", "pear-test-disabled", 1));

@@ -17,32 +17,33 @@ static inline const char *browser_name(const struct app *a, const struct song *s
 static inline bool browser_matches(const struct app *a, const struct song *s) {
     return !strcasecmp(a->browser.selected, browser_name(a, s));
 }
-static inline int browser_indices(const struct app *a, int *indices, bool groups) {
+static inline int row_order(const void *a, const void *b) {
+    return *(const int *)a - *(const int *)b;
+}
+static inline int browser_cmp(const void *x, const void *y, void *context) {
+    const struct app *a = context;
+    const struct song *s = a->tabs[LIBRARY].songs;
+    int d = strcasecmp(browser_name(a, &s[*(const int *)x]), browser_name(a, &s[*(const int *)y]));
+    return d ? d : row_order(x, y);
+}
+static inline int browser_indices(struct app *a, int *indices, bool groups) {
     const struct list *l = &a->tabs[LIBRARY];
     int n = 0;
     for (int i = 0; i < l->n; i++) {
         const struct song *s = &l->songs[i];
         if (*s->collection) continue;
-        if (!groups) {
-            if (browser_matches(a, s)) indices[n++] = i;
-            continue;
-        }
-        const char *label = browser_name(a, s);
-        if (*a->browser.filter && !strcasestr(label, a->browser.filter)) continue;
-        int j = 0;
-        while (j < n && strcasecmp(label, browser_name(a, &l->songs[indices[j]]))) j++;
-        if (j == n) {
-            // The artist column is alphabetical. Genres retain library order.
-            if (!strcmp(a->library_route, "artists"))
-                while (j && strcasecmp(label, browser_name(a, &l->songs[indices[j-1]])) < 0) {
-                    indices[j] = indices[j-1];
-                    j--;
-                }
-            indices[j] = i;
-            n++;
-        }
+        if (groups ? !*a->browser.filter || strcasestr(browser_name(a, s), a->browser.filter) :
+                     browser_matches(a, s))
+            indices[n++] = i;
     }
-    return n;
+    if (!groups || !n) return n;
+    qsort_r(indices, n, sizeof *indices, browser_cmp, a);
+    int out = 1;
+    for (int i = 1; i < n; ++i)
+        if (strcasecmp(browser_name(a, l->songs + indices[i]), browser_name(a, l->songs + indices[out-1])))
+            indices[out++] = indices[i];
+    if (!strcmp(a->library_route, "genres")) qsort(indices, out, sizeof *indices, row_order);
+    return out;
 }
 static inline void browser_pick(struct app *a, int i) {
     struct list *l = &a->tabs[LIBRARY];
@@ -59,18 +60,24 @@ static inline void browser_pick(struct app *a, int i) {
 }
 
 // Albums with the same title by different artists remain distinct.
+static inline int album_cmp(const void *x, const void *y, void *context) {
+    const struct song *s = context, *a = s + *(const int *)x, *b = s + *(const int *)y;
+    int d = strcasecmp(a->album, b->album);
+    if (!d) d = strcasecmp(a->artist, b->artist);
+    return d ? d : row_order(x, y);
+}
 static inline int browser_albums(const struct list *l, const int *songs, int count, int *albums) {
+    memcpy(albums, songs, count * sizeof *albums);
+    qsort_r(albums, count, sizeof *albums, album_cmp, l->songs);
     int n = 0;
     for (int i = 0; i < count; i++) {
-        const struct song *s = &l->songs[songs[i]];
-        int j = 0;
-        if (*s->album) {
-            for (; j < n; j++) {
-                const struct song *other = &l->songs[albums[j]];
-                if (!strcasecmp(other->album, s->album) && !strcasecmp(other->artist, s->artist)) break;
-            }
-        } else j = n;
-        if (j == n) albums[n++] = songs[i];
+        const struct song *s = l->songs + albums[i];
+        if (n && *s->album) {
+            const struct song *other = l->songs + albums[n-1];
+            if (!strcasecmp(other->album, s->album) && !strcasecmp(other->artist, s->artist)) continue;
+        }
+        albums[n++] = albums[i];
     }
+    qsort(albums, n, sizeof *albums, row_order);
     return n;
 }

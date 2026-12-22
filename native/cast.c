@@ -312,8 +312,7 @@ static const struct song *next_queue_song(const struct app *a) {
         else
             return NULL;
     }
-    if (a->shuffle && next_idx < CAP && a->queue_order[next_idx] < (uint16_t)q->n)
-        return &q->songs[a->queue_order[next_idx]];
+    // The queue itself is already in playback order.
     return &q->songs[next_idx];
 }
 

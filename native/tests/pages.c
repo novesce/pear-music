@@ -247,6 +247,7 @@ static void editing(void) {
     json_decref(settings);
 }
 int main(void) {
+    assert(lists_init(&a));
     a.storage = area_new(16 * MIB, false);
     c = calloc(1, sizeof *c);
     assert(a.storage.base && c);

@@ -225,6 +225,7 @@ int main(int argc,char **argv) {
     assert(!symlink(path,symlink_path));
     make_wav(invalid);
     static struct app a;
+    assert(lists_init(&a));
     a.storage=area_new(2*MIB,false);
     a.offline=true;
     assert(restrict_self());

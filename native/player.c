@@ -278,7 +278,7 @@ static void update_favorite_list(struct list *l, const struct song *song, bool o
     int i = 0;
     while (i < l->n && !same_song(&l->songs[i], song->id)) ++i;
     if (on) {
-        if (i == l->n && i < CAP && *song->name) {
+        if (i == l->n && *song->name && list_reserve(l, i + 1)) {
             l->songs[l->n++] = *song;
             l->songs[i].local_favorite = false;
         }
@@ -310,6 +310,7 @@ void player_favorite(struct app *a, const char *id, bool on) {
         for (int i = 0; i < l->n; ++i) {
             struct song *s = &l->songs[i];
             if (!same_song(s, id)) continue;
+            if (s->favorite != on) ++l->revision;
             s->favorite = on;
             if (!matched || !*matched->name) matched = s;
         }
