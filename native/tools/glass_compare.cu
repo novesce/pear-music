@@ -39,7 +39,7 @@ static uchar4 *load(const char *path, int &w, int &h) {
 
 struct Tile {
     double ssim;
-    unsigned error, peak;
+    unsigned error, peak, differing, beyond_one;
 };
 
 // One 8x8 block per window. SSIM uses Rec.709 luma, population moments,
@@ -47,7 +47,7 @@ struct Tile {
 __global__ void compare(const uchar4 *ref, const uchar4 *test, int stride, int w, int h, Tile *out) {
     int tid = threadIdx.x, x = blockIdx.x * 8 + tid % 8, y = blockIdx.y * 8 + tid / 8;
     __shared__ double moments[5][64];
-    __shared__ unsigned error[64], peak[64];
+    __shared__ unsigned error[64], peak[64], differing[64], beyond_one[64];
     bool valid = x < w && y < h;
     uchar4 a = valid ? ref[y * stride + x] : uchar4{};
     uchar4 b = valid ? test[y * stride + x] : uchar4{};
@@ -61,11 +61,15 @@ __global__ void compare(const uchar4 *ref, const uchar4 *test, int stride, int w
     int r = abs(a.x - b.x), g = abs(a.y - b.y), blue = abs(a.z - b.z);
     error[tid] = r * r + g * g + blue * blue;
     peak[tid] = max(max(r, g), blue);
+    differing[tid] = peak[tid] != 0;
+    beyond_one[tid] = peak[tid] > 1;
     __syncthreads();
     for (int d = 32; d; d >>= 1) {
         if (tid < d) {
             for (int k = 0; k < 5; ++k) moments[k][tid] += moments[k][tid + d];
             error[tid] += error[tid + d];
+            differing[tid] += differing[tid + d];
+            beyond_one[tid] += beyond_one[tid + d];
             peak[tid] = max(peak[tid], peak[tid + d]);
         }
         __syncthreads();
@@ -77,7 +81,7 @@ __global__ void compare(const uchar4 *ref, const uchar4 *test, int stride, int w
         double cov = moments[4][0] / n - m * p;
         double s = (2 * m * p + 6.5025) * (2 * cov + 58.5225) /
                    ((m * m + p * p + 6.5025) * (var + 58.5225));
-        out[blockIdx.y * gridDim.x + blockIdx.x] = {s * n, error[0], peak[0]};
+        out[blockIdx.y * gridDim.x + blockIdx.x] = {s * n, error[0], peak[0], differing[0], beyond_one[0]};
     }
 }
 
@@ -113,15 +117,26 @@ int main(int argc, char **argv) {
     check(cudaGetLastError());
     check(cudaMemcpy(host.data(), tiles, host.size() * sizeof(Tile), cudaMemcpyDeviceToHost));
     double error = 0, ssim = 0;
-    unsigned peak = 0;
+    unsigned peak = 0, differing = 0, beyond_one = 0;
+    int worst_x = x, worst_y = y;
     for (const auto &t : host) {
         error += t.error;
         ssim += t.ssim;
-        if (t.peak > peak) peak = t.peak;
+        differing += t.differing;
+        beyond_one += t.beyond_one;
+        if (t.peak > peak) {
+            peak = t.peak;
+            size_t block = &t - host.data();
+            worst_x = x + 8 * (block % blocks.x);
+            worst_y = y + 8 * (block / blocks.x);
+        }
     }
     double n = w * h, mse = error / (3 * n);
     std::printf("%dx%d  SSIM %.7f  PSNR %.2f dB  RGB RMSE %.3f  max %u\n", w, h, ssim / n,
                 mse ? 10 * std::log10(65025. / mse) : INFINITY, std::sqrt(mse), peak);
+    std::printf("RGB mismatches %u/%u, over 1 code value %u", differing, unsigned(n), beyond_one);
+    if (peak) std::printf(", peak in 8x8 tile at (%d,%d)", worst_x, worst_y);
+    std::printf("\n");
     check(cudaFree(tiles));
     check(cudaFree(a));
     check(cudaFree(b));

@@ -2,6 +2,7 @@
 // Offscreen exercise of the installed driver's descriptor heaps, not a mock.
 // The explicit readback wait is for tests only.
 #include "vk.h"
+#include "software_glass.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,6 +137,55 @@ static bool exercise(struct pear_gpu *g,unsigned w,unsigned h)
     return true;
 }
 
+// Exercise the complete material on a colourful field. Odd dimensions force
+// fractional taps at every blur level. Use a fractional outer boundary to
+// avoid implementation-dependent SDF ties exactly at the shadow cutoff.
+static bool match_software(struct pear_gpu *g,struct glass_optics opt)
+{
+    enum { W=MAX_W, H=MAX_H };
+    struct lens panes[]={{128.25f,57.75f,134,27,19,25,1.2f,.91f},
+                         {268.25f,146.25f,101,77,32,12,.75f,1},
+                         {76.25f,179.25f,35,35,35,14,.7f,.86f}};
+    REQUIRE(gpu_resize(g,W,H));
+    opt.caustic=.84f;
+    opt.dispersion=.36f;
+    opt.magnify=.065f;
+    opt.outer_catch=.6f;
+    opt.rim_width=1.2f;
+    gpu_glass_optics(g,&opt);
+    for (unsigned y=0;y<H;y++) for (unsigned x=0;x<W;x++) {
+        unsigned i=y*W+x;
+        bg[i]=0xff000000u | x*255/W | (y*255/H)<<8 | (x+y)*255/(W+H)<<16;
+        overlay[i]=i%29==0 ? 0xff238765 : i%7==0 ? 0x40081030 : 0;
+    }
+    struct software_glass *cache=NULL;
+    for (int look=1;look<=6;look++) {
+        int diffusion=look==3 ? 0 : look*15;
+        struct glass_material m=glass_material(look,diffusion,93,2);
+        gpu_glass(g,look,diffusion,93,2);
+        REQUIRE(frame(g,look==1,panes,3));
+        REQUIRE(glass_prepare(&cache,bg,W,H,1,&m,&opt,panes,3));
+        glass_span(cache,reference,overlay,bg,0,W*H,false);
+        unsigned peak=0,total=0;
+        for (unsigned i=0;i<W*H;i++) {
+            REQUIRE((reference[i]>>24)==255);
+            if (overlay[i]>>24==255) REQUIRE(reference[i]==overlay[i]);
+            for (int k=0;k<24;k+=8) {
+                unsigned diff=abs((int)(reference[i]>>k&255)-(int)(out[i]>>k&255));
+                if (diff>peak) peak=diff;
+                total+=diff;
+            }
+        }
+        // Different texture units can round a bilinear tap differently.
+        // Check both local errors and systematic drift across the field.
+        if (peak>3 || total>W*H*3/20)
+            fprintf(stderr,"Glass %d, max %u, total %u\n",look,peak,total);
+        REQUIRE(peak<=3 && total<=W*H*3/20);
+    }
+    glass_free(cache);
+    return true;
+}
+
 static bool materials(struct pear_gpu *g)
 {
     const unsigned w=256,h=192,center=w*(h/2)+w/2;
@@ -236,6 +286,7 @@ static bool materials(struct pear_gpu *g)
         prev = cur;
     }
     REQUIRE(prev >= 127);
+    REQUIRE(match_software(g,opt));
     opt.shadow = 0.f;
     gpu_glass_optics(g,&opt);
     return true;
@@ -284,7 +335,7 @@ int main(int argc,char **argv)
             exercise(g,264,196) && exercise(g,257,199) && materials(g) && surfaces(g);
     gpu_close(g);
     if (!ok) return 1;
-    printf("GPU readback passed: glass styles, 12 overlapping surfaces, diffusion, premultiplied alpha, checkerboard, cache, dirty rectangles%s, resize and lens bounds.\n",
+    printf("GPU readback passed: software glass comparison, glass styles, 12 overlapping surfaces, diffusion, premultiplied alpha, checkerboard, cache, dirty rectangles%s, resize and lens bounds.\n",
            in_place ? " (copied and in place)" : "");
     return 0;
 }

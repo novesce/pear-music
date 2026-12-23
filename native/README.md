@@ -12,8 +12,10 @@ Run `pear-native`, or `build/pear-native` from this source directory.
 Select a row to start playback. On Wayland, `--legacy` forces software
 drawing. If no Wayland display is available, Pear can open a standard
 TrueColor X11 display using libX11. Use `--x11` to select it explicitly.
-The X11 fallback supports mouse, wheel and keyboard input. It omits
-GPU glass, Wayland touch gestures and separate Wayland popovers.
+Both software paths draw Liquid Glass on the CPU using the same lens
+geometry and material controls as Vulkan. X11 supports mouse, wheel and
+keyboard input. Wayland touch gestures and separate Wayland popovers
+require a Wayland session.
 Pear starts at 100% player volume and leaves system volume alone.
 **Remember volume on startup** is on for new profiles. Pear saves your level
 when you quit, including mute and the level to restore when you unmute.
@@ -770,6 +772,25 @@ timing on stderr. It requires the high-resolution artwork to load.
 It measures rendering only.
 
 ### Checking the glass
+
+After building Pear, run `tools/check-glass.sh` from `native/` on a
+development machine with Vulkan, CUDA and libpng. It compares the Mojave
+player and Music tools at 1× and 2× across all six presets. The script
+prints the snapshot directory and runs the CUDA harness on each pair.
+It counts RGB mismatches and reports the maximum channel error as well as
+SSIM and PSNR. A rounded SSIM of 1 can hide a few mismatched pixels.
+Different texture samplers and floating-point rounding can affect edges.
+CUDA is only a development dependency for these comparisons.
+
+The [software compositor](software_glass.c) builds the blur pyramid in
+tiles. It caches the lighting behind controls and blends text and controls
+over it each frame. New artwork, resizing or moving a pane can cost more
+than scrolling a stationary one. The CPU cache test runs in `make check-cpu`.
+`make check` also compares a synthetic color field with Vulkan readback.
+These tests cover glass within the window. Desktop translucency and the
+animated transition between cover backgrounds remain Vulkan features.
+
+#### Checking the foreground refraction shortcut
 
 Run the software renderer offline with sample tracks at a fixed size. This
 measures 61 complete menu redraws after three warmups and prints median and

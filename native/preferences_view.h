@@ -505,7 +505,7 @@ static void pref_contents(struct app *a, int x, int y, int width, int step, int 
     int pad = rail ? 17 : 8, top = rail ? 48 : 6;
     int height = top + step * (PS_COUNT / cols) + (rail ? 15 : 6);
     int r = glass(a, x, y, width, height, 15, PANEL_FILL);
-    if (!a->glass || a->legacy) ring(a, x, y, width, height, r, 1, RULE_STRONG);
+    if (!a->glass) ring(a, x, y, width, height, r, 1, RULE_STRONG);
     if (rail) {
         home_label(a, x + pad, y + 29, width - 2 * pad, "CONTENTS", 11);
         char position[24];

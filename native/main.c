@@ -2445,9 +2445,7 @@ static bool check_preferences(struct app *a) {
     if (!p->cider_glass || p->glass_recipe != GLASS_RECIPE_CIDER) return false;
     compose(a);
     unsigned cider_lenses = a->count;
-    // Flat panels are the expected fallback in the software renderer.
-    if (a->legacy ? (cider_lenses || full_lenses) : (!cider_lenses || cider_lenses >= full_lenses))
-        return false;
+    if (!cider_lenses || cider_lenses >= full_lenses) return false;
     a->page = saved_page;
     preferences_action(a, PR_RESET);
     if (a->glass != 2 || a->intensity != 70 || a->tint || a->diffusion != 50 || a->roundness != 50 ||
@@ -2982,8 +2980,7 @@ static bool offscreen(struct view *v, bool picture) {
             }
         }
         compose(a);
-        // Software glass is already painted into the overlay.
-        bool lensed = a->glass && !a->legacy;
+        bool lensed = a->glass != 0;
         if (!a->nhits || a->count > 12 || (!lensed && a->count) ||
             (lensed && !a->count && a->controls->sheet != IMMERSIVE && a->controls->sheet != SCREEN_HERE)) return false;
         if (!picture && a->controls->sheet == STUDIO) {

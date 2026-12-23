@@ -92,7 +92,8 @@ struct pear_gpu {
     bool blits;   // the queue is a graphics queue, so the blit fallback works
     char device_name[128], driver_text[32];
     bool descriptor_heap_ok;
-    float softness, dock_softness, strength, look, spread, fill, scale;
+    float fill;
+    struct glass_material material;
     struct glass_optics optics;
 
     PFN_vkWriteResourceDescriptorsEXT write_resources;
@@ -795,28 +796,9 @@ static unsigned clamp_u(unsigned x, unsigned lo, unsigned hi)
 void gpu_glass(struct pear_gpu *g,unsigned look,unsigned diffusion,unsigned intensity,unsigned scale)
 {
     if (!g) return;
-    // LiquidGlass.Render mixes a softened field with the original at each
-    // pixel. Regular uses a clearer recipe for the low, wide player dock.
-    float d=clamp_u(diffusion,0,100)*.01f;
-    if (look>6) look=2;
-    g->look=(float)look;
-    g->strength=look ? clamp_u(intensity,0,100)*.01f : 0.f;
-    g->scale=(float)clamp_u(scale,1,8);
-    switch (look) {
-    case 1: g->softness=.65f+.35f*d; break;
-    case 3: g->softness=.72f*d; break;
-    case 4: g->softness=.80f+.20f*d; break;
-    case 5: g->softness=.88f*d; break;
-    case 6: g->softness=.03f+.52f*d; break;
-    default: g->softness=.50f+.50f*d; break;
-    }
-    g->dock_softness=look==2 ? .82f*d : g->softness;
-    // Preserve the four half-pixel reduction taps at every setting to
-    // suppress checkerboard aliasing. Vary only the reconstruction taps.
-    float spread=.75f+1.05f*d+.3f*(g->scale-1.f);
-    if (spread>2.f) spread=2.f;
-    if (spread!=g->spread) g->blurred=false;
-    g->spread=spread;
+    struct glass_material m=glass_material(look,diffusion,intensity,scale);
+    if (m.spread!=g->material.spread) g->blurred=false;
+    g->material=m;
 }
 
 void gpu_glass_optics(struct pear_gpu *g,const struct glass_optics *o)
@@ -1049,18 +1031,18 @@ static void dispatch(struct pear_gpu *g,unsigned src,unsigned dst,unsigned mode,
     struct push args = {
         .src=2*src, .dst=2*dst+1, .overlay=(uint32_t)(g->lens_offset-g->plane), .sampler_index=0,
         .width=out.width, .height=out.height, .mode=mode, .count=count,
-        .dx=1.f/(float)in.width,.dy=1.f/(float)in.height,.radius=mode ? g->spread : 1.f,
+        .dx=1.f/(float)in.width,.dy=1.f/(float)in.height,.radius=mode ? g->material.spread : 1.f,
         .lenses=g->staging.address + g->lens_offset };
     if (dst>=OUT) {
         // Glass uses fixed descriptors for the backdrop and previous light.
         // Pass the mix in the blur pipeline's otherwise unused mode word.
         _Static_assert(BG==0 && OLD_LIGHT==1,"glass backdrop descriptor ABI");
         memcpy(&args.mode,&g->fade,sizeof g->fade);
-        args.dx=g->softness;
-        args.dy=g->dock_softness;
-        args.radius=g->strength;
-        args.scale=g->look;
-        const float surface[2]={!g->surface || g->premultiplied ? g->fill : 1.f,g->scale};
+        args.dx=g->material.softness;
+        args.dy=g->material.dock_softness;
+        args.radius=g->material.strength;
+        args.scale=g->material.look;
+        const float surface[2]={!g->surface || g->premultiplied ? g->fill : 1.f,g->material.scale};
         memcpy(&args.pad,surface,sizeof surface);
     }
     _Alignas(16) struct push packet;
@@ -1189,7 +1171,7 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
                     const struct backdrop_fade *fade)
 {
     if (!g || !g->valid || (!background && !g->painted) || !overlay || count>MAX_LENSES || (count && !lenses)) return -2;
-    if (!g->strength) count=0;
+    if (!g->material.strength) count=0;
     if (g->recreate) return -3;
     uint64_t completed;
     if (vkGetSemaphoreCounterValue(g->dev,g->timeline,&completed)!=VK_SUCCESS) return -2;
@@ -1217,7 +1199,7 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     }
     g->fade=fade && g->light_ready ? fade->previous : 0;
     stage_ui(g,overlay,background ? NULL : region);
-    if (count) stage_lenses(dst+g->lens_offset,size,lenses,count,&g->optics,g->scale);
+    if (count) stage_lenses(dst+g->lens_offset,size,lenses,count,&g->optics,g->material.scale);
 
     if (!record(g,index,count,background!=NULL) || !submit(g,index)) return -2;
     if (background || count) g->blurred=count!=0;

@@ -30,7 +30,7 @@ SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.
 # Invented complex-script titles and lyrics for PEAR_SNAPSHOT_SCRIPTS.
 SRC += script_sample.c
 SRC += page_cache.c cover_cache.c translate.c
-SRC += touch.c player_screen.c x11.c
+SRC += touch.c player_screen.c x11.c software_glass.c
 $(BUILD)/player_screen.o: $(BUILD)/xdg-shell-client-protocol.h
 SRC += replay.c replay_panel.c
 DBUS ?= $(shell pkg-config --exists dbus-1 && echo 1 || echo 0)
@@ -112,7 +112,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 SUITES := text blend raster shm frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
-SUITES += touch player_screen widget_board
+SUITES += software_glass touch player_screen widget_board
 SUITES += replay replay_panel covers playlist_panel visible queue_drawer lyric_find translate
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
@@ -128,6 +128,7 @@ check: binaries check-cpu
 BASE_TEST := $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 CATALOG_TEST := $(BUILD)/catalog.o $(BUILD)/page_cache.o $(BUILD)/cover_cache.o
 LOCAL_TEST := $(BASE_TEST) $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o
+$(BUILD)/software_glass-test: tests/software_glass.c $(BUILD)/software_glass.o $(BUILD)/runtime.o $(BUILD)/raster.o
 $(BUILD)/text-test: tests/text.c $(BUILD)/text.o $(BUILD)/assets.o
 $(BUILD)/mix-test: tests/mix.c $(LOCAL_TEST)
 $(BUILD)/library-test: tests/library.c $(LOCAL_TEST) $(CATALOG_TEST) $(BUILD)/library.o $(BUILD)/queue.o
@@ -224,8 +225,8 @@ pgo-use:
 clean:
 	rm -rf $(BUILD)
 -include $(OBJ:.o=.d) $(BUILD)/studio_dsp.d $(BUILD)/sing.d
-$(BUILD)/gpu-test: tests/gpu.c $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lvulkan -lwayland-client
+$(BUILD)/gpu-test: tests/gpu.c $(BUILD)/runtime.o $(BUILD)/software_glass.o $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lvulkan -lwayland-client -lm
 $(BUILD)/local-test: tests/local.c $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -ljansson -lm
 $(BUILD)/ff-test: tests/firefox.c

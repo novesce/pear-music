@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "app.h"
 #include "glass_math.h"
+#include "software_glass.h"
 #include "panels.h"
 #include "sing.h"
 #include "controls.h"
@@ -162,6 +163,8 @@ struct graphics {
     struct scaled scaled[SCALED];
     struct area scaled_area;
     struct area glass_scratch;
+    struct software_glass *software;
+    uint64_t background_generation;
     struct menu_plate menu;
     struct menu_ink ink[2];
     struct painted_menu painted[2];
@@ -234,6 +237,8 @@ void ui_close(struct app *a) {
     for (int i = 0; i < 2; ++i) area_free(&a->ui->backdrop[i].buffer);
     area_free(&a->ui->scaled_area);
     area_free(&a->ui->glass_scratch);
+    glass_free(a->ui->software);
+    a->ui->software = NULL;
     for (int i = 0; i < SCALED; i++)
         a->ui->scaled[i].img = NULL;
 }
@@ -421,6 +426,7 @@ static void aurora(struct app *a, bool vivid) {
         } else g->fade.previous = 0;
         g->front ^= 1;
         a->background = next->buffer.base;
+        g->background_generation++;
         a->backdrop_changed = true;
         return;
     }
@@ -447,6 +453,7 @@ static void aurora(struct app *a, bool vivid) {
     g->fade.previous = 0;
     draw_backdrop(b);
     a->background = b->buffer.base;
+    g->background_generation++;
     a->backdrop_changed = true;
 }
 bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
@@ -478,8 +485,7 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     a->ui->spot.height = 0;
     return true;
 }
-// Rasterize only text and icon coverage into the staging atlas. All full-window
-// filtering, lens shading and final blending run on the GPU.
+// Both compositors consume the same premultiplied foreground and lens list.
 #include "blend.h"
 #include "raster.h"
 // The app icon and cover thumbnails average four source taps per pixel:
@@ -1051,7 +1057,7 @@ static uint32_t panel_fill(const struct app *a, enum paint color) {
 // covers stay in the full-resolution foreground. Nested controls get rim light
 // rather than another optical pass over their parent.
 static void lens(struct app *a, int x, int y, int w, int h, int radius, float opacity, bool modal) {
-    if (!a->glass || a->legacy || w <= 0 || h <= 0) return;
+    if (!a->glass || w <= 0 || h <= 0) return;
     if (a->ui->clip_bottom) {
         // Keep the light on a scrolling card within its viewport. Ease out
         // before clipping instead of drawing a false edge across its middle.
@@ -1111,8 +1117,6 @@ static int glass_with_radius(struct app *a, int x, int y, int w, int h, int radi
     float opacity = color == SIDE_FILL ? (side_op > 0.f ? fmaxf(side_op, 0.72f) : 0.f) : 1.f;
     lens(a, x, y, w, h, radius, opacity, false);
     box(a, x, y, w, h, radius, panel_fill(a, color));
-    if (a->legacy)
-        glint(a, x, y, w, h, radius, (int)(opacity * (color == PANEL_FILL ? 65 : 32)));
     return radius;
 }
 static int glass_float(struct app *a, int x, int y, int w, int h, int radius, enum paint color) {
@@ -1654,13 +1658,11 @@ bool compose_progress(struct app *a, int32_t region[4]) {
     // the next line coming.
     if (words_shown(a, w, h) && a->have_song && lyrics_count(a)) return false;
     if (ui_top_player(a)) {
-        // The glass has a nonuniform bevel. Repaint the isolated strip
-        // including its shadow, without flattening the rest of the window.
+        // The glass field and shadow stay cached behind the transport.
         struct hit b = a->ui->mojave;
         if (!b.w || !a->have_song || a->duration <= 0 || (a->motion && a->motion->shade)) return false;
-        int pad = a->legacy && a->glass ? 5 : 0;
         int32_t rect[4] = {b.x * sc, b.y * sc, (b.x + b.w) * sc, (b.y + b.h) * sc};
-        pear_expand(region, rect, pad * sc);
+        memcpy(region, rect, sizeof rect);
         if (region[0] < 0 || region[1] < 0 || region[2] > (int)a->width || region[3] > (int)a->height)
             return false;
         int hits = a->nhits;
@@ -1799,7 +1801,6 @@ static void pill(struct app *a, int x, int y, int w, const char *name, enum acti
         box(a, x, y, w, 34, r, PAINT(TEXT_INK, 22));
         ring(a, x, y, w, 34, r, 1, RULE_STRONG);
     }
-    if (use_glass && a->legacy) ring(a, x, y, w, 34, r, 1, RULE_STRONG);
     feedback(a, op, arg, x, y, w, 34, r);
     text(a, x + 15, y + 22, w - 22, 13, WHITE, name, true);
     reg(a, x, y, w, 34, op, arg);
@@ -1871,7 +1872,7 @@ static void stage_deck(struct app *a, int sx, int sw, int h) {
     int dh = 88, dy = h - dh - 18;
     int dr = clamp(42 * p->player_round / 100, 2, 42);
     glass_with_radius(a, sx, dy, sw, dh, dr, PLAYER_FILL);
-    if (!a->glass || a->legacy) ring(a, sx, dy, sw, dh, dr, 1, RULE_SOFT);
+    if (!a->glass) ring(a, sx, dy, sw, dh, dr, 1, RULE_SOFT);
     // Top full-width scrubber: elapsed on left, -remaining on right
     double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
     double rem = a->duration > shown ? a->duration - shown : 0.0;
@@ -1965,7 +1966,7 @@ static void deck(struct app *a, int w, int h) {
     } else {
         int dr = clamp(46 * p->player_round / 100, 0, 46);
         glass_with_radius(a, 12 + inset, h - 104, w - 24 - 2 * inset, 92, dr, PLAYER_FILL);
-        if (!a->glass || a->legacy) ring(a, 12 + inset, h - 104, w - 24 - 2 * inset, 92, dr, 1, RULE_SOFT);
+        if (!a->glass) ring(a, 12 + inset, h - 104, w - 24 - 2 * inset, 92, dr, 1, RULE_SOFT);
     }
     if (a->have_song)
         art(a, &a->current, 45 + inset, y - 16, 56, -1);
@@ -2276,29 +2277,10 @@ static int capsule(struct app *a, int x, int y, const struct control *c, int n) 
         box(a, x, y, width, 37, r, PAINT(TEXT_INK, 20));
         ring(a, x, y, width, 37, r, 1, RULE_SOFT);
     }
-    if (use_glass && a->legacy) ring(a, x, y, width, 37, r, 1, RULE_SOFT);
     for (int i = 0; i < n; i++)
         tool(a, x + 22 + 36 * i, y + 18, c[i].icon,
              c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
     return width;
-}
-// The software compositor has no lens shader. Shade only the perimeter
-// of the strip, leaving the artwork visible through the center.
-static void mojave_bevel(struct app *a, int x, int y, int w, int h, int r) {
-    const struct preferences *p = &a->controls->view;
-    if (!a->intensity || p->cider_glass) return;
-    int shadow = p->glass_shadow * a->intensity / 100;
-    for (int i = 1; i <= 5; ++i) {
-        int alpha = shadow * (6 - i) * (6 - i) / 32;
-        ring(a, x - i, y - i, w + 2 * i, h + 2 * i, r + i, 1, RGBA(0, 0, 0, alpha));
-    }
-    int shine = p->glass_specular * (a->controls->theme.light ? 1 : 2);
-    glint(a, x, y, w, h, r, shine);
-    int bevel = 3 + p->glass_bevel / 20;
-    for (int i = 1; i < bevel; ++i) {
-        int alpha = shine * a->intensity * (bevel - i) * (bevel - i) / (400 * bevel * bevel);
-        ring(a, x + i, y + i, w - 2 * i, h - 2 * i, r > i ? r - i : 0, 1, RGBA(255, 255, 255, alpha));
-    }
 }
 // Mojave keeps transport, artwork, seek and volume in one glass strip.
 static void mojave_lcd(struct app *a, int x, int y, int w) {
@@ -2306,7 +2288,6 @@ static void mojave_lcd(struct app *a, int x, int y, int w) {
     int h = 48;
     a->ui->mojave = (struct hit){.x = x, .y = y, .w = w, .h = h};
     int r = a->glass ? glass(a, x, y, w, h, 12, PLAYER_FILL) : 4;
-    if (a->glass && a->legacy) mojave_bevel(a, x, y, w, h, r);
     if (!a->glass) {
         box(a, x, y, w, h, r, PAINT(PLAYER_FILL, 240));
         ring(a, x, y, w, h, r, 1, RULE_STRONG);
@@ -5445,7 +5426,7 @@ static void queue_panel(struct app *a, int w, int h) {
     reg(a, px, py, pw, ph, PANEL_BLOCK, 0);
     int r = cider_glass_only(a) ? matte_panel(a, px, py, pw, ph, 10, SIDE_FILL)
                                 : glass(a, px, py, pw, ph, 16, SIDE_FILL);
-    if (!a->glass || a->legacy) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
+    if (!a->glass) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
     if (!cider_glass_only(a) && a->controls->sheet == HIDDEN) reading_light(a, px, py, pw, r);
     int lx = px + 14, lw = pw - 28, y = py + 12;
     text(a, lx + 2, y + 28, lw - 44, 25, WHITE, "Up next", true);
@@ -6109,8 +6090,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             int alpha = 253 - a->intensity * (c->theme.light ? 52 : 84) / 100;
             alpha = CONTRAST ? 244 : clamp(alpha * (20 + fill_pct) / 65, 36, 224);
             box(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha));
-            if (a->legacy) glint(a, x, y, panel, high, r, 128);
-            ring(a, x, y, panel, high, r, 1, a->legacy ? RULE_STRONG : RULE_SOFT);
+            ring(a, x, y, panel, high, r, 1, RULE_SOFT);
         } else {
             box(a, x, y, panel, high, outer, RULE_STRONG);
             box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
@@ -7509,21 +7489,8 @@ struct flatten_job {
     unsigned width, left, right, top;
     bool bgr;
     const struct menu_ink *now, *old;
+    const struct software_glass *glass;
 };
-// Keep the common full-width case contiguous and the output unaliased
-// so the compiler can vectorize both the full frame and short spans.
-static inline void flatten_span(uint32_t *restrict dst, const uint32_t *overlay, const uint32_t *bg,
-                                size_t n, bool bgr) {
-    for (size_t i = 0; i < n; ++i) {
-        uint32_t o = overlay[i], b = bg[i], k = 255 - (o >> 24);
-        uint32_t r = (o & 255) + div255((b & 255) * k), g = (o >> 8 & 255) + div255((b >> 8 & 255) * k),
-                 bl = (o >> 16 & 255) + div255((b >> 16 & 255) * k);
-        r = r > 255 ? 255 : r;
-        g = g > 255 ? 255 : g;
-        bl = bl > 255 ? 255 : bl;
-        dst[i] = 0xff000000u | (bgr ? r << 16 | g << 8 | bl : bl << 16 | g << 8 | r);
-    }
-}
 static void flatten_rows(void *ctx, int from, int to) {
     const struct flatten_job *j = ctx;
     size_t offset = (size_t)(from + j->top) * j->width + j->left;
@@ -7534,24 +7501,35 @@ static void flatten_rows(void *ctx, int from, int to) {
             uint64_t bits = j->old->row[k] | j->now->row[k];
             while (ink_span(&bits, n, &x, &end)) {
                 size_t i = offset + x;
-                flatten_span(j->dst + i, j->overlay + i, j->background + i, end - x, j->bgr);
+                glass_span(j->glass, j->dst, j->overlay, j->background, i, end - x, j->bgr);
             }
         }
         return;
     }
     if (n == j->width) {
-        flatten_span(j->dst + offset, j->overlay + offset, j->background + offset, n * (to - from), j->bgr);
+        glass_span(j->glass, j->dst, j->overlay, j->background, offset, n * (to - from), j->bgr);
         return;
     }
     for (int y = from; y < to; ++y, offset += j->width)
-        flatten_span(j->dst + offset, j->overlay + offset, j->background + offset, n, j->bgr);
+        glass_span(j->glass, j->dst, j->overlay, j->background, offset, n, j->bgr);
 }
 void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
     int top = damage ? damage[1] : 0, bottom = damage ? damage[3] : (int)a->height;
     struct flatten_job j = {a->background, a->overlay, dst, a->width, damage ? damage[0] : 0,
-                            damage ? (unsigned)damage[2] : a->width, top, bgr, NULL, NULL};
+                            damage ? (unsigned)damage[2] : a->width, top, bgr, NULL, NULL, NULL};
     _Static_assert(sizeof j <= OP_CTX, "flatten job too large");
     struct graphics *g = a->ui;
+    if (!a->glass && g->software) {
+        glass_free(g->software);
+        g->software = NULL;
+    }
+    if (a->count && a->glass && a->intensity) {
+        struct glass_material m = glass_material(a->glass, a->diffusion, a->intensity, a->scale);
+        struct glass_optics o;
+        preferences_glass_optics(a, &o);
+        j.glass = glass_prepare(&g->software, a->background, a->width, a->height,
+                                g->background_generation, &m, &o, a->lenses, a->count);
+    }
     struct painted_menu *out = NULL;
     int32_t rect[4];
     // Track what was drawn into this exact shared buffer. A release can

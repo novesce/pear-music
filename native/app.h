@@ -310,7 +310,7 @@ struct app {
         int count;
         bool loading, waiting;
     } autoplay;
-    bool legacy; // drawing on the CPU without the GPU's glass
+    bool legacy; // drawing and compositing on the CPU
     unsigned catalog_ticket;
     struct {
         unsigned ticket, seconds;
