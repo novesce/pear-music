@@ -283,6 +283,10 @@ void sl_clock_sample(struct sl_clock *c, uint64_t track_key, double position_ms,
         c->run_changes = 0;
     }
 
+    // The first report after resume can have the exact paused position.
+    // Time spent paused must never be extrapolated into the new sample.
+    bool resumed = is_playing && !c->sync_playing;
+    c->sync_playing = is_playing;
     if (c->using_fallback && is_playing && isfinite(fallback_pos_ms)) {
         c->has_sync = true;
         c->sync_pos_ms = fallback_pos_ms;
@@ -292,7 +296,7 @@ void sl_clock_sample(struct sl_clock *c, uint64_t track_key, double position_ms,
     }
 
     bool anchor_stale = c->has_sync && is_playing && (c->sync_track != track_key || fallback_jumped);
-    if (!c->has_sync || c->sync_pos_ms != position_ms || !is_playing || anchor_stale) {
+    if (!c->has_sync || c->sync_pos_ms != position_ms || !is_playing || resumed || anchor_stale) {
         c->has_sync = true;
         c->sync_pos_ms = position_ms;
         c->sync_at_ms = sampled_wall_ms;
@@ -819,13 +823,13 @@ double sl_spring_blur_px(int line_distance) {
     return b > SL_BLUR_MAX_PX ? SL_BLUR_MAX_PX : b;
 }
 
-double sl_spring_line_scale(enum sl_line_state state, double ms, double start_ms, double end_ms) {
-    // Mixed.css:680-706 — 0.2s cubic-bezier(0.37, 0, 0.63, 1) between 1.0 and 1.05.
-    if (state == SL_NOT_SUNG) return 1.0;
-    double on = 1.0 + 0.05 * sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (ms - start_ms) / 200.0);
-    if (state == SL_ACTIVE) return on;
-    double was = 1.0 + 0.05 * sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (end_ms - start_ms) / 200.0);
-    return was + (1.0 - was) * sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (ms - end_ms) / 200.0);
+struct sl_caption sl_spring_caption(enum sl_line_state state, double ms, double start_ms, double end_ms) {
+    // Spring line mode transitions both properties in 200 ms. A short line
+    // starts its release from the scale and opacity actually reached.
+    if (state == SL_NOT_SUNG) return (struct sl_caption){1, .51};
+    double on = sl_cubic_bezier(.37, 0, .63, 1, (fmin(ms, end_ms) - start_ms) / 200);
+    double off = state == SL_SUNG ? sl_cubic_bezier(.37, 0, .63, 1, (ms - end_ms) / 200) : 0;
+    return (struct sl_caption){1 + .05 * on * (1 - off), (.51 + .49 * on) * (1 - off) + .497 * off};
 }
 
 // ---- Bloom renderer exact math ----

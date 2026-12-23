@@ -200,6 +200,19 @@ static void word_timing(const char *dir)
            w[2].at == 10 && w[2].len == 3);
     assert(!unlink(bttml));
 
+    // A parenthesis without word timing belongs to the original line.
+    // Neither the number of words nor a long hold should move its end.
+    put(bttml, "<tt itunes:timing=\"Line\"><body><div>"
+               "<p begin=\"9.180\" end=\"21.950\">Two words (an echo)</p>"
+               "<p begin=\"21.950\" end=\"23.650\">Next</p></div></body></tt>");
+    assert(lyrics_load(&a, bttml));
+    pump(LRC_READ);
+    assert(lyrics_mode(&a) == LYRIC_LINE && lyrics_count(&a) == 2);
+    assert(!strcmp(lyrics_text(&a, 0), "Two words (an echo)") && !*lyrics_background(&a, 0));
+    assert(lyrics_words(&a, 0, false, &w) == 0);
+    assert(lyrics_end(&a, 0) == 21.950 && lyrics_time(&a, 1) == lyrics_end(&a, 0));
+    assert(!unlink(bttml));
+
     // Offline C11 auto-romanization (Korean 1:1 Revised Romanization, Japanese Kana, Cyrillic, Greek)
     // without overwriting Apple <transliterations>.
     char attml[160];

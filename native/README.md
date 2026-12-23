@@ -435,6 +435,9 @@ next song.
 
 **Ctrl+Shift+Y** opens synced lyrics. **Ctrl+Shift+U** opens immersive lyrics.
 Pear loads adjacent LRC files, cached lyrics and available Apple Music lyrics.
+Pear highlights a line as a unit when the source gives only line times.
+Spring sweeps across its height and Bloom fades the line in and out.
+Word and syllable highlights use timestamps supplied with the lyrics.
 Choose **Find timed lyrics on LRCLIB** for another source. The renderer uses
 HarfBuzz and FriBidi to keep marks and joined letters together during timed
 highlighting. Install libthai for dictionary breaks in Thai titles and lyrics.
@@ -776,6 +779,24 @@ compare CPU redraws of the same chart with and without the retained
 spotlight. The check compares pixels and click targets and reports
 timing on stderr. It requires the high-resolution artwork to load.
 It measures rendering only.
+
+### Comparing line timing with Spicy Lyrics
+
+Run `tools/check-lyrics.sh /path/to/spicy-lyrics` from `native/` after building
+Pear. The test needs Python 3.9+, Node with `stripTypeScriptTypes`, CUDA,
+and a local [Spicy Lyrics checkout](https://github.com/Spikerko/spicy-lyrics)
+containing commit `710ce3fdce6954acb14423b613cbd900e567ecf8`. It runs offline.
+To check a song, append a line-timed TTML path and the duration in milliseconds.
+Use ordered, non-overlapping lines with explicit start and end times and no spans.
+
+The harness compares the sidebar at 1× with immersive lyrics at 2×. It
+replays identical playback reports through the upstream TypeScript clock
+and Pear’s C clock at 60, 120, 165 and 240 Hz. It also checks pauses,
+seeks, jitter and offset changes. CUDA evaluates the animation time,
+active line and progress for each frame and compares the scroll targets.
+Only numeric timings reach the reference code. This measures agreement
+on the same cues. The original vocal timing and audio device latency
+require a separate listening check.
 
 ### Checking the glass
 

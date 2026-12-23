@@ -107,6 +107,19 @@ static void test_clock_sync(void) {
     double pp = sl_clock_progress(&c, 1, 60000.0, 5000.0, 180000.0, -250.0, 1.0, false, false);
     assert(approx(pp, 60250.0, 1e-6));
 
+    // The first resumed report can repeat the paused position after a long silence.
+    sl_clock_sample(&c, 1, 60000, 35000, NAN, true);
+    double resumed = sl_clock_progress(&c, 1, 60000, 35000, 180000, 0, 1, true, false);
+    assert(resumed == 60100);
+    assert(sl_animation_ms(resumed, false) == 60100 && sl_animation_ms(resumed, true) == 60066.5);
+    assert(sl_state_at(9179.99, 9180, 21950) == SL_NOT_SUNG);
+    assert(sl_state_at(9180, 9180, 21950) == SL_ACTIVE);
+    assert(sl_state_at(21950, 9180, 21950) == SL_SUNG);
+    assert(sl_state_at(21950, 21950, 23650) == SL_ACTIVE);
+    assert(sl_line_fraction(15565, 9180, 21950) == .5);
+    assert(sl_line_fraction(21950, 9180, 21950) == 1);
+    assert(sl_line_fraction(0, 0, 0) == 0);
+
     // Stall detector & 3-sample recovery streak.
     sl_clock_reset(&c);
     sl_clock_sample(&c, 2, 1000.0, 1000.0, 1000.0, true);
@@ -253,14 +266,16 @@ static void test_bloom_and_scroll(void) {
     assert(approx(sl_bloom_line_scale(SL_SUNG, 3450, 1000, 3000, false), 0.98, 1e-6));
 
     // Spring line-scale smooth ease: 1.0 <-> 1.05 over 200ms (Mixed.css:680-706).
-    assert(approx(sl_spring_line_scale(SL_NOT_SUNG, 0, 1000, 3000), 1.0, 1e-6));
-    assert(approx(sl_spring_line_scale(SL_ACTIVE, 1000, 1000, 3000), 1.0, 1e-6));
-    double mid_s = sl_spring_line_scale(SL_ACTIVE, 1100, 1000, 3000);
+    assert(approx(sl_spring_caption(SL_NOT_SUNG, 0, 1000, 3000).scale, 1.0, 1e-6));
+    assert(approx(sl_spring_caption(SL_ACTIVE, 1000, 1000, 3000).scale, 1.0, 1e-6));
+    assert(approx(sl_spring_caption(SL_ACTIVE, 1100, 1000, 3000).opacity, .755, 1e-6));
+    assert(approx(sl_spring_caption(SL_SUNG, 3250, 1000, 3000).opacity, .497, 1e-6));
+    double mid_s = sl_spring_caption(SL_ACTIVE, 1100, 1000, 3000).scale;
     assert(mid_s > 1.01 && mid_s < 1.04);
-    assert(approx(sl_spring_line_scale(SL_ACTIVE, 1250, 1000, 3000), 1.05, 1e-6));
-    double mid_exit = sl_spring_line_scale(SL_SUNG, 3100, 1000, 3000);
+    assert(approx(sl_spring_caption(SL_ACTIVE, 1250, 1000, 3000).scale, 1.05, 1e-6));
+    double mid_exit = sl_spring_caption(SL_SUNG, 3100, 1000, 3000).scale;
     assert(mid_exit > 1.01 && mid_exit < 1.04);
-    assert(approx(sl_spring_line_scale(SL_SUNG, 3250, 1000, 3000), 1.0, 1e-6));
+    assert(approx(sl_spring_caption(SL_SUNG, 3250, 1000, 3000).scale, 1.0, 1e-6));
 
     // Bloom LineSweep pixel edge math: before word starts, (edge - half) - x <= -fade_px (0% lit).
     {

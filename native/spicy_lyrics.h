@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Faithful 1:1 C11 port of https://github.com/Spikerko/spicy-lyrics core math,
-// clock synchronization, text preprocessing, Spring & Bloom animators, and
-// scroll targeting.
+// Native lyric clock, text preprocessing, Spring and Bloom animators and
+// scroll targeting. See tools/check-lyrics.sh for the Spicy Lyrics comparison.
 #ifndef PEAR_SPICY_LYRICS_H
 #define PEAR_SPICY_LYRICS_H
 
@@ -138,6 +137,29 @@ static inline double sl_clamp(double v, double lo, double hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+// The offline parity test runs these exact three functions on the GPU.
+#ifdef __CUDACC__
+#define SL_TIMING_FN static __host__ __device__ inline
+#else
+#define SL_TIMING_FN static inline
+#endif
+// Scroll selection uses the playback clock. Only the animator is delayed in Bloom.
+SL_TIMING_FN double sl_animation_ms(double clock_ms, bool bloom) {
+    return bloom ? clock_ms - SL_BLOOM_POSITION_OFFSET_MS : clock_ms;
+}
+
+SL_TIMING_FN enum sl_line_state sl_state_at(double ms, double start, double end) {
+    return ms < start ? SL_NOT_SUNG : ms < end ? SL_ACTIVE : SL_SUNG;
+}
+
+SL_TIMING_FN double sl_line_fraction(double ms, double start, double end) {
+    if (ms <= start) return 0;
+    if (ms >= end) return 1;
+    return (ms - start) / (end - start);
+}
+
+#undef SL_TIMING_FN
+
 static inline int sl_offset_clamp(int ms) {
     return ms < -SL_OFFSET_LIMIT_MS ? -SL_OFFSET_LIMIT_MS
            : ms > SL_OFFSET_LIMIT_MS ? SL_OFFSET_LIMIT_MS
@@ -190,7 +212,7 @@ double sl_stops_at(const double (*pts)[2], int n, double u);
 // ---- GetProgress.ts wall-clock synchronization ----
 struct sl_clock {
     // Synced anchor (held when raw sample does not change while playing)
-    bool has_sync;
+    bool has_sync, sync_playing;
     double sync_pos_ms;
     double sync_at_ms;
     uint64_t sync_track;
@@ -290,7 +312,8 @@ double sl_spring_line_opacity(enum sl_line_state state, double ms, double start_
 double sl_spring_dot_open(double ms, double start_ms, double end_ms);
 double sl_spring_dot_room(double ms, double start_ms, double end_ms);
 double sl_spring_blur_px(int line_distance);
-double sl_spring_line_scale(enum sl_line_state state, double ms, double start_ms, double end_ms);
+struct sl_caption { double scale, opacity; };
+struct sl_caption sl_spring_caption(enum sl_line_state state, double ms, double start_ms, double end_ms);
 
 // ---- Bloom renderer exact math ----
 double sl_bloom_lift(double elapsed_ms);
@@ -418,6 +441,7 @@ struct app;
 void lyrics_ui_wheel(double delta_px);
 void lyrics_ui_scroll_active(void);
 void lyrics_ui_seek(struct app *a, double target_s);
+bool lyrics_ui_timing(void);
 bool lyrics_ui_visible(const struct app *);
 bool lyrics_ui_contains(const struct app *, int ux, int uy);
 

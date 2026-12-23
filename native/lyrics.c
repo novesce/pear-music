@@ -517,6 +517,7 @@ static void split_trailing_bg(struct voice *lead, struct voice *bg) {
     }
     // Require real lead text + space before the trailing (...) group.
     if (!found || open_pos < 2 || lead->text[open_pos - 1] != ' ') return;
+    if (!lead->count || lead->w[lead->count - 1].at < open_pos) return;
     size_t bglen = end - open_pos;
     if (bglen >= LINE_BYTES) return;
     memcpy(bg->text, lead->text + open_pos, bglen);
@@ -686,7 +687,10 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                 in_p = false;
                 struct cue c = {.ms = p_begin};
                 strip_bg_parens(&voice[1]);
-                split_trailing_bg(&voice[0], &voice[1]);
+                // In a line-synced document parentheses are part of the line.
+                // Only separate an implicit backing voice when it has timing.
+                if (voice[0].count && strcasecmp(timing_attr, "Line"))
+                    split_trailing_bg(&voice[0], &voice[1]);
                 if (!finish_voice(d, &voice[0], &c.offset, &c.first, &c.count)) {
                     // A line of only background vocals takes the lead.
                     voice[0] = voice[1];

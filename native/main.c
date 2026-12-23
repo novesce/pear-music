@@ -2807,6 +2807,9 @@ static bool offscreen(struct view *v, bool picture) {
         a->guest = true;
         a->position = atof(at);
         a->controls->view.lyrics = true;
+        const char *style = getenv("PEAR_SNAPSHOT_LYRIC_TIMES");
+        if (a->offline && style)
+            a->controls->view.lyric_style = !strcmp(style, "bloom") ? SL_STYLE_BLOOM : SL_STYLE_SPRING;
         // PEAR_SNAPSHOT_CODEC=mp3 draws the quality label for a local file.
         const char *codec = getenv("PEAR_SNAPSHOT_CODEC");
         if (codec && strlen(codec) < sizeof a->local.codec) {
@@ -3021,6 +3024,8 @@ static bool offscreen(struct view *v, bool picture) {
     }
     if (picture) {
         if (getenv("PEAR_BENCH_DISCOVER") && !benchmark_discover(a)) return false;
+        if (at && a->offline && getenv("PEAR_SNAPSHOT_LYRIC_TIMES"))
+            return lyrics_ui_timing();
         return snapshot(a, pixels, w, h);
     }
     if (!check_views(a, pixels)) {

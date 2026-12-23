@@ -3030,7 +3030,7 @@ static double sl_last_report_wall_ms;
 static double sl_last_report_pos;
 static bool sl_last_report_playing;
 static bool frame_clock_ready;
-static double frame_clock_s;
+static double frame_clock_ms;
 static bool lyrics_col_drawn;
 static int lyrics_col_x, lyrics_col_y, lyrics_col_w, lyrics_col_h;
 static int sl_bloom_focus_verse = -1;
@@ -3166,10 +3166,6 @@ void lyrics_ui_seek(struct app *a, double target_s) {
 
     sl_clock_reset(&sl_sync);
     sl_clock_sample(&sl_sync, tkey, target_s * 1000.0, now_wall, NAN, a->playing);
-    sl_sync.has_pred = true;
-    sl_sync.pred_track = tkey;
-    sl_sync.pred_pos_ms = target_s * 1000.0 + (a->playing ? SL_PROGRESS_POSITION_OFFSET_MS : 0.0);
-    sl_sync.pred_at_ms = now_wall;
     sl_last_track_key = tkey;
     sl_last_report_pos = target_s;
     sl_last_report_wall_ms = now_wall;
@@ -3313,11 +3309,9 @@ static int glyphs(const char *s, const char *e) {
     for (; s < e; s++) n += (*s & 0xc0) != 0x80;
     return n;
 }
-// Lays out the words of a line or of its background vocals. Lines timed
-// only as a whole share their length between words by size, so the words
-// still light one after another.
-static void lay_words(struct app *a, int index, bool bg, const char *text, int first, int rows, int size, int start,
-                      int end, int next_start) {
+// Only explicit word marks may drive a syllable sweep. In particular,
+// wrapping a line must never change when it finishes.
+static void lay_words(struct app *a, int index, bool bg, const char *text, int first, int rows, int size) {
     int begin = lay.laid;
     const struct lyric_word *w = NULL;
     // Word times belong to the text they were taken on: romanized text has
@@ -3336,26 +3330,7 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         d->space = w[k].space;
         lay.laid++;
     }
-    bool has_real_marks = (lay.laid > begin);
-    if (!has_real_marks) {
-        int weight = 0;
-        for (int r = first; r < first + rows; r++)
-            for (const char *p = lay.row[r]; p < lay.row_end[r]; p++) weight += *p == ' ' ? 2 : (*p & 0xc0) != 0x80;
-        int at = 0;
-        for (int r = first; r < first + rows && lay.laid < LAID; r++)
-            for (const char *p = lay.row[r]; p < lay.row_end[r] && lay.laid < LAID;) {
-                const char *q = p;
-                while (q < lay.row_end[r] && *q != ' ') q++;
-                struct laid *d = &lay.word[lay.laid++];
-                *d = (struct laid){.s = p, .e = q, .row = r, .space = true};
-                int share = glyphs(p, q) + 2;
-                d->ms = start + (int)((int64_t)(end - start) * at / (weight ? weight : 1));
-                at += share;
-                d->end = start + (int)((int64_t)(end - start) * at / (weight ? weight : 1));
-                p = q;
-                while (p < lay.row_end[r] && *p == ' ') p++;
-            }
-    }
+    if (lay.laid == begin) return;
     // Text between timed pieces, such as punctuation, joins the piece
     // before it; anything before the first joins the first.
     for (int k = begin; k < lay.laid; k++) {
@@ -3367,31 +3342,6 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         if (e > d->e) d->e = e;
         if (k == begin || lay.word[k - 1].row != d->row) d->s = lay.row[d->row];
         d->bg = bg;
-    }
-    // Repair stub-duration last words (e.g. 20-120ms KPoe/TTML final syllables)
-    // using the line's cadence so bounce, sweep, and glow never snap off in 1 frame.
-    if (has_real_marks && lay.laid > begin) {
-        struct laid *last = &lay.word[lay.laid - 1];
-        int raw_dur = last->end - last->ms;
-        if (raw_dur < 180) {
-            int64_t sum_dur = 0;
-            int cnt = 0;
-            for (int k = begin; k < lay.laid - 1; k++) {
-                int kd = lay.word[k].end - lay.word[k].ms;
-                if (kd >= 80 && kd <= 2000) {
-                    sum_dur += kd;
-                    cnt++;
-                }
-            }
-            int avg = cnt > 0 ? (int)(sum_dur / cnt) : 480;
-            int target = clamp(avg * 5 / 4, 460, 720);
-            int cap = (next_start > last->ms + 260) ? next_start
-                      : (next_start > last->ms)     ? last->ms + 260
-                                                    : last->ms + target;
-            int new_end = last->ms + target;
-            if (new_end > cap) new_end = cap;
-            if (new_end > last->end) last->end = new_end;
-        }
     }
     // Pieces up to one followed by a space make a word. Use Spicy Lyrics'
     // JoinSplitWords rules (OFF, FULL, STEADY, HELD), Unicode UnspacedScript,
@@ -3451,7 +3401,7 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         struct sl_letter tmp[64];
         for (int i = k; i <= j; i++)
             group_letters += sl_split_letters(lay.word[i].s, (size_t)(lay.word[i].e - lay.word[i].s), tmp, 64);
-        bool group_capable = has_real_marks && sl_is_letter_capable(style, group_letters, to - from, bg);
+        bool group_capable = sl_is_letter_capable(style, group_letters, to - from, bg);
         int off = 0;
         int gid = (j > k && group_capable && style == SL_STYLE_BLOOM) ? ++flame_group_id : -1;
         for (int i = k; i <= j; i++) {
@@ -3467,9 +3417,7 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
             lay.word[i].flame_offset = (unsigned char)off;
             lay.word[i].flame_total = (unsigned char)(group_letters > 255 ? 255 : group_letters);
             lay.word[i].word_letters = (unsigned char)(group_letters > 255 ? 255 : group_letters);
-            lay.word[i].letters = !has_real_marks ? false
-                                  : (gid >= 0) ? true
-                                               : sl_is_letter_capable(style, li, lay.word[i].end - lay.word[i].ms, bg);
+            lay.word[i].letters = gid >= 0 || sl_is_letter_capable(style, li, lay.word[i].end - lay.word[i].ms, bg);
             off += li;
         }
         k = j + 1;
@@ -3488,6 +3436,30 @@ static void lay_words(struct app *a, int index, bool bg, const char *text, int f
         travel += d->width;
     }
 }
+// Match the seconds-to-milliseconds conversion in Spicy Lyrics. Both
+// scroll and highlight must see the same double at a boundary, e.g.
+// 129.460 s rounds just above 129460 ms.
+static double cue_ms(int ms) { return (ms / 1000.0) * 1000.0; }
+
+static struct sl_scroll_line verse_timing(const struct verse *v) {
+    return (struct sl_scroll_line){.start_ms = cue_ms(v->start), .end_ms = cue_ms(v->end),
+                                   .lead_word_start_ms = cue_ms(v->lead_word_start),
+                                   .is_bg = v->is_bg, .is_dot = v->dots};
+}
+
+// Offline snapshot diagnostic. Export the actual layout after shaping and
+// wrapping, including inserted interludes, without exporting any lyric text.
+bool lyrics_ui_timing(void) {
+    for (int i = 0; i < lay.verses; i++) {
+        const struct verse *v = &lay.verse[i];
+        if (v->credit) continue;
+        struct sl_scroll_line t = verse_timing(v);
+        printf("%.17g %.17g %.17g %d %d %d\n", t.start_ms, t.end_ms, t.lead_word_start_ms,
+               v->words, t.is_bg, t.is_dot);
+    }
+    return lay.verses > 0;
+}
+
 // Wrap every line once per change of lyrics, width or size; drawing then
 // only walks the rows in view.
 static void lay_out(struct app *a, int width, int size, int line, int gap) {
@@ -3510,7 +3482,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     }
     for (const char *p = credit; *p; p++) ckey = (ckey ^ (unsigned char)*p) * 1099511628211ull;
 
-    uint64_t key = ckey;
+    uint64_t key = ckey ^ (uint64_t)lyrics_mode(a);
     key = (key ^ (uint64_t)width) * 1099511628211ull;
     key = (key ^ (uint64_t)size) * 1099511628211ull;
     key = (key ^ (uint64_t)line ^ ((uint64_t)gap << 16)) * 1099511628211ull;
@@ -3541,6 +3513,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     int bg_roman_sz = small * 60 / 100, bg_roman_line = small_line * 62 / 100;
     int trans_sz = size * 55 / 100, trans_line = line * 58 / 100;
     bool timed = n && lyrics_time(a, 0) >= 0;
+    bool syllables = lyrics_mode(a) == LYRIC_SYLLABLE;
     // Rests of 3 s or more get the waiting dots, 5 s when sung lines fade away.
     double rest = pv->drop_sung ? 5 : 3;
     // A long instrumental opening gets the waiting dots, as a gap does.
@@ -3592,6 +3565,8 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         v->height = v->rows * (parens_bg ? small_line : line);
         v->opposite = lyrics_opposite(a, i);
         double lead_end_s = lyrics_end(a, i);
+        if (lead_end_s < 0 && !syllables && i + 1 < n)
+            lead_end_s = verse_end(a, i);
         if (lead_end_s < 0) {
             // Sung lines take their own length, not the silence after them.
             int chars = 0;
@@ -3599,10 +3574,10 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             lead_end_s = fmin(verse_end(a, i), lyrics_time(a, i) + .6 + .085 * chars);
         }
         v->lead_end = (int)lround(lead_end_s * 1000);
-        // Keep a line active across short gaps (< interlude threshold) until the next line
-        // starts so the last word's glow/tail never gets cut off during a brief pause.
+        // Spring respects the end of a line, even across a short rest.
+        // Bloom holds the focus through that rest, as does minimal word mode.
         double ext_end_s = lead_end_s;
-        if (i + 1 < n) {
+        if (i + 1 < n && (pv->lyric_style == SL_STYLE_BLOOM || (syllables && pv->drop_sung))) {
             double next_s = lyrics_time(a, i + 1);
             if (next_s > lead_end_s && next_s - lead_end_s < rest) ext_end_s = next_s;
         }
@@ -3621,9 +3596,8 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         }
         // A subtitle follows its cue as a whole. Its words need not
         // correspond to the original syllables, even in number or order.
-        if (timed && !translated) {
-            int next_ms = (i + 1 < n) ? (int)lround(lyrics_time(a, i + 1) * 1000) : 0;
-            lay_words(a, i, false, s, v->row, v->rows, parens_bg ? small : size, v->start, v->lead_end, next_ms);
+        if (timed && syllables && !translated) {
+            lay_words(a, i, false, s, v->row, v->rows, parens_bg ? small : size);
             if (lay.laid > v->word) {
                 if (lay.word[v->word].ms > v->lead_word_start)
                     v->lead_word_start = lay.word[v->word].ms;
@@ -3658,7 +3632,8 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
             }
             bgv->start = v->start;
             bgv->end = bgv->lead_end = v->lead_end;
-            if (timed) {
+            bgv->lead_word_start = bgv->start;
+            if (timed && syllables) {
                 const struct lyric_word *bw = NULL;
                 int bwn = lyrics_words(a, i, true, &bw);
                 if (bwn > 0 && bw) {
@@ -3666,9 +3641,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
                     int bend = bw[bwn - 1].end > bw[bwn - 1].ms ? bw[bwn - 1].end : bw[bwn - 1].ms + 1;
                     bgv->end = bgv->lead_end = bend;
                 }
-                int next_ms = (i + 1 < n) ? (int)lround(lyrics_time(a, i + 1) * 1000) : 0;
-                lay_words(a, i, true, bg, bgv->row, bgv->rows, small, bgv->start, bgv->lead_end,
-                          next_ms > 0 ? next_ms : v->end);
+                lay_words(a, i, true, bg, bgv->row, bgv->rows, small);
                 if (lay.laid > bgv->word) {
                     if (lay.word[bgv->word].ms > bgv->start)
                         bgv->lead_word_start = lay.word[bgv->word].ms;
@@ -3718,13 +3691,14 @@ static uint64_t song_track_key(const struct app *a) {
     for (const char *p = id; p && *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
     return h;
 }
-static double lyric_clock(struct app *a) {
+static double lyric_clock_ms(struct app *a) {
+    int advance = a->controls->view.lyric_offset + song_offset_ms(a);
     bool deterministic = a->native_test || !a->motion;
     if (deterministic) {
         double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
-        return shown < 0 ? 0 : shown;
+        return sl_clock_progress(&sl_sync, 0, shown * 1000, 0, a->duration * 1000, -advance, 1, false, true);
     }
-    if (frame_clock_ready) return frame_clock_s;
+    if (frame_clock_ready) return frame_clock_ms;
 
     double rate = a->speed > 0 ? a->speed : 1.0;
     double now_wall = sl_now_ms();
@@ -3745,9 +3719,9 @@ static double lyric_clock(struct app *a) {
         sl_last_report_pos = preview;
         sl_last_report_wall_ms = now_wall;
         sl_last_report_playing = false;
-        frame_clock_s = preview;
+        frame_clock_ms = sl_clamp(preview * 1000 + advance, 0, a->duration * 1000);
         frame_clock_ready = true;
-        return frame_clock_s;
+        return frame_clock_ms;
     }
 
     bool holding_seek = false;
@@ -3774,11 +3748,10 @@ static double lyric_clock(struct app *a) {
 
     // Note sign convention: Pear UI positive lyric_offset = earlier,
     // Spicy's GetProgress subtracts playbackOffset (negative = earlier).
-    double pos_ms = sl_clock_progress(&sl_sync, tkey, raw_pos * 1000.0, now_wall,
-                                      a->duration > 0 ? a->duration * 1000.0 : 0.0, 0.0, rate, playing, false);
-    frame_clock_s = pos_ms * 0.001;
+    frame_clock_ms = sl_clock_progress(&sl_sync, tkey, raw_pos * 1000.0, now_wall,
+                                       a->duration * 1000.0, -advance, rate, playing, false);
     frame_clock_ready = true;
-    return frame_clock_s;
+    return frame_clock_ms;
 }
 // The last cue at or before t, or -1.
 static int cue_at_time(const struct app *a, double t) {
@@ -4187,7 +4160,7 @@ static void ink_lay(struct app *a, const struct ink *k, int x, float y, uint32_t
 // 50% where not, with a fill edge 20% of the word wide; background vocals at
 // 60% and 30%. A line waiting to be sung shows at 51%, the line being sung
 // at full strength and a sung one at 49.7%, easing between in 0.2 s.
-enum { NOT_SUNG, ACTIVE, SUNG };
+enum { NOT_SUNG = SL_NOT_SUNG, ACTIVE = SL_ACTIVE, SUNG = SL_SUNG };
 static const float SUNG_ALPHA = .85f, WAIT_ALPHA = .5f, BG_SUNG_ALPHA = .6f, BG_WAIT_ALPHA = .3f;
 static float dots_open(double ms, int start, int end) {
     return (float)sl_spring_dot_open(ms, (double)start, (double)end);
@@ -4289,7 +4262,7 @@ static double sl_glow_spring_step(struct sl_spring *s, double goal, double rise_
 }
 static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct ink *letters_glow, float *glow_max,
                        float *letter_max, const struct verse *v, int pad, int span, int inset, int device, int small,
-                       int line, int size, double ms, int state, int sung_at_ms, float line_scale, bool bloom,
+                       int line, int size, double ms, int state, double sung_at_ms, float line_scale, bool bloom,
                        bool deterministic, double anim_dt) {
     const struct sl_spring_curves *sp = sl_get_spring_curves();
     const struct preferences *pv = &a->controls->view;
@@ -4392,10 +4365,10 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
 
     // Bloom monotonic floatCap (LyricsAnimator.ts:1524, 1583) & SUNG lift settle (2197-2221).
     double float_cap = 1.0;
-    double bloom_lift_left = (bloom && state == SUNG) ? (1.0 - sl_bloom_lift(ms - (double)sung_at_ms)) : 1.0;
+    double bloom_lift_left = (bloom && state == SUNG) ? (1.0 - sl_bloom_lift(ms - sung_at_ms)) : 1.0;
     if (bloom && state == SUNG &&
         (bloom_lift_left > 0.0 ||
-         ms < (double)sung_at_ms + SL_BLOOM_SUNG_DIM_DELAY_MS + SL_BLOOM_SUNG_DIM_DURATION_MS ||
+         ms < sung_at_ms + SL_BLOOM_SUNG_DIM_DELAY_MS + SL_BLOOM_SUNG_DIM_DURATION_MS ||
          ms < last_word_end + SL_BLOOM_SWEEP_RUSH_MS))
         moving = true;
 
@@ -4414,7 +4387,7 @@ static bool draw_words(struct app *a, struct ink *k, struct ink *glow, struct in
         int width = d->width > 1 ? d->width : 1;
 
         if (bloom) {
-            double sung_a = sl_bloom_sung_alpha((enum sl_line_state)state, ms, v->start, (double)sung_at_ms, bg);
+            double sung_a = sl_bloom_sung_alpha((enum sl_line_state)state, ms, v->start, sung_at_ms, bg);
             float lit_a = (float)sung_a;
             bool rushing = (state == SUNG && ms < last_word_end + SL_BLOOM_SWEEP_RUSH_MS);
             float dim_a = (float)((state == SUNG && !rushing) ? sung_a : SL_BLOOM_UNLIT_ALPHA);
@@ -4916,10 +4889,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
     if (!lay.verses) return false;
     bool deterministic = a->native_test || !a->motion;
     double now_wall = sl_now_ms();
-    // Pear's offset UI: positive brings lyrics earlier; add per-song offset.
-    int total_offset_ms = p->lyric_offset + song_offset_ms(a);
-    double t = lyric_clock(a) + total_offset_ms / 1000.0, ms = t * 1000.0;
-    double proc_ms = bloom ? ms - SL_BLOOM_POSITION_OFFSET_MS : ms;
+    double ms = lyric_clock_ms(a);
+    double proc_ms = sl_animation_ms(ms, bloom);
     bool timed = lyrics_time(a, 0) >= 0 && mode != LYRIC_STATIC;
 
     // Update frame dt for stateful Spring pool.
@@ -4945,12 +4916,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             const struct verse *v = &lay.verse[j];
             if (v->credit) continue;
             sv_map[scnt] = j;
-            slines[scnt++] = (struct sl_scroll_line){
-                .start_ms = v->lyric < 0 && !v->after ? 0.0 : (double)v->start,
-                .end_ms = (double)v->end,
-                .lead_word_start_ms = (double)v->lead_word_start,
-                .is_bg = v->is_bg,
-                .is_dot = v->dots};
+            slines[scnt++] = verse_timing(v);
         }
     }
 
@@ -5031,8 +4997,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
         bg_open[j] = 1.0;
         if (v->is_bg && bg_pop_enabled && v->parent_verse >= 0) {
             const struct verse *pv_line = &lay.verse[v->parent_verse];
-            int pstate = proc_ms < pv_line->start ? NOT_SUNG : proc_ms < pv_line->end ? ACTIVE : SUNG;
-            int bstate = proc_ms < v->start ? NOT_SUNG : proc_ms < v->end ? ACTIVE : SUNG;
+            int pstate = sl_state_at(proc_ms, cue_ms(pv_line->start), cue_ms(pv_line->end));
+            int bstate = sl_state_at(proc_ms, cue_ms(v->start), cue_ms(v->end));
             bool want = (pstate == ACTIVE || bstate == ACTIVE);
             if (!want && pstate == SUNG && bstate == SUNG && sl_anim.bg_pop[j].gen == sl_anim.gen &&
                 sl_anim.bg_pop[j].want_open && !list_moving) {
@@ -5144,9 +5110,9 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                            lay.row_end[v->row + r], device * 42 / 100, &k);
             continue;
         }
-        int start = v->lyric < 0 && !v->after ? 0 : v->start, end = v->end, lead_end = v->lead_end;
-        int state = !timed ? SUNG : proc_ms < start ? NOT_SUNG : proc_ms < end ? ACTIVE : SUNG;
-        int sung_at = end;
+        double start = cue_ms(v->start), end = cue_ms(v->end), lead_end = cue_ms(v->lead_end);
+        int state = timed ? (int)sl_state_at(proc_ms, start, end) : SUNG;
+        double sung_at = end;
         // getBloomLineState (LyricsAnimator.ts:1280-1288): early scroll marks finished lines above as Sung.
         if (bloom_early && target_verse >= 0 && state == ACTIVE && j < target_verse && proc_ms >= lead_end) {
             state = SUNG;
@@ -5183,7 +5149,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             float target_blur = compact_view ? fminf(.85f, .28f * (distance - 1))
                                              : (float)sl_spring_blur_px(distance);
             if (state == SUNG) {
-                double bu = sl_clamp((proc_ms - (double)sung_at - 180.0) / 380.0, 0.0, 1.0);
+                double bu = sl_clamp((proc_ms - sung_at - 180.0) / 380.0, 0.0, 1.0);
                 blur = target_blur * (float)sl_cubic_bezier(0.39, 0.575, 0.565, 1.0, bu);
             } else {
                 blur = target_blur;
@@ -5199,14 +5165,18 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             opacity = 1.0f;
             if (!v->is_bg) {
                 bool is_focus = bloom_timed && (j == target_verse);
-                double f_start = (is_focus && state == NOT_SUNG) ? sl_bloom_focus_at_ms : (double)start;
+                double f_start = (is_focus && state == NOT_SUNG) ? sl_bloom_focus_at_ms : start;
                 line_scale = (float)sl_bloom_line_scale((enum sl_line_state)state, proc_ms, f_start, sung_at, is_focus);
             }
         } else {
-            opacity = (float)sl_spring_line_opacity((enum sl_line_state)state, proc_ms, start, end);
-            if (v->is_bg && state == NOT_SUNG && v->parent_verse == now) opacity = 0.85f;
-            if (mode == LYRIC_LINE && !v->is_bg)
-                line_scale = (float)sl_spring_line_scale((enum sl_line_state)state, proc_ms, start, end);
+            if (mode == LYRIC_LINE && !v->is_bg) {
+                struct sl_caption caption = sl_spring_caption((enum sl_line_state)state, proc_ms, start, end);
+                line_scale = (float)caption.scale;
+                opacity = (float)caption.opacity;
+            } else {
+                opacity = (float)sl_spring_line_opacity((enum sl_line_state)state, proc_ms, start, end);
+                if (v->is_bg && state == NOT_SUNG && v->parent_verse == now) opacity = 0.85f;
+            }
         }
         if (v->is_bg && bg_pop_enabled) {
             opacity *= (float)bg_open[j];
@@ -5245,7 +5215,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
         }
         // Settled lines keep their mask. Include sung_at/end so Bloom's SUNG dim
         // (250ms delay + 350ms fade) and lift settle complete before caching.
-        int last = sung_at > lead_end ? sung_at : lead_end;
+        double last = sung_at > lead_end ? sung_at : lead_end;
         for (int n = v->word; n < v->word + v->words; n++) last = lay.word[n].end > last ? lay.word[n].end : last;
         bool still = (!timed || state == NOT_SUNG || (state == SUNG && proc_ms >= last + SL_SPRING_SETTLE_MS)) &&
                      verse_springs_settled(j, v, bloom, deterministic);
@@ -5288,10 +5258,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                     a_val = sl_bloom_line_mode_alpha((enum sl_line_state)state, proc_ms, start, sung_at);
                     if (v->is_bg && a_val > SL_BLOOM_BG_LIT_ALPHA) a_val = SL_BLOOM_BG_LIT_ALPHA;
                 } else {
-                    double ease_on = sl_cubic_bezier(0.37, 0.0, 0.63, 1.0, (proc_ms - start) / 200.0);
-                    double hi_a = v->is_bg ? BG_SUNG_ALPHA : SUNG_ALPHA;
-                    double lo_a = v->is_bg ? BG_WAIT_ALPHA : compact_view ? .57 : .35;
-                    a_val = state == NOT_SUNG ? lo_a : state == ACTIVE ? (lo_a + (hi_a - lo_a) * ease_on) : hi_a;
+                    a_val = state == NOT_SUNG ? (v->is_bg ? BG_WAIT_ALPHA : compact_view ? .57 : .35)
+                                             : (v->is_bg ? BG_SUNG_ALPHA : SUNG_ALPHA);
                 }
                 float lm_lx = (v->opposite != v->rtl) ? (float)(pad + span + inset) : (float)pad;
                 struct pen pn = {line_scale, lm_lx * (1 - line_scale),
@@ -5301,17 +5269,31 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
                     int i = v->row + r, at = (v->opposite != v->rtl) ? span + inset - lay.row_width[i] : 0;
                     ink_text(a, &k, pad + at, pad + pixels(a, r * row_line + text_size), lay.row[i], lay.row_end[i], text_px, &pn);
                 }
+                // Spring line timing is a single vertical gradient over the
+                // complete line box, including wrapped rows. No word clocks.
+                if (!bloom && timed && state == ACTIVE && k.px && v->rows > 0) {
+                    double height = pixels(a, v->rows * row_line) * line_scale;
+                    double edge = pn.oy + pad * line_scale + height * sl_line_fraction(proc_ms, start, end);
+                    double dim = v->is_bg ? BG_WAIT_ALPHA : compact_view ? .57 : .35;
+                    for (int row = k.y0; row < k.y1; ++row) {
+                        double u = sl_clamp((row + .5 - edge) / fmax(1, .2 * height), 0, 1);
+                        if (!u) continue;
+                        int gain = (int)lround(256 * (1 - (1 - dim / a_val) * u));
+                        unsigned char *dst = k.px + (size_t)row * k.w;
+                        for (int col = k.x0; col < k.x1; ++col) dst[col] = (dst[col] * gain + 128) >> 8;
+                    }
+                }
                 if (!bloom && mode == LYRIC_LINE && (state == ACTIVE || state == SUNG) && halo.px) {
                     float raw_lg;
                     if (deterministic) {
-                        raw_lg = (float)fmax(0.0, sl_spring_eval_follow(&sp_curves->line_glow, 0.65, 1.0, 1e9, start, end, proc_ms));
+                        raw_lg = (float)fmax(0.0, sl_spring_eval_follow(&sp_curves->line_glow, 1.0, 0.5, 1e9, start, end, proc_ms));
                     } else {
                         int gslot = sl_line_glow_slot(j);
                         if (sl_anim.line_glow_pool[gslot].gen != sl_anim.gen) {
                             sl_anim.line_glow_pool[gslot].gen = sl_anim.gen;
                             sl_spring_init(&sl_anim.line_glow_pool[gslot].glow, 0.0, 1.0, 0.5, 0.0);
                         }
-                        double pct = (proc_ms - start) / (end > start ? end - start : 1);
+                        double pct = sl_line_fraction(proc_ms, start, end);
                         double goal = state == ACTIVE ? sl_spline_at(&sp_curves->line_glow, pct) : 0.0;
                         raw_lg = (float)sl_glow_spring_step(&sl_anim.line_glow_pool[gslot].glow, goal,
                                                             1.0, 0.5, sl_anim.dt_s);
@@ -5704,7 +5686,8 @@ static void immersive(struct app *a, int w, int h, float shade, float reveal) {
         text(a, left, ty + 28, s, 17, imm_muted, a->current.artist, false);
         if (song_id(a->current.id)) reg(a, left, ty + 8, s, 26, SONG_ARTIST, -1);
         int by = ty + 52;
-        double shown = lyric_clock(a);
+        // The transport follows the media, independently of lyric offsets.
+        double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
         uint32_t bar_col = a->controls && a->controls->view.cider_progress_accent ? LIME : imm_white;
         box(a, left, by, s, 4, 2, imm_track);
         if (a->duration > 0) {
