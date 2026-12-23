@@ -262,6 +262,33 @@ static bool view_target(struct view *v, enum action op, int data) {
     struct hit found = hit_at(v);
     return found.action == op && found.data == data;
 }
+// The partial clock update must cover all changes, including the edge
+// of the software glass. Compare the resulting screen with a fresh frame.
+static bool check_lcd_tick(struct app *a) {
+    size_t bytes = (size_t)a->width * a->height * sizeof(uint32_t);
+    uint32_t *frames = malloc(2 * bytes);
+    if (!frames) return false;
+    double position = a->position;
+    a->position = 180;
+    compose(a);
+    int hits = a->nhits;
+    unsigned lenses = a->count;
+    ui_flatten(a, frames, true, NULL);
+    int32_t rect[4];
+    a->position = 4;
+    bool same = compose_progress(a, rect) && a->nhits == hits && a->count == lenses &&
+                rect[3] < (int)a->height / 4;
+    if (same) {
+        ui_flatten(a, frames, true, rect);
+        compose(a);
+        uint32_t *full = frames + bytes / sizeof *frames;
+        ui_flatten(a, full, true, NULL);
+        same = !memcmp(frames, full, bytes);
+    }
+    a->position = position;
+    free(frames);
+    return same;
+}
 // Use the actual transport, including the 1440 logical pixel window with
 // lyrics shown that used to hide Repeat. Check both the hit and the mode.
 static bool check_transports(struct app *a) {
@@ -287,6 +314,14 @@ static bool check_transports(struct app *a) {
         struct view v = {.a = a, .w = w, .h = h, .inside = true};
         for (int player = 0; player < 3; ++player) {
             p->cider_player_layout = player;
+            if (player == 1 && w >= 1200) {
+                p->lyrics = false;
+                if (!check_lcd_tick(a)) {
+                    fprintf(stderr, "Mojave progress repaint failed at %d\n", w);
+                    return false;
+                }
+                p->lyrics = w == 1440;
+            }
             for (int click_no = 1; click_no <= 3; ++click_no) {
                 compose(a);
                 if (!view_target(&v, VOLUME, 0) || !view_target(&v, COMMAND, CMD_MUTE) ||

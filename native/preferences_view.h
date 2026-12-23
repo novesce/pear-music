@@ -226,7 +226,7 @@ static void pref_access(struct app *a, int x, int y, int w) {
     pref_switch(a, x + 21, y + 124, w - 42, "Higher contrast", p->contrast, PR_CONTRAST);
     pref_switch(a, x + 21, y + 164, w - 42, "Legacy mode: draw without the GPU", p->legacy, PR_LEGACY);
     text(a, x + 21, y + 192, w - 42, 13, GRAY,
-         a->legacy ? "On now. Glass shows as flat panels. Restart to change."
+         a->legacy ? "On now. Glass uses software effects. Restart to change."
                    : "For older or GPU-less computers. Takes effect after a restart.",
          false);
     pref_switch(a, x + 21, y + 224, w - 42, "Screen reader bridge (AT-SPI2)", p->a11y_enabled, PR_A11Y_BRIDGE);

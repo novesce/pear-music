@@ -111,7 +111,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
-SUITES := text blend raster frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
+SUITES := text blend raster shm frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
 SUITES += touch player_screen widget_board
 SUITES += replay replay_panel covers playlist_panel visible queue_drawer lyric_find translate
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
@@ -170,6 +170,8 @@ $(BUILD)/level-test: tests/level.c level.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/scroll-test: tests/scroll.c scroll.h responsive.h motion.h sleeve_motion.h seekbar.h scanout.h frame_stats.h controls.h app.h preferences.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
+$(BUILD)/shm-test: tests/shm.c shm.c shm.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lwayland-client
 $(BUILD)/raster-test: tests/raster.c $(BUILD)/raster.o
 $(BUILD)/raster-test: LDLIBS += -pthread
 $(BUILD)/smart-test: tests/smart.c $(BASE_TEST) $(BUILD)/smart.o
@@ -209,7 +211,7 @@ $(BUILD)/touch-test: tests/touch.c $(BUILD)/touch.o
 $(BUILD)/player_screen-test: tests/player_screen.c
 $(BUILD)/widget_board-test: tests/widget_board.c
 $(BUILD)/playlist_panel-test: tests/playlist_panel.c $(BUILD)/panels.o $(BASE_TEST)
-$(filter-out $(BUILD)/blend-test $(BUILD)/level-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test,$(TESTS)):
+$(filter-out $(BUILD)/shm-test $(BUILD)/blend-test $(BUILD)/level-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test,$(TESTS)):
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 pgo-generate:
 	rm -rf $(BUILD)/pgo

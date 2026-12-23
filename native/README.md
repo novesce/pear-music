@@ -760,14 +760,50 @@ spotlight. The check compares pixels and click targets and reports
 timing on stderr. It requires the high-resolution artwork to load.
 It measures rendering only.
 
+### Checking the glass
+
+Run the software renderer offline with sample tracks at a fixed size. This
+measures 61 complete menu redraws after three warmups and prints median and
+95th percentile CPU times. It excludes display submission and PNG encoding.
+Leave out `--scale 2` to measure 1240 × 860 instead.
+
+```sh
+(
+    export PEAR_SNAPSHOT_SCRIPTS=1 PEAR_SNAPSHOT_MOJAVE=1 PEAR_BENCH_GLASS=1 PEAR_SNAPSHOT_RECIPE=3
+    unset PEAR_GLASS_FULL
+    PEAR_GLASS_FULL=1 build/pear-native --snapshot --offline --legacy --top --scale 2 >build/reference.png
+    build/pear-native --snapshot --offline --legacy --top --scale 2 >build/fast.png
+)
+```
+
+`PEAR_GLASS_FULL=1` selects per-pixel floating-point refraction. The default
+uses the same full-resolution source for Clear Ice, interpolates displacement
+inside the lens and evaluates the rim at each pixel. Change the recipe from
+3 to 0 for Regular. Neither rendering path requires CUDA.
+
+On a CUDA development machine, compare the menu area with the optional
+[image harness](tools/glass_compare.cu). Halve the four coordinates at 1×
+or omit them to compare the entire frame.
+
+```sh
+nvcc -O3 -arch=native tools/glass_compare.cu -lpng -o build/glass-compare
+build/glass-compare build/reference.png build/fast.png 672 72 1136 1576
+```
+
+The harness reports luma SSIM over 8 × 8 windows, RGB PSNR, RMS error and
+peak channel difference. A perfect match gives SSIM 1 and zero RGB error.
+Check the rim and small lettering visually too.
+
 ## Implementation
 
 - **Frame loop.** [main.c](main.c) integrates Wayland read preparation,
   frame callbacks, signalfd, GPU sync files and player watches with
   [ring.c](ring.c). One submitted frame can be in flight. No animation
-  timer submits frames when idle. A timer-only playback change repaints
-  the progress strip and uploads those rows. The final compute pass
-  still composites the entire output image.
+  timer submits frames when idle. Eligible playback ticks repaint just
+  the progress strip or the Mojave player. The final Vulkan compute pass
+  still composites the entire output image. Software rendering tracks
+  changed rectangles separately for both shared buffers. When both are
+  busy the Wayland buffer release wakes the existing io_uring watch.
 - **Rendering.** [ui.c](ui.c) rebuilds the backdrop on resize, artwork or theme changes and rasterizes
   text, icons and controls into premultiplied RGBA8 on the CPU. [vk.c](vk.c)
   uses the [descriptor heap extension](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_descriptor_heap.html).

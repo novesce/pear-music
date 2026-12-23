@@ -407,7 +407,8 @@ void player_select_from(struct app *, enum page, int);
 void player_resume(struct app *, const struct song *, unsigned seconds);
 void player_action(struct app *, enum action, double);
 double player_gain(const struct app *, double volume);
-void ui_flatten(struct app *, uint32_t *dst, bool bgr);
+void ui_flatten(struct app *, uint32_t *dst, bool bgr, const int32_t *damage);
+bool ui_menu_damage(const struct app *, int32_t damage[4]);
 bool auto_lyrics(const struct app *); // Preferences allow automatic LRCLIB lookups // background and overlay into one opaque frame // the slider through the volume curve
 void catalog_prepare_autoplay(struct app *);
 void player_continue_autoplay(struct app *);

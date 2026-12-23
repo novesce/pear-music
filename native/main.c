@@ -145,6 +145,7 @@ struct view {
     struct xkb_state *state;
     struct pear_gpu *gpu;
     struct x11 *x11;
+    bool exposed;
     bool force_x11, renderer_ready;
     struct shm_out *soft; // legacy mode
     struct wl_shm *shm;
@@ -1712,10 +1713,21 @@ static bool present(struct view *v) {
         // Keep the preferred scale so a smaller window can return to it.
         unsigned sc = player_scale(v->w, v->h, v->scale);
         if (!sc) return false;
-        if (!ui_resize(a, v->w * sc, v->h * sc, sc) ||
-            (v->gpu && !gpu_resize(v->gpu, a->width, a->height)) ||
-            (v->soft && !soft_resize(v->soft, a->width, a->height)))
-            return false;
+        if (!ui_resize(a, v->w * sc, v->h * sc, sc)) return false;
+        if (v->gpu && !gpu_resize(v->gpu, a->width, a->height)) {
+            // Device creation can succeed even when the compositor cannot
+            // import the swapchain or there is too little memory for it.
+            // The old overlay may point into the retiring staging buffer.
+            a->overlay = a->frame.base;
+            gpu_close(v->gpu);
+            v->gpu = NULL;
+            v->soft = soft_open(v->shm);
+            if (!v->soft) return false;
+            fprintf(stderr, "Pear: Vulkan window buffers unavailable, using software rendering\n");
+            a->legacy = true;
+            gpu_info_summary(NULL, a->gpu_summary, sizeof a->gpu_summary);
+        }
+        if (v->soft && !soft_resize(v->soft, a->width, a->height)) return false;
         if (v->surface) wl_surface_set_buffer_scale(v->surface, (int)sc);
         v->resize = v->uploaded = false;
     }
@@ -1726,6 +1738,11 @@ static bool present(struct view *v) {
         a->overlay = resident;
         v->uploaded = false;
     }
+    // Both shared buffers may still be with the compositor. Its release
+    // event wakes the existing io_uring multishot watch on the Wayland fd.
+    // Keep the dirty flags and skip composition instead of retrying by timer.
+    uint32_t *software = v->soft ? soft_next(v->soft) : NULL;
+    if (v->soft && !software) return true;
     uint64_t start = v->stats ? stats_ns() : 0;
     if (v->stats && v->stats->callback) {
         stats_add(v->stats, STAT_DISPATCH, start - v->stats->callback);
@@ -1741,6 +1758,7 @@ static bool present(struct view *v) {
         hover(v);
         update_pointer(v);
     }
+    const int32_t *region = (partial || ui_menu_damage(a, damage)) ? damage : NULL;
     uint64_t composed = v->stats ? stats_ns() : 0;
     if (v->stats && !partial) stats_add(v->stats, STAT_COMPOSE, composed - start);
     if (v->surface) {
@@ -1753,10 +1771,12 @@ static bool present(struct view *v) {
     int fd = -4;
     if (v->x11) {
         prefs->can_blend = false;
+        if (v->exposed) region = NULL;
+        v->exposed = false;
         uint32_t *frame = x11_pixels(v->x11, a->width, a->height);
         if (!frame) return false;
-        ui_flatten(a, frame, true);
-        x11_present(v->x11);
+        ui_flatten(a, frame, true, region);
+        x11_present(v->x11, region);
         // XPutImage has no Wayland frame callback. Only schedule ticks
         // for active frames and the initial scroll probe.
         if (a->motion->next || v->bench || (v->scroll_probe && !v->frames)) {
@@ -1767,12 +1787,10 @@ static bool present(struct view *v) {
         fd = -1;
     } else if (v->soft) {
         prefs->can_blend = false;
-        uint32_t *frame = soft_next(v->soft);
-        if (frame) {
-            ui_flatten(a, frame, true);
-            soft_present(v->soft, v->surface);
-            fd = -1;
-        }
+        const int32_t *repaint = soft_repaint(v->soft, region);
+        ui_flatten(a, software, true, repaint);
+        soft_present(v->soft, v->surface);
+        fd = -1;
     } else {
         struct glass_optics optics;
         preferences_glass_optics(a, &optics);
@@ -1780,7 +1798,7 @@ static bool present(struct view *v) {
         gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
         prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
         fd = gpu_draw_region(v->gpu, (v->uploaded && !a->backdrop_changed) ? NULL : a->background,
-                             a->overlay, a->lenses, a->count, partial ? damage : NULL, ui_backdrop_fade(a));
+                             a->overlay, a->lenses, a->count, region, ui_backdrop_fade(a));
     }
     if (v->stats && fd == -4) v->stats->skipped++;
     if (fd < -1) {
@@ -1998,7 +2016,7 @@ static void xevents(struct view *v) {
     struct xevent e;
     while (x11_next(v->x11, &e)) {
         switch (e.kind) {
-        case X_REDRAW: v->a->dirty = true; break;
+        case X_REDRAW: v->exposed = v->a->dirty = true; break;
         case X_RESIZE:
             if (v->w != (unsigned)e.x || v->h != (unsigned)e.y) {
                 v->w = e.x;
@@ -2534,18 +2552,28 @@ static bool check_menu_scroll(struct app *a, uint32_t *saved, enum sheet which) 
     open_menu(a, which);
     motion_begin(&motion, 1000, a->page, which, false, true);
     compose(a);
+    int32_t damage[4];
+    if (ui_menu_damage(a, damage)) return false;
+    ui_flatten(a, saved, true, NULL);
     sheet_scroll(a, 73, false, 1003);
     motion_begin(&motion, 1008, a->page, which, false, false);
     compose(a);
     int nhits = a->nhits;
     unsigned count = a->count;
+    if (!ui_menu_damage(a, damage)) return false;
+    ui_flatten(a, saved, true, damage);
+    uint32_t *full = malloc(bytes);
+    if (!full) return false;
+    ui_flatten(a, full, true, NULL);
+    bool repainted = !memcmp(saved, full, bytes);
+    free(full);
     memcpy(saved, a->overlay, bytes);
     memcpy(hits, a->hits, nhits * sizeof *hits);
     memcpy(lenses, a->lenses, count * sizeof *lenses);
     bool tracked = menu.phase == SCROLL_TRACK && menu.position == 73;
     scroll_lift(a, 0, 1009);
     compose(a);
-    bool same = tracked && nhits == a->nhits && count == a->count &&
+    bool same = repainted && tracked && nhits == a->nhits && count == a->count &&
         !memcmp(saved, a->overlay, bytes) && !memcmp(hits, a->hits, nhits * sizeof *hits) &&
         !memcmp(lenses, a->lenses, count * sizeof *lenses);
     a->motion = NULL;
@@ -2620,9 +2648,12 @@ static bool offscreen(struct view *v, bool picture) {
         if (a->tabs[HISTORY].songs[0].duration != 214 || a->tabs[FAVORITES].songs[0].duration != 214)
             return false;
     }
-    v->gpu = gpu_open(NULL, NULL, v->device);
     unsigned w = picture ? 1240 * v->scale : 929, h = picture ? 860 * v->scale : 667;
-    if (!v->gpu || !gpu_resize(v->gpu, w, h) || !ui_resize(a, w, h, picture ? v->scale : 1)) return false;
+    if (!a->legacy) {
+        v->gpu = gpu_open(NULL, NULL, v->device);
+        if (!v->gpu || !gpu_resize(v->gpu, w, h)) return false;
+    }
+    if (!ui_resize(a, w, h, picture ? v->scale : 1)) return false;
     const char *fixture = picture ? getenv("PEAR_SNAPSHOT_PAGE") : NULL;
     if (fixture) {
         json_t *j = json_load_file(fixture, JSON_REJECT_DUPLICATES, NULL);
@@ -2861,7 +2892,7 @@ static bool offscreen(struct view *v, bool picture) {
     // PEAR_SNAPSHOT_THEME=Sumi|Washi selects a built-in palette for snapshots.
     if (picture && getenv("PEAR_SNAPSHOT_THEME"))
         theme_select_name(a, getenv("PEAR_SNAPSHOT_THEME"));
-    // PEAR_SNAPSHOT_RECIPE=0..4 selects a Liquid Glass recipe; ROUNDNESS=r,pr overrides corners.
+    // PEAR_SNAPSHOT_RECIPE=0..5 selects a Liquid Glass recipe; ROUNDNESS=r,pr overrides corners.
     if (picture && getenv("PEAR_SNAPSHOT_RECIPE"))
         preferences_action(a, PR_RECIPE + abs(atoi(getenv("PEAR_SNAPSHOT_RECIPE"))) % GLASS_RECIPE_COUNT);
     int sr, spr;
@@ -2895,6 +2926,20 @@ static bool offscreen(struct view *v, bool picture) {
     }
     uint32_t *pixels = take(&a->storage, (size_t)w * h * 4);
     if (!pixels) return false;
+    // Force a complete menu rebuild over the same page on each iteration.
+    // Exclude startup, PNG encoding, flattening and compositor pacing.
+    if (picture && getenv("PEAR_BENCH_GLASS")) {
+        open_menu(a, ACTIONS);
+        uint32_t us[61];
+        for (int i = -3; i < (int)LEN(us); ++i) {
+            uint64_t start = stats_ns();
+            compose(a);
+            if (i >= 0) us[i] = (stats_ns() - start) / 1000;
+        }
+        qsort(us, LEN(us), sizeof *us, stats_order);
+        fprintf(stderr, "Menu compose %ux%u recipe %d, p50 %.3f ms, p95 %.3f ms\n",
+                w, h, a->controls->view.glass_recipe, us[30] * .001, us[57] * .001);
+    }
     static const enum sheet views[] = {
         PALETTE,        ACTIONS,     SETTINGS,    PLAYLIST_PICK, STUDIO,     AUTO_MIX,
         STUDIO_BANDS,   KEY_PANEL,   THEME_PANEL, SMART_LISTS,   STATS,      CAST_PANEL,
@@ -2918,7 +2963,7 @@ static bool offscreen(struct view *v, bool picture) {
             }
         }
         compose(a);
-        // Legacy mode draws no lenses: glass shows as flat panels.
+        // Software glass is already painted into the overlay.
         bool lensed = a->glass && !a->legacy;
         if (!a->nhits || a->count > 12 || (!lensed && a->count) ||
             (lensed && !a->count && a->controls->sheet != IMMERSIVE && a->controls->sheet != SCREEN_HERE)) return false;
@@ -2946,7 +2991,7 @@ static bool offscreen(struct view *v, bool picture) {
         int fd = -1;
         bool ok = true;
         if (a->legacy)
-            ui_flatten(a, pixels, false);
+            ui_flatten(a, pixels, false, NULL);
         else {
             fd = gpu_draw(v->gpu, n && !a->backdrop_changed ? NULL : a->background, a->overlay, a->lenses,
                           a->count);

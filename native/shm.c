@@ -9,7 +9,8 @@
 struct shm_buffer {
     struct wl_buffer *buffer;
     uint32_t *pixels;
-    bool busy;
+    bool busy, valid;
+    int32_t pending[4];
 };
 struct shm_out {
     struct wl_shm *shm;
@@ -56,6 +57,10 @@ bool soft_resize(struct shm_out *s, unsigned w, unsigned h) {
         if (map != MAP_FAILED) munmap(map, 2 * one);
         return false;
     }
+    // A hint only. Ordinary shared pages work on kernels without shmem THP.
+#ifdef MADV_HUGEPAGE
+    if (one >= (2u << 20)) madvise(map, 2 * one, MADV_HUGEPAGE);
+#endif
     s->map = map;
     s->bytes = 2 * one;
     for (int i = 0; i < 2; i++) {
@@ -79,11 +84,33 @@ uint32_t *soft_next(struct shm_out *s) {
     }
     return NULL;
 }
+const int32_t *soft_repaint(struct shm_out *s, const int32_t *damage) {
+    // A compositor can release either buffer first. Never infer its age
+    // from the frame number or read from a buffer it still owns.
+    for (int i = 0; i < 2; ++i) {
+        struct shm_buffer *b = &s->b[i];
+        if (!damage) b->valid = false;
+        if (!b->valid) continue;
+        int32_t *r = b->pending;
+        if (!r[2] || damage[0] < r[0]) r[0] = damage[0];
+        if (!r[2] || damage[1] < r[1]) r[1] = damage[1];
+        if (damage[2] > r[2]) r[2] = damage[2];
+        if (damage[3] > r[3]) r[3] = damage[3];
+    }
+    struct shm_buffer *b = &s->b[s->current];
+    return b->valid ? b->pending : NULL;
+}
 void soft_present(struct shm_out *s, struct wl_surface *surface) {
     struct shm_buffer *b = &s->b[s->current];
     b->busy = true;
     wl_surface_attach(surface, b->buffer, 0, 0);
-    wl_surface_damage_buffer(surface, 0, 0, INT32_MAX, INT32_MAX);
+    int32_t *r = b->pending;
+    if (b->valid && r[2])
+        wl_surface_damage_buffer(surface, r[0], r[1], r[2] - r[0], r[3] - r[1]);
+    else
+        wl_surface_damage_buffer(surface, 0, 0, INT32_MAX, INT32_MAX);
+    b->valid = true;
+    r[2] = r[3] = 0;
     wl_surface_commit(surface);
     s->next = 1 - s->current;
 }

@@ -11,5 +11,8 @@ struct shm_out;
 struct shm_out *soft_open(struct wl_shm *);
 bool soft_resize(struct shm_out *, unsigned width, unsigned height);
 uint32_t *soft_next(struct shm_out *); // NULL while the compositor holds both buffers
+// After soft_next: union new damage with changes missed by this buffer.
+// Rectangles use [left, top, right, bottom) in pixels. NULL means full.
+const int32_t *soft_repaint(struct shm_out *, const int32_t *damage);
 void soft_present(struct shm_out *, struct wl_surface *);
 void soft_close(struct shm_out *);

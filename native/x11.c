@@ -142,8 +142,10 @@ uint32_t *x11_pixels(struct x11 *x, unsigned w, unsigned h) {
     return (uint32_t *)x->image->data;
 }
 
-void x11_present(struct x11 *x) {
+void x11_present(struct x11 *x, const int32_t *damage) {
+    int left = damage ? damage[0] : 0, top = damage ? damage[1] : 0;
+    int right = damage ? damage[2] : x->image->width, bottom = damage ? damage[3] : x->image->height;
     x->XPutImage(x->d, x->window, DefaultGC(x->d, DefaultScreen(x->d)), x->image,
-                 0, 0, 0, 0, x->image->width, x->image->height);
+                 left, top, left, top, right - left, bottom - top);
     x->XFlush(x->d);
 }

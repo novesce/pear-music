@@ -107,7 +107,7 @@ struct graphics {
         struct song song;
         bool drawing;
     } transfer;
-    struct hit rim;
+    struct hit rim, mojave;
     struct glide light, shine;
     struct queue_drawer drawer;
     int clip_top, clip_bottom;
@@ -129,7 +129,7 @@ struct graphics {
     struct area glass_scratch;
     struct menu_plate menu;
     uint64_t batch; // ops_flush calls so far
-    bool scaled_failed;
+    bool scaled_failed, full_glass, menu_reused;
     int font;
     bool accent_light;
     float reveal; // the immersive view's colour coming through, 0 to 1
@@ -156,6 +156,7 @@ bool ui_open(struct app *a) {
         !(g->ops = ops_new()) ||
         !(g->te = text_open(pear_font, (size_t)((uintptr_t)pear_font_end - (uintptr_t)pear_font))))
         return false;
+    g->full_glass = getenv("PEAR_GLASS_FULL") != NULL;
     png_image image = {.version = PNG_IMAGE_VERSION};
     // Decode once into the still-empty glyph arena. Only coverage is cached,
     // so a text-colour change takes effect even when the mark is already warm.
@@ -423,6 +424,7 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     struct backdrop_image *front = &a->ui->backdrop[a->ui->front];
     area_free(&front->buffer);
     a->ui->fade.previous = 0;
+    a->ui->mojave.w = 0;
     a->ui->sleeves = (struct sleeve_motion){0};
     front->buffer = background;
     front->width = 0;
@@ -1150,56 +1152,31 @@ static void blur_v_cols(void *ctx, int from, int to) {
     const struct blur_v_job *j = ctx;
     int w = j->w, h = j->h, r = j->r, hm1 = h - 1;
     uint32_t recip = j->recip;
-    for (int x = from; x < to; x++) {
-        const uint32_t *col = j->src + x;
-        uint32_t *out = j->dst + x;
-        uint32_t p0 = col[0];
-        uint32_t sr = (p0 & 255u) * (uint32_t)(r + 1);
-        uint32_t sg = ((p0 >> 8) & 255u) * (uint32_t)(r + 1);
-        uint32_t sb = ((p0 >> 16) & 255u) * (uint32_t)(r + 1);
-        uint32_t sa = (p0 >> 24) * (uint32_t)(r + 1);
-        for (int k = 1; k <= r; k++) {
-            uint32_t p = col[(size_t)(k < hm1 ? k : hm1) * (size_t)w];
-            sr += p & 255u;
-            sg += (p >> 8) & 255u;
-            sb += (p >> 16) & 255u;
-            sa += p >> 24;
+    // Walk contiguous blocks instead of striding down the whole
+    // image for every pixel. Each lane maintains its own vertical sum.
+    enum { LANES = 128 };
+    for (int x = from; x < to; x += LANES) {
+        int n = to - x < LANES ? to - x : LANES;
+        uint32_t rb[LANES] = {0}, ga[LANES] = {0};
+        const uint32_t mask = 0x00ff00ff;
+        for (int y = -r; y <= r; ++y) {
+            const uint32_t *row = j->src + clamp(y, 0, hm1) * w + x;
+            for (int i = 0; i < n; ++i) {
+                rb[i] += row[i] & mask;
+                ga[i] += (row[i] >> 8) & mask;
+            }
         }
-        int mid_end = h - r - 1;
-        int y = 0;
-        int left_end = r < h ? r : h;
-        for (; y < left_end; y++) {
-            out[(size_t)y * (size_t)w] = RGBA((sr * recip) >> 16, (sg * recip) >> 16,
-                                              (sb * recip) >> 16, (sa * recip) >> 16);
-            int add_y = y + r + 1;
-            if (add_y > hm1) add_y = hm1;
-            uint32_t add = col[(size_t)add_y * (size_t)w];
-            sr += (add & 255u) - (p0 & 255u);
-            sg += ((add >> 8) & 255u) - ((p0 >> 8) & 255u);
-            sb += ((add >> 16) & 255u) - ((p0 >> 16) & 255u);
-            sa += (add >> 24) - (p0 >> 24);
-        }
-        for (; y < mid_end; y++) {
-            out[(size_t)y * (size_t)w] = RGBA((sr * recip) >> 16, (sg * recip) >> 16,
-                                              (sb * recip) >> 16, (sa * recip) >> 16);
-            uint32_t sub = col[(size_t)(y - r) * (size_t)w];
-            uint32_t add = col[(size_t)(y + r + 1) * (size_t)w];
-            sr += (add & 255u) - (sub & 255u);
-            sg += ((add >> 8) & 255u) - ((sub >> 8) & 255u);
-            sb += ((add >> 16) & 255u) - ((sub >> 16) & 255u);
-            sa += (add >> 24) - (sub >> 24);
-        }
-        uint32_t plast = col[(size_t)hm1 * (size_t)w];
-        for (; y < h; y++) {
-            out[(size_t)y * (size_t)w] = RGBA((sr * recip) >> 16, (sg * recip) >> 16,
-                                              (sb * recip) >> 16, (sa * recip) >> 16);
-            int sub_y = y - r;
-            if (sub_y < 0) sub_y = 0;
-            uint32_t sub = col[(size_t)sub_y * (size_t)w];
-            sr += (plast & 255u) - (sub & 255u);
-            sg += ((plast >> 8) & 255u) - ((sub >> 8) & 255u);
-            sb += ((plast >> 16) & 255u) - ((sub >> 16) & 255u);
-            sa += (plast >> 24) - (sub >> 24);
+        for (int y = 0; y < h; ++y) {
+            uint32_t *out = j->dst + y * w + x;
+            const uint32_t *sub = j->src + clamp(y - r, 0, hm1) * w + x;
+            const uint32_t *add = j->src + clamp(y + r + 1, 0, hm1) * w + x;
+            for (int i = 0; i < n; ++i) {
+                uint32_t u = rb[i], v = ga[i];
+                out[i] = RGBA(((u & 65535) * recip) >> 16, ((v & 65535) * recip) >> 16,
+                              ((u >> 16) * recip) >> 16, ((v >> 16) * recip) >> 16);
+                rb[i] += (add[i] & mask) - (sub[i] & mask);
+                ga[i] += ((add[i] >> 8) & mask) - ((sub[i] >> 8) & mask);
+            }
         }
     }
 }
@@ -1210,8 +1187,50 @@ struct refract_job {
     int x0, y0, x1, sx0, sy0, bw, bh;
     float cx, cy, hw, hh, cr, bevel_px, max_refract, mag, disp, keep;
     float ice_ripple, inv_cell, sample_scale;
-    bool ice;
+    bool ice, fast;
 };
+// Q8 bilinear weights, two channels per multiply. Packed channel sums
+// (including the rounding bias) never exceed 255 * 256 + 128.
+static inline uint32_t glass_mix(uint32_t a, uint32_t b, unsigned t) {
+    const uint32_t m = 0x00ff00ffu, bias = 0x00800080u;
+    uint32_t rb = (a & m) * (256 - t) + (b & m) * t + bias;
+    uint32_t ga = ((a >> 8) & m) * (256 - t) + ((b >> 8) & m) * t + bias;
+    return ((rb >> 8) & m) | (ga & ~m);
+}
+static inline uint32_t glass_sample(const struct refract_job *j, int u, int v) {
+    u = clamp(u, 0, (j->bw - 1) * 256 - 1);
+    v = clamp(v, 0, (j->bh - 1) * 256 - 1);
+    const uint32_t *p = j->buf + (v >> 8) * j->bw + (u >> 8);
+    // Most of the substrate between glyphs is a uniform scrim.
+    const uint32_t *q = p + j->bw;
+    if (!((p[0] ^ p[1]) | (p[0] ^ q[0]) | (p[0] ^ q[1]))) return p[0];
+    return glass_mix(glass_mix(p[0], p[1], u & 255), glass_mix(q[0], q[1], u & 255), v & 255);
+}
+// Outside the bevel the normal and dispersion have no effect. Interpolate
+// the smooth displacement over short spans, never the actual image.
+static inline void refract_center(const struct refract_job *j, uint32_t *dst, int lo, int hi, float py, float uy) {
+    int keep = (int)(j->keep * 256 + .5f);
+    int u = 0, v = 0;
+    for (int x = lo; x < hi + 8; x += 8) {
+        float px = x + .5f - j->cx;
+        float dx = 0, dy = 0;
+        if (j->ice_ripple > .01f) {
+            float a = (px * .92f + py * .39f) * j->inv_cell;
+            float b = (py * .92f - px * .39f) * j->inv_cell;
+            dx = fast_wave(a) * fast_wave(b * .7f + .25f) * j->ice_ripple;
+            dy = fast_wave(a * .8f + .25f) * fast_wave(b) * j->ice_ripple;
+        }
+        int un = (int)(((x - j->sx0) - px * j->mag + dx) * j->sample_scale * 2048);
+        int vn = (int)((uy + dy) * j->sample_scale * 2048);
+        if (x > lo) {
+            int du = (un - u) / 8, dv = (vn - v) / 8;
+            for (int i = x - 8; i < x && i < hi; ++i, u += du, v += dv)
+                dst[i] = glass_mix(0, glass_sample(j, u / 8, v / 8), keep);
+        }
+        u = un;
+        v = vn;
+    }
+}
 static void refract_rows(void *ctx, int from, int to) {
     const struct refract_job *j = ctx;
     float hw_cr = j->hw - j->cr, hh_cr = j->hh - j->cr;
@@ -1224,7 +1243,15 @@ static void refract_rows(void *ctx, int from, int to) {
         float qy = fabsf(py_f) - hh_cr;
         float oy = qy > 0.f ? qy : 0.f;
         float uy_base = (float)(gy - j->sy0) - py_f * j->mag;
+        int pad = (int)ceilf(fmaxf(j->cr, j->bevel_px));
+        int lo = j->x0 + pad, hi = j->x1 - pad;
+        bool span = j->fast && lo < hi && fabsf(py_f) <= j->hh - pad;
         for (int gx = j->x0; gx < j->x1; gx++) {
+            if (span && gx == lo) {
+                refract_center(j, dst_row, lo, hi, py_f, uy_base);
+                gx = hi - 1;
+                continue;
+            }
             float px_f = ((float)gx + .5f) - j->cx;
             float qx = fabsf(px_f) - hw_cr;
             float ox = qx > 0.f ? qx : 0.f;
@@ -1303,8 +1330,8 @@ static void refract_rows(void *ctx, int from, int to) {
         }
     }
 }
-// Persistent HugePage-backed scratch pool (mmap + MADV_HUGEPAGE via area_new):
-// zero per-frame malloc/free or minor page faults.
+// Reuse the largest scratch allocation across frames. area_new hints
+// for transparent huge pages when the kernel supports them.
 static uint32_t *glass_scratch_get(struct graphics *g, size_t pixels_needed) {
     g->menu.plate = NULL; // the next writer takes ownership of this scratch
     size_t bytes = pixels_needed * sizeof(uint32_t);
@@ -1412,7 +1439,7 @@ static void glass_refract_overlay(struct app *a, int x, int y, int w, int h, int
         .ice_ripple = ice ? (0.85f * refract_scale * s) : 0.f,
         .inv_cell = 0.008f / fmaxf(s, 0.5f),
         .sample_scale = half ? 0.5f : 1.0f,
-        .ice = ice,
+        .ice = ice, .fast = !g->full_glass,
     };
     raster_rows(refract_rows, &rj, y1 - y0, (size_t)(x1 - x0) * sizeof(uint32_t) * 8);
 }
@@ -1569,11 +1596,12 @@ static void timeline(struct app *a, int x, int y) {
         box(a, left + fill - 1, mid - mh / 2, 2, mh, 0, bar_col);
     }
 }
-// Only time and the played fraction changed. This strip is entirely inside
-// the flat center of the deck. Keep the cached controls, hit map and lenses.
+// Only the clock and played fraction changed. Keep the page, hit map and
+// lenses from the last full frame.
+static void mojave_lcd(struct app *a, int x, int y, int w);
 static bool words_shown(const struct app *a, int w, int h);
 bool compose_progress(struct app *a, int32_t region[4]) {
-    if (zoom(a) != 100 || ui_top_player(a) || cider_stage_mode(a) ||
+    if (zoom(a) != 100 || cider_stage_mode(a) || a->tip_drawn || a->drop.dragging ||
         (a->controls && a->controls->view.cider_bar_vis != 0))
         return false;
     int sc = a->scale, w = a->width / sc, h = a->height / sc;
@@ -1581,6 +1609,25 @@ bool compose_progress(struct app *a, int32_t region[4]) {
     // Each second's tick redraws the lyrics too, which is how they notice
     // the next line coming.
     if (words_shown(a, w, h) && a->have_song && lyrics_count(a)) return false;
+    if (ui_top_player(a)) {
+        // The glass has a nonuniform bevel. Repaint the isolated strip
+        // including its shadow, without flattening the rest of the window.
+        struct hit b = a->ui->mojave;
+        if (!b.w || !a->have_song || a->duration <= 0 || (a->motion && a->motion->shade)) return false;
+        int pad = a->legacy && a->glass ? 5 : 0;
+        int32_t rect[4] = {b.x * sc, b.y * sc, (b.x + b.w) * sc, (b.y + b.h) * sc};
+        pear_expand(region, rect, pad * sc);
+        if (region[0] < 0 || region[1] < 0 || region[2] > (int)a->width || region[3] > (int)a->height)
+            return false;
+        int hits = a->nhits;
+        unsigned count = a->count;
+        fill_rect(a, region[0], region[1], region[2], region[3], 0);
+        mojave_lcd(a, b.x, b.y, b.w);
+        ops_flush(a);
+        a->nhits = hits;
+        a->count = count;
+        return true;
+    }
     int x = w / 2, y = h - 60;
     int half = seek_width(w) / 2;
     int32_t box_px[4] = {(x - half - 46) * sc, (y + 16) * sc, (x + half + 58) * sc, (y + 35) * sc};
@@ -2191,11 +2238,31 @@ static int capsule(struct app *a, int x, int y, const struct control *c, int n) 
              c[i].state == LIT ? LIME : c[i].state == DIM ? GRAY : WHITE, c[i].op, c[i].arg);
     return width;
 }
+// The software compositor has no lens shader. Shade only the perimeter
+// of the strip, leaving the artwork visible through the center.
+static void mojave_bevel(struct app *a, int x, int y, int w, int h, int r) {
+    const struct preferences *p = &a->controls->view;
+    if (!a->intensity || p->cider_glass) return;
+    int shadow = p->glass_shadow * a->intensity / 100;
+    for (int i = 1; i <= 5; ++i) {
+        int alpha = shadow * (6 - i) * (6 - i) / 32;
+        ring(a, x - i, y - i, w + 2 * i, h + 2 * i, r + i, 1, RGBA(0, 0, 0, alpha));
+    }
+    int shine = p->glass_specular * (a->controls->theme.light ? 1 : 2);
+    glint(a, x, y, w, h, r, shine);
+    int bevel = 3 + p->glass_bevel / 20;
+    for (int i = 1; i < bevel; ++i) {
+        int alpha = shine * a->intensity * (bevel - i) * (bevel - i) / (400 * bevel * bevel);
+        ring(a, x + i, y + i, w - 2 * i, h - 2 * i, r > i ? r - i : 0, 1, RGBA(255, 255, 255, alpha));
+    }
+}
 // Mojave keeps transport, artwork, seek and volume in one glass strip.
 static void mojave_lcd(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     int h = 48;
+    a->ui->mojave = (struct hit){.x = x, .y = y, .w = w, .h = h};
     int r = a->glass ? glass(a, x, y, w, h, 12, PLAYER_FILL) : 4;
+    if (a->glass && a->legacy) mojave_bevel(a, x, y, w, h, r);
     if (!a->glass) {
         box(a, x, y, w, h, r, PAINT(PLAYER_FILL, 240));
         ring(a, x, y, w, h, r, 1, RULE_STRONG);
@@ -2222,15 +2289,22 @@ static void mojave_lcd(struct app *a, int x, int y, int w) {
     knob(a, vx + vol, cy, 8, LIME);
     reg(a, vx, cy - 12, bar, 24, VOLUME, 0);
     tool(a, vx - 18, cy, a->volume ? ICON_VOLUME : ICON_MUTED, WHITE, COMMAND, CMD_MUTE);
-    int right = vx - 40, lx = play + 86, lw = right - lx;
-    box(a, lx - 5, y + 10, 1, h - 20, 0, RULE_SOFT);
+    // A single recessed LCD on the glass, independent of the lens fill.
+    // Keep its outline outside the cover and the scrubber at every scale.
+    int lx = play + 84, lw = vx - 38 - lx;
+    int lr = clamp(r - 4, 3, 9);
+    int inset = w < 380 ? 6 : 8;
+    int right = lx + lw - inset;
+    box(a, lx, y + 4, lw, h - 8, lr, PAINT(PLAYER_FILL, CONTRAST ? 238 : 152));
+    if (!a->glass) box(a, lx, y + 4, lw, h - 8, lr, FAINT);
+    ring(a, lx, y + 4, lw, h - 8, lr, 1, RULE_STRONG);
     if (sleeve) {
         if (a->have_song)
             art_rounded(a, &a->current, lx + 4, y + 8, 32, 4, -1);
         else
             icon(a, lx + 20, cy, 16, ICON_MUSIC, GRAY);
     }
-    int info_x = lx + (sleeve ? 44 : 2), info_w = right - info_x;
+    int info_x = lx + (sleeve ? 44 : inset), info_w = right - info_x;
     if (p->cider_bar_vis && info_w > 120) player_visualizer(a, info_x, y + 8, info_w, 26);
     double shown = seekbar_shown(&a->seekbar, a->position, a->duration, seekbar_now());
     if (!a->have_song) {
@@ -5966,7 +6040,10 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     int inner = a->glass ? clamp(outer / 4, 2, 6) : 2;
     if (reuse) {
         struct menu_plate *m = &a->ui->menu;
-        raster_rows(restore_plate, m, m->h, (size_t)m->w * sizeof *m->plate);
+        // Restore each band just before drawing its text, while the pixels
+        // are still hot. This also saves a round trip to the raster workers.
+        _Static_assert(sizeof *m <= OP_CTX, "menu restore job too large");
+        record(a, restore_plate, m, sizeof *m, m->y, m->h);
     } else {
         box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
         if (a->glass) {
@@ -7369,25 +7446,49 @@ static void clear_overlay(struct app *a) {
 struct flatten_job {
     const uint32_t *background, *overlay;
     uint32_t *dst;
-    unsigned width;
+    unsigned width, left, right, top;
     bool bgr;
 };
-static void flatten_rows(void *ctx, int from, int to) {
-    const struct flatten_job *j = ctx;
-    for (size_t i = (size_t)from * j->width, end = (size_t)to * j->width; i < end; i++) {
-        uint32_t o = j->overlay[i], b = j->background[i], k = 255 - (o >> 24);
+// Keep the common full-width case contiguous and the output unaliased
+// so the compiler can vectorize both the full frame and short spans.
+static inline void flatten_span(uint32_t *restrict dst, const uint32_t *overlay, const uint32_t *bg,
+                                size_t n, bool bgr) {
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t o = overlay[i], b = bg[i], k = 255 - (o >> 24);
         uint32_t r = (o & 255) + div255((b & 255) * k), g = (o >> 8 & 255) + div255((b >> 8 & 255) * k),
                  bl = (o >> 16 & 255) + div255((b >> 16 & 255) * k);
         r = r > 255 ? 255 : r;
         g = g > 255 ? 255 : g;
         bl = bl > 255 ? 255 : bl;
-        j->dst[i] = 0xff000000u | (j->bgr ? r << 16 | g << 8 | bl : bl << 16 | g << 8 | r);
+        dst[i] = 0xff000000u | (bgr ? r << 16 | g << 8 | bl : bl << 16 | g << 8 | r);
     }
 }
-void ui_flatten(struct app *a, uint32_t *dst, bool bgr) {
-    struct flatten_job j = {a->background, a->overlay, dst, a->width, bgr};
-    record(a, flatten_rows, &j, sizeof j, 0, (int)a->height);
+static void flatten_rows(void *ctx, int from, int to) {
+    const struct flatten_job *j = ctx;
+    size_t offset = (size_t)(from + j->top) * j->width + j->left;
+    size_t n = j->right - j->left;
+    if (n == j->width) {
+        flatten_span(j->dst + offset, j->overlay + offset, j->background + offset, n * (to - from), j->bgr);
+        return;
+    }
+    for (int y = from; y < to; ++y, offset += j->width)
+        flatten_span(j->dst + offset, j->overlay + offset, j->background + offset, n, j->bgr);
+}
+void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
+    int top = damage ? damage[1] : 0, bottom = damage ? damage[3] : (int)a->height;
+    struct flatten_job j = {a->background, a->overlay, dst, a->width, damage ? damage[0] : 0,
+                            damage ? (unsigned)damage[2] : a->width, top, bgr};
+    record(a, flatten_rows, &j, sizeof j, top, bottom - top);
     ops_flush(a);
+}
+bool ui_menu_damage(const struct app *a, int32_t damage[4]) {
+    if (!a->ui->menu_reused) return false;
+    const struct menu_plate *m = &a->ui->menu;
+    damage[0] = m->x;
+    damage[1] = m->y;
+    damage[2] = m->x + m->w;
+    damage[3] = m->y + m->h;
+    return true;
 }
 // The accent drawn from the playing song's cover: its most common vivid
 // hue, set light on dark themes and deep on light ones so the ink on it
@@ -7443,7 +7544,8 @@ void compose(struct app *a) {
     frame_clock_ready = false;
     lyrics_col_drawn = false;
     a->ui->drawer.bounds.w = 0;
-    if (moving_menu(a)) {
+    a->ui->menu_reused = moving_menu(a);
+    if (a->ui->menu_reused) {
         a->ui->menu.refresh |= a->dirty || a->progress_dirty;
         a->nhits = 0;
         sheet(a, ui_coord(a, a->width / a->scale), ui_coord(a, a->height / a->scale), true);
@@ -7479,7 +7581,7 @@ void compose(struct app *a) {
     if (a->page == CATALOG) route |= a->catalog_ticket;
     sleeve_begin(&g->sleeves, a->motion, route, !immersed && !a->mini && c->sheet == HIDDEN);
     g->transfer.rect.size = 0;
-    g->rim.w = 0;
+    g->rim.w = g->mojave.w = 0;
     if (!immersed) {
         if (editorial_page(a)) {
             int margin = page_margin(w);

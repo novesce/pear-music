@@ -16,5 +16,5 @@ bool x11_next(struct x11 *, struct xevent *);
 void x11_size(struct x11 *, unsigned w, unsigned h, bool mini);
 void x11_visible(struct x11 *, bool);
 uint32_t *x11_pixels(struct x11 *, unsigned w, unsigned h);
-void x11_present(struct x11 *);
+void x11_present(struct x11 *, const int32_t *damage);
 void x11_close(struct x11 *);
