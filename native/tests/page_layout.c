@@ -28,9 +28,11 @@ static void defaults(void) {
     page_layout_default(&l, PAGE_ALBUM);
     static const int album[] = {SEC_TRACKS, SEC_MORE_BY, SEC_VERSIONS, SEC_NOTES, SEC_RELEASE};
     order_is(&l, album, 5);
-    assert(page_layout_shown(&l, SEC_TRACKS) && !page_layout_shown(&l, SEC_RELEASE));
+    assert(page_layout_shown(&l, SEC_TRACKS) && page_layout_shown(&l, SEC_RELEASE));
+    page_layout_toggle(&l, SEC_RELEASE);
+    assert(!page_layout_shown(&l, SEC_RELEASE) && !page_layout_is_default(&l, PAGE_ALBUM));
     assert(page_layout_slot(&l, SEC_TOP_SONGS) == -1);
-    assert(!strcmp(page_section_title(SEC_RELEASE), "Copyright and release info"));
+    assert(!strcmp(page_section_title(SEC_RELEASE), "Credits & release"));
     assert(!strcmp(page_section_key(SEC_SIMILAR), "similarArtists"));
     assert(page_section_cards(SEC_VERSIONS) && !page_section_cards(SEC_NOTES));
 }

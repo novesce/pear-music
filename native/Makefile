@@ -100,7 +100,11 @@ $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: %.S | $(BUILD)
 	$(CC) $(CPPFLAGS) -c $< -o $@
-$(BUILD)/assets.o: tools/icons.png ../assets/plugins/rehearsal.json ../assets/plugins/liner-notes.json ../assets/pear-music.png ../assets/fonts/GoogleSans.ttf $(wildcard ../src/Apple/*.js) favorite.js
+# Keep the raster with the source so end users don't need librsvg to build.
+.PHONY: note-mask
+note-mask:
+	rsvg-convert --height 512 --page-width 512 --page-height 512 --left 45.23 ../assets/pear-music-note-white.svg -o ../assets/pear-music-note.png
+$(BUILD)/assets.o: tools/icons.png ../assets/plugins/rehearsal.json ../assets/plugins/liner-notes.json ../assets/pear-music.png ../assets/pear-music-note.png ../assets/fonts/GoogleSans.ttf $(wildcard ../src/Apple/*.js) favorite.js
 $(BUILD)/pear-native: $(OBJ)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
@@ -164,7 +168,7 @@ $(BUILD)/blend-test: tests/blend.c blend.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
 $(BUILD)/level-test: tests/level.c level.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
-$(BUILD)/scroll-test: tests/scroll.c scroll.h responsive.h motion.h seekbar.h scanout.h frame_stats.h controls.h app.h preferences.h | $(BUILD)
+$(BUILD)/scroll-test: tests/scroll.c scroll.h responsive.h motion.h sleeve_motion.h seekbar.h scanout.h frame_stats.h controls.h app.h preferences.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/raster-test: tests/raster.c $(BUILD)/raster.o
 $(BUILD)/raster-test: LDLIBS += -pthread

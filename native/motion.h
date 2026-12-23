@@ -29,6 +29,7 @@ struct motion {
     struct hit hot, old, down;
     float hover, previous, leaving, pressure, reveal, shade;
     struct glide nav, side, list, panel, switches[32];
+    struct glide browser_row, browser_tab;
     int switch_ids[32], used;
     int page, sheet, shift, lift;
     float fade; // scrim when the sheet last changed, for the reduced-motion dissolve

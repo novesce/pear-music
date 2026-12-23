@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "scroll.h"
+#include "sleeve_motion.h"
 #include "scanout.h"
 #include "frame_stats.h"
 #include <assert.h>
@@ -403,6 +404,38 @@ static void menu_flings(void) {
     controls = (struct controls){0};
 }
 
+static void sleeves(void) {
+    struct motion m = {.now = 1000};
+    struct sleeve_motion s = {0};
+    struct sleeve_rect grid = {1, 400, 220, 180, false}, album = {1, 100, 90, 360, true};
+    sleeve_begin(&s, &m, 1, true);
+    struct sleeve_rect r = grid;
+    assert(!sleeve_place(&s, &m, &r));
+    m.now += 100;
+    sleeve_begin(&s, &m, 2, true);
+    r = album;
+    assert(sleeve_place(&s, &m, &r) && r.x == grid.x && r.size == grid.size);
+    m.now += 45;
+    sleeve_begin(&s, &m, 2, true);
+    r = album;
+    assert(sleeve_place(&s, &m, &r) && r.x > album.x && r.x < grid.x);
+    int x = r.x, y = r.y;
+    sleeve_begin(&s, &m, 2, true);
+    r = album;
+    r.y -= 32;
+    assert(sleeve_place(&s, &m, &r) && r.y == y - 32);
+    sleeve_begin(&s, &m, 1, true);
+    r = grid;
+    assert(sleeve_place(&s, &m, &r) && r.x == x && r.y == y - 32);
+    m.now += 800;
+    sleeve_begin(&s, &m, 1, true);
+    r = grid;
+    assert(!sleeve_place(&s, &m, &r) && r.size == grid.size);
+    m.reduced = true;
+    sleeve_begin(&s, &m, 2, true);
+    r = album;
+    assert(!sleeve_place(&s, &m, &r) && r.size == album.size);
+}
 static void sheets(void) {
     // Closing a half-open menu fades the scrim from where it is drawn.
     struct motion m = {0};
@@ -519,6 +552,7 @@ int main(void) {
     stretching();
     banners();
     menu_flings();
+    sleeves();
     sheets();
     puts("Scanout prediction, springs, time bar scrubbing, pixel scrolling, reversal, limits, lyrics, variable refresh, "
          "menu scrolling, growing lists, reduced motion, touchpad velocity, flings at 60-240 Hz, stretching past the "

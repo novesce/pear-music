@@ -51,14 +51,14 @@ static bool partial_frames(struct pear_gpu *g,unsigned w,unsigned h,const struct
             src[i]=0xff000000u | ((j*0x204031u+i*11u)&0xffffffu);
             if (resident || (x>=r[0] && x<r[2] && y>=r[1] && y<r[3])) reference[i]=src[i];
         }
-        int fd=gpu_draw_region(g,NULL,src,lens,1,r);
+        int fd=gpu_draw_region(g,NULL,src,lens,1,r,NULL);
         REQUIRE(fd>=-1);
         bool ok=gpu_readback(g,out);
         if (fd>=0) close(fd);
         REQUIRE(ok && !memcmp(reference,out,bytes));
     }
     // An empty region cannot suppress a full upload after a background change.
-    int fd=gpu_draw_region(g,bg,src,lens,1,rects[4]);
+    int fd=gpu_draw_region(g,bg,src,lens,1,rects[4],NULL);
     REQUIRE(fd>=-1);
     bool ok=gpu_readback(g,out);
     if (fd>=0) close(fd);
@@ -83,6 +83,19 @@ static bool exercise(struct pear_gpu *g,unsigned w,unsigned h)
     REQUIRE(frame(g,true,NULL,0));
     REQUIRE(out[0]==0xff082aba && out[n-1]==overlay[n-1]);
     for (unsigned i=1;i<n-1;i++) REQUIRE(out[i]==bg[i]);
+
+    // A uniform old field makes the pixel result independent of filtering.
+    // Only the first submit uploads it. The overlay stays sharp throughout.
+    struct backdrop_fade fade={.previous=1};
+    for (unsigned i=0;i<FADE_SIDE*FADE_SIDE;i++) fade.field[i]=0xff553311;
+    for (unsigned i=0;i<=2;i++) {
+        fade.previous=1.f-.5f*i;
+        int fd=gpu_draw_region(g,i ? NULL : bg,overlay,NULL,0,NULL,&fade);
+        REQUIRE(fd>=-1 && gpu_readback(g,out));
+        if (fd>=0) close(fd);
+        REQUIRE(out[n-1]==overlay[n-1]);
+        REQUIRE(out[1]==(i==0 ? 0xff553311 : i==1 ? 0xff334444 : bg[1]));
+    }
 
     // Transition from no lenses to a lens without uploading the background.
     unsigned center=(h/2)*w+w/2;

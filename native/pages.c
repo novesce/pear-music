@@ -229,6 +229,8 @@ void pages_extras(struct app *a, const json_t *d) {
     COPY(p->born, str(d, "born"));
     COPY(p->notes, str(d, "notes"));
     COPY(p->label, str(d, "label"));
+    COPY(p->composers, str(d, "composers"));
+    COPY(p->production, str(d, "production"));
     cards_from(&p->playlists, get(d, "playlists"), true);
     cards_from(&p->appears_on, get(d, "appearsOn"), false);
     cards_from(&p->similar, get(d, "similar"), false);
@@ -306,10 +308,9 @@ void pages_fetch(struct app *a, double now) {
 }
 
 bool pages_custom(struct app *a) {
-    struct pages *p = current(a);
-    return a->page == CATALOG && p &&
-           (p->kind == PAGE_ARTIST || p->editing || (!a->tabs[CATALOG].n && *a->catalog_title) ||
-            !page_layout_is_default(pages_layout(a), p->kind));
+    // The standard album includes release credits after the last song.
+    // Keep the same pixel scroll model when a listener edits the sections.
+    return a->page == CATALOG && current(a);
 }
 static void changed(struct app *a) {
     a->controls->changed = true;
@@ -489,7 +490,9 @@ int pages_count(const struct app *a, enum page_section s) {
     case SEC_LATEST: return p->has_latest;
     case SEC_ABOUT: return *p->about || *p->origin || *p->born;
     case SEC_NOTES: return *p->notes != 0;
-    case SEC_RELEASE: return *p->released || *p->genre || p->track_count || *p->copyright || *p->label;
+    case SEC_RELEASE:
+        return *p->released || *p->genre || p->track_count || *p->copyright || *p->label ||
+               *p->composers || *p->production;
     default: {
         const struct page_cards *c = pages_cards(p, s);
         return c ? c->n : 0;

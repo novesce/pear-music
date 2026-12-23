@@ -63,8 +63,12 @@ static void screen_draw(struct app *a, const struct player_layout *l, bool lyric
     if (lyrics && a->have_song && l->art >= 150 && lyrics_count(a) && lyrics_mode(a) != LYRIC_STATIC) {
         screen_verse(a, l, ink, muted);
     } else if (l->art) {
-        tile(a, l->ax, l->ay, l->art, l->art, u / 3, 0, im ? im->pixels : a->ui->logo, im ? COVER : 256, 0);
-        if (im) ring(a, l->ax, l->ay, l->art, l->art, u / 3, 1, RGBA(255, 255, 255, 35));
+        if (im) {
+            tile(a, l->ax, l->ay, l->art, l->art, u / 3, 0, im->pixels, COVER, 0);
+            ring(a, l->ax, l->ay, l->art, l->art, u / 3, 1, RGBA(255, 255, 255, 35));
+        } else {
+            icon(a, l->ax + l->art / 2, l->ay + l->art / 2, l->art * 3 / 4, ICON_PEAR, ink);
+        }
     }
     int title = clamp(u, 15, 64), label = clamp(u / 3, 10, 20);
     box(a, x, y - 3 * u - label, u, 3, 1, accent);

@@ -86,7 +86,41 @@
         const row = result?.data?.data?.[0];
         if (row?.type !== 'albums' || row.id !== id) return fail(502);
         const a = row.attributes ?? {};
+        // Only use credits delivered with this release. A missing relationship
+        // must not turn into one network request per song.
+        const tracks = row.relationships?.tracks?.data;
+        function line(entries) {
+            const unique = new Set();
+            let length = 0;
+            for (const name of entries) {
+                if (!name || unique.has(name)) continue;
+                if (length + name.length > 310) { unique.add('…'); break; }
+                unique.add(name);
+                length += name.length + 3;
+            }
+            return [...unique].join(' · ');
+        }
+        const songs = Array.isArray(tracks) ? tracks.slice(0, 200) : [];
+        const crew = [];
+        for (const item of [row, ...songs]) {
+            const groups = item?.relationships?.credits?.data;
+            if (!Array.isArray(groups)) continue;
+            for (const group of groups.slice(0, 8)) {
+                if (group?.type !== 'role-categories' || group.attributes?.kind !== 'production-and-engineering') continue;
+                const people = group.relationships?.['credit-artists']?.data;
+                if (!Array.isArray(people)) continue;
+                for (const person of people.slice(0, 80)) {
+                    if (person?.type !== 'credit-artists') continue;
+                    const name = plain(person.attributes?.name, 96);
+                    const roles = person.attributes?.roleNames;
+                    const role = Array.isArray(roles) ? plain(roles[0], 48) : '';
+                    if (name) crew.push(role ? name + ' (' + role + ')' : name);
+                }
+            }
+        }
         return {ok:true, data:{
+            composers:line(songs.map(song => plain(song?.attributes?.composerName, 180))),
+            production:line(crew),
             notes:plain(a.editorialNotes?.standard, 2900) || plain(a.editorialNotes?.short, 2900),
             label:plain(a.recordLabel, 150),
             versions:cards(row.views?.['other-versions'], 'albums',

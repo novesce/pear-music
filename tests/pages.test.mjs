@@ -49,11 +49,18 @@ test('artist credits only expose a verified artist ID and optional favorite stat
 });
 test('album notes and versions belong to the requested album', async () => {
     const page = fixture({id:'54', type:'albums', attributes:{editorialNotes:{standard:'Notes'}},
+        relationships:{credits:{data:[{type:'role-categories', attributes:{kind:'production-and-engineering'},
+            relationships:{'credit-artists':{data:[{type:'credit-artists',
+                attributes:{name:'Lee', roleNames:['Mixing Engineer']}}]}}}]},
+            tracks:{data:[{attributes:{composerName:' A '}}, {attributes:{composerName:'A'}},
+            {}, {attributes:{composerName:'B'}}]}},
         views:{'other-versions':{data:[{id:'55', type:'albums', attributes:{
             name:'Expanded', releaseDate:'2025-06-01', artwork:{url:'https://is1.mzstatic.com/a/{w}x{h}bb.jpg'}
         }}]}}});
     const result = await page('th', 'album', '54');
     assert.equal(result.data.notes, 'Notes');
+    assert.equal(result.data.composers, 'A · B');
+    assert.equal(result.data.production, 'Lee (Mixing Engineer)');
     assert.equal(result.data.versions[0].caption, '2025');
     assert.equal(result.data.versions[0].art, 'https://is1.mzstatic.com/a/320x320bb.jpg');
     assert.equal((await page('th', 'album', '56')).status, 502);

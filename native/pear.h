@@ -4,6 +4,13 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+// A transition samples only the old, low-frequency light field. The
+// destination remains the original full-resolution artwork backdrop.
+enum { FADE_SIDE = 64 };
+struct backdrop_fade {
+    float previous;
+    uint32_t field[FADE_SIDE * FADE_SIDE];
+};
 struct lens {
     float cx, cy, hw, hh, corner, depth, intensity, opacity;
 };

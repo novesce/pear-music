@@ -259,7 +259,7 @@ bool replay_card_draw(struct app *a, uint32_t *rgba) {
     fill_rect(a, 0, 0, REPLAY_CARD_W, REPLAY_CARD_H, ground);
     char period[48], number[48];
     replay_period_name(&s->period, period, sizeof period);
-    tile(a, 63, 56, 66, 66, 14, 0, g->logo, 256, 0);
+    icon(a, 96, 89, 66, ICON_PEAR, ink);
     text(a, 148, 104, 425, 42, ink, "Pear Replay", true);
     int period_w = measure(a, period, period + strlen(period), 34);
     text(a, 1014 - period_w, 102, period_w + 10, 34, dim, period, false);

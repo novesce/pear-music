@@ -157,11 +157,12 @@ static void album_page(void) {
     page_layout_toggle(pages_layout(&a), SEC_NOTES);
     pages_fetch(&a, 50000);
     assert(page_requests == 2);
-    json_t *extras = parse("{\"notes\":\"A record about tides.\",\"label\":\"Lantern Records\","
+    json_t *extras = parse("{\"notes\":\"A record about tides.\",\"label\":\"Lantern Records\",\"composers\":\"J. Grey\",\"production\":\"Lee\","
                            "\"versions\":[{\"id\":\"18\",\"name\":\"Tidewater (Anniversary)\",\"caption\":\"2024\"}]}");
     answer(answer_arg, extras);
     json_decref(extras);
     assert(p->versions.n == 1 && !strcmp(p->versions.items[0].id, "18") && !strcmp(p->label, "Lantern Records"));
+    assert(!strcmp(p->composers, "J. Grey") && !strcmp(p->production, "Lee"));
     pages_albums(&a, albums); // a late public answer keeps Apple's list
     json_decref(albums);
     assert(p->versions.n == 1 && p->more_by.n == 2);

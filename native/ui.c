@@ -9,6 +9,7 @@
 #define PEAR_CIDER_VIEWS_LOGIC
 #include "cider_views_gen.h"
 #include "motion.h"
+#include "sleeve_motion.h"
 #include "motion_cover.h"
 #include "spicy_lyrics.h"
 #include "scroll.h"
@@ -35,12 +36,14 @@
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
-extern const unsigned char pear_font[], pear_font_end[], pear_logo[], pear_logo_end[];
+extern const unsigned char pear_font[], pear_font_end[], pear_note[], pear_note_end[];
 extern const unsigned char pear_icons[], pear_icons_end[];
 // Rasterize each glyph once per face, size and weight. Rendering outlines
 // with FreeType for every character of every frame used most of the frame
 // budget, so text now blends cached coverage. The cache is bounded and
 // simply starts over when full.
+#define ICON_PEAR ((enum icon_id)(ICON_COUNT + 2))
+enum { NOTE_SIDE = 512 };
 enum { GLYPH_SLOTS = 8192, GLYPH_BYTES = 8 << 20, MAX_OPS = 8192 };
 struct glyph {
     uint64_t key; // 0 marks an empty slot
@@ -98,6 +101,14 @@ struct library_layout {
 };
 struct graphics {
     struct library_layout library;
+    struct sleeve_motion sleeves;
+    struct {
+        struct sleeve_rect rect;
+        struct song song;
+        bool drawing;
+    } transfer;
+    struct hit rim;
+    struct glide light, shine;
     struct queue_drawer drawer;
     int clip_top, clip_bottom;
     int hub_offset[HUB_COUNT];
@@ -108,9 +119,11 @@ struct graphics {
     int nops, ops_lo, ops_hi;
     uint32_t icons[ICON_COUNT * 72 * 72];
     struct backdrop_image backdrop[2];
+    struct backdrop_fade fade;
+    double fade_start;
     unsigned front;
     struct art_render render;
-    uint32_t logo[256 * 256];
+    unsigned char note[NOTE_SIDE * NOTE_SIDE];
     struct scaled scaled[SCALED];
     struct area scaled_area;
     struct area glass_scratch;
@@ -144,13 +157,19 @@ bool ui_open(struct app *a) {
         !(g->te = text_open(pear_font, (size_t)((uintptr_t)pear_font_end - (uintptr_t)pear_font))))
         return false;
     png_image image = {.version = PNG_IMAGE_VERSION};
-    if (!png_image_begin_read_from_memory(&image, pear_logo,
-                                          (uintptr_t)pear_logo_end - (uintptr_t)pear_logo))
+    // Decode once into the still-empty glyph arena. Only coverage is cached,
+    // so a text-colour change takes effect even when the mark is already warm.
+    if (!png_image_begin_read_from_memory(&image, pear_note,
+                                          (uintptr_t)pear_note_end - (uintptr_t)pear_note))
         return false;
-    image.format = PNG_FORMAT_RGBA;
-    bool ok = image.width == 256 && image.height == 256 &&
-              png_image_finish_read(&image, NULL, g->logo, 0, NULL);
+    image.format = PNG_FORMAT_GA;
+    _Static_assert(2 * NOTE_SIDE * NOTE_SIDE <= GLYPH_BYTES, "note decode scratch");
+    bool ok = image.width == NOTE_SIDE && image.height == NOTE_SIDE &&
+              png_image_finish_read(&image, NULL, g->glyphs->pixels, 0, NULL);
     png_image_free(&image);
+    if (ok)
+        for (size_t i = 0; i < sizeof g->note; ++i)
+            g->note[i] = g->glyphs->pixels[2 * i + 1];
     image = (png_image){.version = PNG_IMAGE_VERSION};
     if (!ok ||
         !png_image_begin_read_from_memory(&image, pear_icons, (size_t)(pear_icons_end - pear_icons)))
@@ -296,6 +315,31 @@ static bool matches_backdrop(struct app *a, const struct backdrop_image *b, cons
            b->vivid == vivid && b->brightness == a->controls->view.backdrop && !strcmp(b->cover, url);
 }
 
+const struct backdrop_fade *ui_backdrop_fade(const struct app *a) {
+    return a->ui->fade.previous > 0 ? &a->ui->fade : NULL;
+}
+
+// Capture the last visible colour, including an interrupted transition.
+// Read the old front only here, before returning it to the artwork worker.
+// No extra full-window copy, allocation, or CPU blend on animation frames.
+static void change_light(struct graphics *g, const struct backdrop_image *front, double now) {
+    const uint32_t *src = front->buffer.base;
+    float old = g->fade.previous;
+    for (unsigned y = 0; y < FADE_SIDE; ++y) {
+        unsigned row = (2 * y + 1) * front->height / (2 * FADE_SIDE);
+        for (unsigned x = 0; x < FADE_SIDE; ++x) {
+            unsigned col = (2 * x + 1) * front->width / (2 * FADE_SIDE);
+            uint32_t c = src[row * front->width + col], *p = &g->fade.field[y * FADE_SIDE + x];
+            uint32_t pixel = 0xff000000u;
+            for (unsigned k = 0; k < 24; k += 8)
+                pixel |= (uint32_t)(lerp((c >> k) & 255, (*p >> k) & 255, old) + .5f) << k;
+            *p = pixel;
+        }
+    }
+    g->fade_start = now;
+    g->fade.previous = 1;
+}
+
 static void aurora(struct app *a, bool vivid) {
     struct graphics *g = a->ui;
     // The light takes its colour from the playing song, or from the chart's
@@ -307,7 +351,17 @@ static void aurora(struct app *a, bool vivid) {
     if (!a->controls->view.reduce_motion && a->controls->view.cider_aura && source) cover_art = cover(a, source);
     const char *url = cover_art ? cover_art->url : "";
     struct backdrop_image *front = &g->backdrop[g->front], *next = &g->backdrop[g->front ^ 1];
+    bool animate = a->motion && !a->motion->reduced && !a->legacy && !a->native_test;
+    if (g->fade.previous > 0)
+        g->fade.previous = animate ? 1 - motion_curve(a->motion, g->fade_start, 640, false) : 0;
     if (matches_backdrop(a, front, url, vivid)) return;
+    // While a replacement downloads, keep the previous colour instead
+    // of passing through grey between two songs.
+    if (animate && !cover_art && source && *front->cover && a->controls->view.cider_aura &&
+        matches_backdrop(a, front, front->cover, vivid)) {
+        for (int i = 0; i < ART; i++)
+            if (a->covers[i].pending && !strcmp(a->covers[i].url, source->art)) return;
+    }
 
     // Never wait for a cover. The worker reads a private, prefiltered 64x64
     // field, so artwork eviction and resizing cannot invalidate its inputs.
@@ -321,6 +375,10 @@ static void aurora(struct app *a, bool vivid) {
         g->render.ctx = NULL;
     }
     if (async && matches_backdrop(a, next, url, vivid)) {
+        if (animate && front->vivid == vivid && strcmp(front->cover, url)) {
+            change_light(g, front, a->motion->now);
+            a->motion->next = true;
+        } else g->fade.previous = 0;
         g->front ^= 1;
         a->background = next->buffer.base;
         a->backdrop_changed = true;
@@ -346,6 +404,7 @@ static void aurora(struct app *a, bool vivid) {
         front->width = 0;
         g->front ^= 1;
     }
+    g->fade.previous = 0;
     draw_backdrop(b);
     a->background = b->buffer.base;
     a->backdrop_changed = true;
@@ -363,6 +422,8 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     }
     struct backdrop_image *front = &a->ui->backdrop[a->ui->front];
     area_free(&front->buffer);
+    a->ui->fade.previous = 0;
+    a->ui->sleeves = (struct sleeve_motion){0};
     front->buffer = background;
     front->width = 0;
     area_free(&a->frame);
@@ -642,7 +703,7 @@ static void tile_layer(struct app *a, int x, int y, int w, int h, int radius, ui
                          .w = w, .h = h, .radius = radius, .low = low, .high = high,
                          .line = border ? pixels(a, 1) : 0, .size = size, .first = first,
                          .color = color, .border = border, .replace = replace};
-    if (img && end > first) t.cache = scaled_find(a, img, size, w, h);
+    if (img && end > first && !a->ui->transfer.drawing) t.cache = scaled_find(a, img, size, w, h);
     record(a, tile_rows, &t, sizeof t, y + first, end - first);
 }
 #define tile(...) tile_layer(__VA_ARGS__, false)
@@ -692,6 +753,37 @@ static void glint(struct app *a, int x, int y, int w, int h, int r, int brightne
     struct glint_job g = {a->overlay + (ptrdiff_t)top * a->width + left, a->width, w, h, start,
                           radius, line, fmaxf(radius - line, 0), brightness * a->intensity * .01f};
     record(a, glint_rows, &g, sizeof g, top + start, end - start);
+}
+bool ui_rim_at(const struct app *a, int x, int y) {
+    if (!a->ui) return false;
+    struct hit b = a->ui->rim;
+    return (unsigned)(x - b.x) < (unsigned)b.w && (unsigned)(y - b.y) < (unsigned)b.h;
+}
+
+// A short travelling reflection on the top edge of the front glass sheet.
+// It never touches the transport or the type. Only the rim strip asks the
+// event loop for pointer redraws, and the plate cache excludes this light.
+static void reading_light(struct app *a, int x, int y, int w, int radius) {
+    struct graphics *g = a->ui;
+    struct motion *m = a->motion;
+    if (!m || m->reduced || !a->glass || !a->intensity || CONTRAST || w < 140) return;
+    g->rim = (struct hit){x, y, w, 86, PANEL_BLOCK, 0};
+    bool near = ui_rim_at(a, a->pointer_x, a->pointer_y);
+    float target = near ? (86 - (a->pointer_y - y)) / 86.f : 0;
+    float strength = motion_tween(m, &g->shine, target, MOTION_HOVER_OUT, false);
+    if (strength < .01f && !near) {
+        g->light.set = false;
+        return;
+    }
+    float cx = near ? clamp(a->pointer_x - x, radius, w - radius) : g->light.target;
+    cx = motion_tween(m, &g->light, cx, MOTION_HOVER_IN, false);
+    for (int i = -10; i < 10; i++) {
+        int u = (int)lroundf(cx) + i * 6;
+        int lo = clamp(u, radius, w - radius), hi = clamp(u + 6, radius, w - radius);
+        float ratio = (i + .5f) * .1f;
+        int alpha = (int)(a->intensity * strength * (1 - ratio * ratio) * .9f);
+        if (hi > lo && alpha > 0) box(a, x + lo, y + 1, hi - lo, 1, 0, RGBA(255, 255, 255, alpha));
+    }
 }
 static void knob(struct app *a, int x, int y, int size, uint32_t color) {
     int r = size / 2;
@@ -1347,10 +1439,28 @@ static void art_placeholder(struct app *a, int x, int y, int size, int r, enum i
     icon(a, x + size / 2, y + size / 2, clamp(size / 3, 12, 36), glyph,
          PAINT(TEXT_INK, CONTRAST ? 192 : 100));
 }
+// Match catalog and library sizes of the same Apple artwork, leaving
+// unrelated local image names distinct. No image buffer crosses a frame.
+static bool moving_sleeve(struct app *a, const struct song *s, int x, int y, int size, bool feature) {
+    struct graphics *g = a->ui;
+    if (!g->sleeves.enabled || size < 96 || !s || !*s->art || !g->clip_bottom ||
+        y + size / 2 < g->clip_top || y + size / 2 >= g->clip_bottom) return false;
+    const char *tail = strrchr(s->art, '/');
+    if (!tail || (!strstr(tail, "bb.jpg") && !strstr(tail, "{w}"))) tail = s->art + strlen(s->art);
+    uint64_t key = 1469598103934665603ull;
+    for (const char *p = s->art; p < tail; ++p) key = (key ^ (unsigned char)*p) * 1099511628211ull;
+    struct sleeve_rect r = {key, x, y, size, feature};
+    if (!sleeve_place(&g->sleeves, a->motion, &r)) return false;
+    g->transfer.rect = r;
+    g->transfer.song = *s;
+    return true;
+}
+
 static void art_rounded(struct app *a, const struct song *song, int x, int y, int size, int r, int index) {
+    if (size >= 96 && moving_sleeve(a, song, x, y, size, false)) return;
     if (!draw_cover(a, song, x, y, size, r)) {
         if (index < 0 && song == &a->current && size <= 56)
-            tile(a, x, y, size, size, r, 0, a->ui->logo, 256, 0);
+            icon(a, x + size / 2, y + size / 2, size * 3 / 4, ICON_PEAR, WHITE);
         else
             art_placeholder(a, x, y, size, r, r == size / 2 ? ICON_USER :
                             song && song->collection[0] == 'p' ? ICON_LIST : ICON_MUSIC);
@@ -1492,6 +1602,23 @@ static unsigned mic_sample(int sx, int sy) {
     bool stand = (abs(x) <= 2 && y >= 20 && y <= 29) || (abs(x) <= 11 && y >= 27 && y <= 31);
     return body || arc || stand ? 255 : 0;
 }
+// The note is much larger than a toolbar icon. Average its coverage over
+// each output pixel so the cut-outs survive small and fractional scales.
+static void note_mask(const unsigned char *src, unsigned char *dst, int n) {
+    for (int y = 0; y < n; ++y) {
+        int top = y * NOTE_SIDE / n, bottom = (y + 1) * NOTE_SIDE / n;
+        if (bottom == top) ++bottom;
+        for (int x = 0; x < n; ++x) {
+            int left = x * NOTE_SIDE / n, right = (x + 1) * NOTE_SIDE / n;
+            if (right == left) ++right;
+            unsigned area = (right - left) * (bottom - top), sum = 0;
+            for (int j = top; j < bottom; ++j)
+                for (int i = left; i < right; ++i)
+                    sum += src[j * NOTE_SIDE + i];
+            *dst++ = (unsigned char)((sum + area / 2) / area);
+        }
+    }
+}
 // icon_mask uses face id 31 so it never collides with text_engine faces (0..15).
 static const struct glyph *icon_mask(struct app *a, enum icon_id id, int n) {
     struct glyph_cache *cache = a->ui->glyphs;
@@ -1506,17 +1633,21 @@ static const struct glyph *icon_mask(struct app *a, enum icon_id id, int n) {
         e = glyph_slot(cache, key);
     }
     unsigned char *dst = cache->pixels + cache->bytes;
-    for (int j = 0; j < n; j++)
-        for (int i = 0; i < n; i++) {
-            unsigned sum = 0;
-            for (int dy = 1; dy < 4; dy += 2)
-                for (int dx = 1; dx < 4; dx += 2) {
-                    int sx = (4 * i + dx) * 18 / n, sy = (4 * j + dy) * 18 / n;
-                    sum += id == ICON_MIC ? mic_sample(sx, sy)
-                                          : a->ui->icons[sy * 72 * ICON_COUNT + id * 72 + sx] >> 24;
-                }
-            dst[(size_t)j * n + i] = (unsigned char)((sum + 2) / 4);
-        }
+    if (id == ICON_PEAR) {
+        note_mask(a->ui->note, dst, n);
+    } else {
+        for (int j = 0; j < n; j++)
+            for (int i = 0; i < n; i++) {
+                unsigned sum = 0;
+                for (int dy = 1; dy < 4; dy += 2)
+                    for (int dx = 1; dx < 4; dx += 2) {
+                        int sx = (4 * i + dx) * 18 / n, sy = (4 * j + dy) * 18 / n;
+                        sum += id == ICON_MIC ? mic_sample(sx, sy)
+                                              : a->ui->icons[sy * 72 * ICON_COUNT + id * 72 + sx] >> 24;
+                    }
+                dst[(size_t)j * n + i] = (unsigned char)((sum + 2) / 4);
+            }
+    }
     *e = (struct glyph){.key = key, .width = (uint16_t)n, .rows = (uint16_t)n,
                         .advance = (int16_t)n, .offset = (uint32_t)cache->bytes};
     cache->bytes += need;
@@ -1532,7 +1663,7 @@ static void icon(struct app *a, int x, int y, int size, enum icon_id id, uint32_
         lo = clamp(pixels(a, a->ui->clip_top) - y, 0, n);
         hi = clamp(pixels(a, a->ui->clip_bottom) - y, 0, n);
     }
-    if (x < 0 || y < 0 || x + n > (int)a->width || y + n > (int)a->height || (id >= ICON_COUNT && id != ICON_MIC)) return;
+    if (x < 0 || y < 0 || x + n > (int)a->width || y + n > (int)a->height || (id >= ICON_COUNT && id != ICON_MIC && id != ICON_PEAR)) return;
     if (lo >= hi || !(color >> 24)) return;
     const struct glyph *gl = icon_mask(a, id, n);
     if (!gl) return;
@@ -2138,7 +2269,7 @@ static void masthead(struct app *a, int w, int margin) {
     }
     rule_h(a, margin, BAR - 2, w - margin * 2, RULE_STRONG);
     int x = m.left, mark = m.brand > 200 ? 37 : 32;
-    tile(a, x, 38 - mark / 2, mark, mark, 0, 0, a->ui->logo, 256, 0);
+    icon(a, x + mark / 2, 38, mark, ICON_PEAR, WHITE);
     if (m.brand > 50) text(a, x + mark + 10, 46, m.brand - mark - 18, mark == 37 ? 25 : 21, WHITE, "Pear Music", true);
     feedback(a, COMMANDS, 0, x - 4, 16, m.brand - 8, 44, 8);
     reg(a, x - 4, 16, m.brand - 8, 44, COMMANDS, 0);
@@ -2281,6 +2412,7 @@ static void hero_rows(void *ctx, int from, int to) {
     }
 }
 static void home_cover(struct app *a, int x, int y, int size, const struct song *s) {
+    if (moving_sleeve(a, s, x, y, size, true)) return;
     int edge = 0;
     const uint32_t *im = NULL;
     if (a->motion_cover && a->have_song && s && s->id[0] && !strcmp(s->id, a->current.id))
@@ -2307,11 +2439,23 @@ static void home_cover(struct app *a, int x, int y, int size, const struct song 
 }
 // Columns of a song list, shared by its rows and their titles. Narrow
 // lists stack the artist below the title, wide ones can show the album.
+// A record already has one large sleeve. Give the space that would repeat
+// it on every row to the title instead, including on narrow windows.
+static bool record_page(const struct app *a) {
+    return (a->page == CATALOG && !a->catalog_mode) ||
+           (a->page == LIBRARY && (!strncmp(a->library_route, "albums/", 7) ||
+                                   !strncmp(a->library_route, "catalog/albums/", 15)));
+}
 struct track_cols {
     int title, artist, album, time;
     bool timed;
 };
-static struct track_cols track_cols(const struct list *l, int x, int end) {
+static struct track_cols track_cols(const struct app *a, int x, int end) {
+    const struct list *l = &a->tabs[a->page];
+    if (record_page(a)) {
+        int start = x + (end - x < 520 ? 40 : 54);
+        return (struct track_cols){start, end - x < 600 ? start : x + (end - x) * 55 / 100, 0, end - 150, true};
+    }
     int w = end - x;
     bool album = false, timed = false;
     // One album's own tracks need no Album column.
@@ -2326,8 +2470,8 @@ static struct track_cols track_cols(const struct list *l, int x, int end) {
     return (struct track_cols){x + 98, x + w * 54 / 100, 0, end - 150, timed};
 }
 static void column_titles(struct app *a, int x, int end, int y) {
-    struct track_cols c = track_cols(&a->tabs[a->page], x, end);
-    text_tab(a, x + 16, y + 18, 32, 10, GRAY, "N°", true);
+    struct track_cols c = track_cols(a, x, end);
+    text_tab(a, x + (record_page(a) ? 3 : 16), y + 18, 32, 10, GRAY, "N°", true);
     if (c.title == c.artist)
         text(a, c.title, y + 18, c.time - c.title - 11, 10, GRAY, "TITLE · ARTIST", true);
     else {
@@ -2336,12 +2480,12 @@ static void column_titles(struct app *a, int x, int end, int y) {
     }
     if (c.album) text(a, c.album, y + 18, 90, 10, GRAY, "ALBUM", true);
     if (c.timed) text(a, c.time, y + 18, 60, 10, GRAY, "TIME", true);
-    rule_h(a, x - 7, y + 27, end - x + 14, RULE_STRONG);
+    rule_h(a, x, y + 27, end - x, RULE_STRONG);
 }
 static void draw_rows(struct app *a, int x, int end, int start, int first, int count) {
     const struct list *l = &a->tabs[a->page];
     int w = end - x;
-    struct track_cols c = track_cols(l, x, end);
+    struct track_cols c = track_cols(a, x, end);
     for (int i = 0; i < count && i + first < l->n; i++) {
         bool compact = a->controls->view.compact;
         int idx = i + first, y = start + i * (compact ? 48 : 60);
@@ -2362,8 +2506,12 @@ static void draw_rows(struct app *a, int x, int end, int start, int first, int c
         rule_h(a, x - 7, ry + rh, w + 14, PAINT(TEXT_INK, CONTRAST ? 28 : 13));
         char num[16], duration[16] = "";
         snprintf(num, sizeof num, "%02d", idx + 1);
-        text_tab(a, x + 10, y + 27, 26, 12, active ? LIME : GRAY, num, active);
-        art(a, s, x + 38, y, 44, idx);
+        if (record_page(a))
+            text_tab(a, x + 3, y + 27, c.title - x - 5, 14, active ? LIME : GRAY, num, active);
+        else {
+            text_tab(a, x + 10, y + 27, 26, 12, active ? LIME : GRAY, num, active);
+            art(a, s, x + 38, y, 44, idx);
+        }
         bool stacked = c.title == c.artist;
         int title_end = stacked ? c.time : c.artist;
         text(a, c.title, y + (stacked && *s->artist ? 19 : 28), title_end - c.title - 11, 15,
@@ -2928,6 +3076,39 @@ static void timed_breaks(struct text_engine *te, const char *s, size_t len, unsi
             brk[i] = TEXT_BREAK_SYLLABLE;
     }
 }
+// A greedy wrap can strand a single short word. Redistribute only whole
+// words between adjacent rows, working back from the last line. This runs
+// once at layout time, before the syllables are assigned to their rows.
+static void balance_verse(struct app *a, const char *s, const unsigned char *brk, int start, int end,
+                          int width, int size) {
+    for (int i = end - 1; i > start; --i) {
+        int best = lay.row_width[i - 1] - lay.row_width[i];
+        if (best < width / 5) continue;
+        const char *from = lay.row[i - 1], *to = lay.row_end[i];
+        const char *cut = lay.row_end[i - 1];
+        int tries = 0;
+        while (cut > from + 1 && tries < 8) {
+            --cut;
+            if (brk[cut - s] < TEXT_BREAK_WORD) continue;
+            const char *left = cut, *right = cut;
+            while (left > from && left[-1] == ' ') left--;
+            while (right < to && *right == ' ') right++;
+            if (left == from || right >= lay.row[i]) continue;
+            tries++;
+            int tail = advance(a, right, to, size);
+            if (tail > width) break;
+            int head = advance(a, from, left, size);
+            if (head <= width && abs(head - tail) < best) {
+                best = abs(head - tail);
+                lay.row_end[i - 1] = left;
+                lay.row_width[i - 1] = head;
+                lay.row[i] = right;
+                lay.row_width[i] = tail;
+            }
+            if (head <= tail) break;
+        }
+    }
+}
 // Wraps text into rows no wider than width and returns how many it took. Rows end
 // at spaces and dashes, between CJK characters (never before small kana or closing
 // punctuation) and at Thai word boundaries; a word wider than the column splits
@@ -2954,6 +3135,7 @@ static int wrap_rows(struct app *a, const char *s, int width, int size, int *row
         at = fit;
         while (at < len && s[at] == ' ') at++;
     }
+    if (count > 1) balance_verse(a, s, brk, *rows - count, *rows, width, size);
     return count;
 }
 // Places [p, q) in the row that holds p.
@@ -3171,6 +3353,7 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
     uint64_t key = ckey;
     key = (key ^ (uint64_t)width) * 1099511628211ull;
     key = (key ^ (uint64_t)size) * 1099511628211ull;
+    key = (key ^ (uint64_t)line ^ ((uint64_t)gap << 16)) * 1099511628211ull;
     if (n > 0 && lyrics_end(a, n - 1) < 0)
         key = (key ^ (uint64_t)(int)a->duration) * 1099511628211ull;
     key = (key ^ (uint64_t)(pv->drop_sung | pv->join_words << 1 | pv->syllable_pace << 4 |
@@ -3273,8 +3456,8 @@ static void lay_out(struct app *a, int width, int size, int line, int gap) {
         if (*trans_s) {
             v->trans_row = rows;
             v->trans_rows = wrap_rows(a, trans_s, width, trans_sz, &rows, NULL, 0);
-            v->trans_top = v->height + small_gap / 2;
-            v->height += small_gap / 2 + v->trans_rows * trans_line;
+            v->trans_top = v->height + small_gap;
+            v->height += small_gap + v->trans_rows * trans_line;
         }
         // A subtitle follows its cue as a whole. Its words need not
         // correspond to the original syllables, even in number or order.
@@ -3757,7 +3940,7 @@ static void ink_under(struct ink *text, const struct ink *glow, bool compact) {
         const unsigned char *g = glow->px + (size_t)j * glow->w;
         for (int i = glow->x0; i < glow->x1; i++)
             if (g[i]) {
-                int a = compact ? g[i] / 3 : g[i];
+                int a = compact ? g[i] / 4 : g[i] * 3 / 4;
                 t[i] = (unsigned char)(t[i] + a - t[i] * a / 255);
             }
     }
@@ -4557,8 +4740,8 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
     const struct preferences *p = &a->controls->view;
     bool bloom = (p->lyric_style == SL_STYLE_BLOOM);
     enum lyric_mode mode = lyrics_mode(a);
-    int line = (int)lroundf(size * 1.18f);
-    int gap = (int)lroundf(size * (bloom ? (float)SL_BLOOM_GAP_EM : .5f));
+    int line = (int)lroundf(size * (compact_view ? 1.24f : 1.21f));
+    int gap = (int)lroundf(size * (bloom ? (float)SL_BLOOM_GAP_EM : compact_view ? .68f : .59f));
     int small_gap = gap / 4;
     int wrap = w - w / 20;
     // Duet lines lean away from each other: each voice keeps its own edge
@@ -5031,7 +5214,7 @@ static bool lyric_column(struct app *a, int x, int y, int w, int h, int size, bo
             }
             // Translation row (0.55em, subtle muted opacity).
             if (v->trans_rows > 0) {
-                int ta = (int)(255 * (state == NOT_SUNG ? .30f : .58f));
+                int ta = (int)(255 * (state == NOT_SUNG ? .48f : .68f));
                 struct pen tp = {line_scale, pad * (1 - line_scale),
                                  (pad + pixels(a, v->height) / 2.f) * (1 - line_scale),
                                  1 << 24, 1, ta, ta, span, false};
@@ -5115,6 +5298,21 @@ struct queue_drawer *queue_drawer_at(const struct app *a, int x, int y) {
 }
 
 // Right-hand Playing Next drawer, independent of the selected player.
+static void queue_caption(const struct app *a, const struct queue_drawer *d, char eta[80]) {
+    int remaining = d->count - d->start;
+    double seconds = a->have_song ? fmax(0, a->duration - a->position) : 0;
+    bool known = (!a->have_song || a->duration > 0) && d->seconds >= 0;
+    seconds += d->seconds;
+    int used = snprintf(eta, 80, "%d track%s", remaining, remaining == 1 ? "" : "s");
+    if (known && seconds > 0 && a->speed > 0) {
+        double minutes = ceil(seconds / (60 * a->speed));
+        if (minutes >= 60)
+            snprintf(eta + used, 80 - used, "  ·  %.0fh %02.0fm left", floor(minutes / 60), fmod(minutes, 60));
+        else
+            snprintf(eta + used, 80 - used, "  ·  %.0f min left", minutes);
+    }
+}
+
 static void queue_panel(struct app *a, int w, int h) {
     const struct preferences *p = &a->controls->view;
     struct graphics *g = a->ui;
@@ -5130,9 +5328,9 @@ static void queue_panel(struct app *a, int w, int h) {
     int r = cider_glass_only(a) ? matte_panel(a, px, py, pw, ph, 10, SIDE_FILL)
                                 : glass(a, px, py, pw, ph, 16, SIDE_FILL);
     if (!a->glass || a->legacy) ring(a, px, py, pw, ph, r, 1, RULE_SOFT);
+    if (!cider_glass_only(a) && a->controls->sheet == HIDDEN) reading_light(a, px, py, pw, r);
     int lx = px + 14, lw = pw - 28, y = py + 12;
-    accent_bar(a, lx + 3, y + 6, 23);
-    text(a, lx + 2, y + 31, lw - 44, 18, WHITE, "Playing Next", true);
+    text(a, lx + 2, y + 28, lw - 44, 25, WHITE, "Up next", true);
     tool(a, lx + lw - 16, y + 20, ICON_CLOSE, WHITE, PREF_ACTION, PR_CO_QUEUE_DRAWER);
     y += 42;
     // The close button only hides the drawer. Clearing the queue has a
@@ -5162,10 +5360,11 @@ static void queue_panel(struct app *a, int w, int h) {
     int remaining = q->n - start;
     if (a->have_song) {
         feedback(a, COMMAND, CMD_DETAILS, lx, y, lw, 54, 7);
-        art(a, &a->current, lx, y + 4, 48, 0);
-        text(a, lx + 59, y + 15, lw - 62, 11, LIME, a->playing ? "Now playing" : "Paused", true);
-        text(a, lx + 59, y + 33, lw - 62, 14, WHITE, a->current.name, true);
-        text(a, lx + 59, y + 49, lw - 62, 12, GRAY, a->current.artist, false);
+        box(a, lx, y + 3, 2, 50, 0, LIME);
+        art(a, &a->current, lx + 10, y + 3, 50, 0);
+        home_label(a, lx + 71, y + 13, lw - 72, a->playing ? "NOW PLAYING" : "PAUSED", 10);
+        text(a, lx + 71, y + 33, lw - 72, 15, WHITE, a->current.name, true);
+        text(a, lx + 71, y + 50, lw - 72, 12, GRAY, a->current.artist, false);
         reg(a, lx, y, lw, 54, COMMAND, CMD_DETAILS);
         y += 66;
     }
@@ -5186,15 +5385,23 @@ static void queue_panel(struct app *a, int w, int h) {
             const char *section = kind == Q_REQUEST ? "Playing next" : kind == Q_AFTER ? "After this list" :
                                   kind == Q_AUTO ? "Autoplay" : "From this list";
             rule_h(a, lx, y, lw, RULE_SOFT);
+            accent_bar(a, lx, y, 20);
             text(a, lx + 2, y + 20, lw - 4, 12, kind == Q_REQUEST ? LIME : GRAY, section, true);
             y += DRAWER_HEADING;
             if (y >= bottom) break;
         }
         const struct song *s = &q->songs[i];
         feedback(a, QUEUE_ROW, i, lx, y, lw, DRAWER_ROW, 7);
-        art(a, s, lx + 3, y + 5, 36, i);
-        text(a, lx + 49, y + 20, lw - 68, 13, WHITE, s->name, true);
-        text(a, lx + 49, y + 36, lw - 68, 11, GRAY, s->artist, false);
+        int gutter = remaining > 9999 ? 50 : remaining > 999 ? 39 : 31;
+        char no[16], time[16];
+        snprintf(no, sizeof no, "%02d", i - start + 1);
+        text_tab(a, lx + 2, y + 21, gutter - 3, remaining > 999 ? 11 : 13, GRAY, no, false);
+        text(a, lx + gutter, y + 20, lw - gutter - 22, 14, WHITE, s->name, true);
+        text(a, lx + gutter, y + 37, lw - gutter - (s->duration > 0 ? 69 : 22), 12, GRAY, s->artist, false);
+        if (s->duration > 0) {
+            stamp(time, s->duration);
+            text_tab(a, lx + lw - 64, y + 37, 45, 11, GRAY, time, false);
+        }
         for (int k = -1; k <= 1; k++)
             rule_h(a, lx + lw - 14, y + 23 + k * 4, 11, RULE_STRONG);
         reg(a, lx, y, lw, DRAWER_ROW, QUEUE_ROW, i);
@@ -5213,14 +5420,9 @@ static void queue_panel(struct app *a, int w, int h) {
         thumb_bar(a, lx + lw + 2, top, height, thumb, offset, d->scroll.limit, 2, EDGE);
     }
     if (end < foot_y) reg(a, lx, end, lw, foot_y - end, QUEUE_END, q->n);
-    double seconds = a->have_song ? fmax(0, a->duration - a->position) : 0;
-    bool known = (!a->have_song || a->duration > 0) && d->seconds >= 0;
-    seconds += d->seconds;
     rule_h(a, lx, foot_y - 6, lw, RULE_SOFT);
     char eta[80];
-    int used = snprintf(eta, sizeof eta, "%d track%s", remaining, remaining == 1 ? "" : "s");
-    if (known && seconds > 0 && a->speed > 0)
-        snprintf(eta + used, sizeof eta - used, " · %.0f min left", ceil(seconds / (60 * a->speed)));
+    queue_caption(a, d, eta);
     feedback(a, TAB, QUEUE, lx, foot_y, lw - 40, 34, 6);
     text_tab(a, lx + 4, foot_y + 21, lw - 46, 12, GRAY, eta, false);
     reg(a, lx, foot_y, lw - 40, 34, TAB, QUEUE);
@@ -5243,6 +5445,7 @@ static void words_panel(struct app *a, int w, int h, bool docked) {
         box(a, x, y, width, height, wr, panel_fill(a, SIDE_FILL));
         ring(a, x, y, width, height, wr, 1, RULE_SOFT);
     }
+    if ((!docked || !cider_glass_only(a)) && a->controls->sheet == HIDDEN) reading_light(a, x, y, width, wr);
     int pad = clamp(width / 15, 20, 28), span = width - 2 * pad;
     int size = lyric_scale(a, clamp(span * 76 / 1000, 20, 28));
     int title = text(a, x + pad, y + 34, span - 110, 20, WHITE, "Lyrics", true);
@@ -5715,6 +5918,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
         }
         save_plate(a, x, y, panel, high, head);
     }
+    reading_light(a, x, y, panel, outer);
     if (panel - 2 * outer >= 24) accent_bar(a, x + outer, y + 1, clamp(panel - 2 * outer, 0, 76));
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
     text(a, x + 25, y + 49, panel - 94, 27, WHITE, c->title, true);
@@ -5893,7 +6097,93 @@ static void collection_button(struct app *a, int x, int y, int width, int r, enu
     text(a, x + inset, y + 25, width - inset - 6, 14, ink, label, true);
     reg(a, x, y, width, 38, op, arg);
 }
+// The jacket and type share a baseline. Reserve the controls first so a
+// second title line, translations and a docked drawer cannot crowd them.
+static void record_header(struct app *a, int x, int end, int y, int height) {
+    const struct list *l = &a->tabs[a->page];
+    bool catalog = a->page == CATALOG;
+    const struct pages *p = catalog ? a->pages : NULL;
+    const struct song *first = l->n ? l->songs : NULL;
+    const char *name = catalog ? a->catalog_title : first && *first->album ? first->album : a->library_title;
+    const char *artist = catalog && *a->catalog_artist ? a->catalog_artist : first ? first->artist : "";
+    const char *year = catalog && *a->catalog_year ? a->catalog_year : first ? first->year : "";
+    const char *genre = p && *p->genre ? p->genre : first ? first->genre : "";
+    int w = end - x, gap = clamp(w / 26, 16, 48);
+    int size = clamp(w - gap - 204, 0, height);
+    if (size < 112) size = 0;
+    int left = x + (size ? size + gap : 0), tw = end - left;
+    if (size) {
+        int cy = y + (height - size) / 2;
+        if (first && *first->art) home_cover(a, x, cy, size, first);
+        else if (p && *p->latest.art) home_cover(a, x, cy, size, &p->latest);
+        else art_placeholder(a, x, cy, size, 2, ICON_MUSIC);
+    }
+    bool corner = first && a->controls->view.header_right && tw >= (catalog ? 364 : 470);
+    int edge = end;
+    if (corner) {
+        home_button(a, end - 138, y, 92, 36, ICON_PLAY, "Play", ROW, 0);
+        tool(a, end - 17, y + 18, ICON_SHUFFLE, WHITE, SHUFFLE_PLAY, 0);
+        edge -= 154;
+    }
+    if (p) {
+        home_link(a, edge - 88, y + 16, 88, "Edit page", PAGE_ACTION, PAGE_OP(PA_EDIT, 0));
+        edge -= 100;
+    } else if (!catalog) {
+        if (tw >= 334) {
+            home_link(a, edge - 209, y + 16, 106, "Collections", LIBRARY_LIST, 0);
+            home_link(a, edge - 94, y + 16, 94, a->next_offset ? "Load more" : "Refresh", REFRESH, 0);
+            edge -= 222;
+        } else {
+            tool(a, edge - 56, y + 16, ICON_LIST, WHITE, LIBRARY_LIST, 0);
+            tool(a, edge - 16, y + 16, ICON_RELOAD, WHITE, REFRESH, 0);
+            edge -= 76;
+        }
+    }
+    bool dated = strspn(year, "0123456789") >= 4;
+    accent_bar(a, left, y + 15, 27);
+    home_label(a, left + 38, y + 20, edge - left - 38, "ALBUM", 11);
+    if (dated && edge - left > 153) {
+        char date[8];
+        snprintf(date, sizeof date, "%.4s", year);
+        text_tab(a, left + 106, y + 20, 44, 13, GRAY, date, false);
+        dated = false;
+    }
+    int by = y + height - (corner || !first ? 0 : 40);
+    int artist_size = clamp(tw / 24, 16, 25);
+    int line = by - 48, room = line - artist_size - y - 37;
+    home_title(a, left, y + 35 + room / 2, tw, 68 + room * 13 / 10, name);
+    bool link = catalog && *a->catalog_artist_id;
+    int used = text(a, left, line, tw - (link ? 26 : 0), artist_size, WHITE, artist, false);
+    if (link) {
+        icon(a, left + used + 14, line - artist_size / 3, 14, ICON_RIGHT, GRAY);
+        reg(a, left, line - artist_size, used + 24, artist_size + 8, CATALOG_ARTIST, 0);
+    }
+    long total = 0;
+    bool timed = l->n > 0;
+    for (int i = 0; i < l->n; i++) {
+        if (l->songs[i].duration <= 0) timed = false;
+        else total += l->songs[i].duration;
+    }
+    char length[48] = "", detail[384];
+    if (timed) snprintf(length, sizeof length, "   ·   %ld:%02ld", total / 60, total % 60);
+    char date[16] = "";
+    if (dated) snprintf(date, sizeof date, "%.4s   ·   ", year);
+    snprintf(detail, sizeof detail, "%s%d %s%s%s%s", date, l->n,
+             l->n == 1 ? "track" : "tracks", length, *genre ? "   ·   " : "", genre);
+    int meta = text_tab(a, left, by - 18, tw, 13, GRAY, detail, false);
+    if (p && *p->label && tw - meta > 96)
+        text(a, left + meta + 18, by - 18, tw - meta - 18, 13, GRAY, p->label, false);
+    if (!corner && first) {
+        home_button(a, left, by, 100, 40, ICON_PLAY, "Play", ROW, 0);
+        tool(a, left + 130, by + 20, ICON_SHUFFLE, WHITE, SHUFFLE_PLAY, 0);
+    }
+}
+
 static void collection_header(struct app *a, int x, int end, int y, int s) {
+    if (record_page(a)) {
+        record_header(a, x, end, y, s);
+        return;
+    }
     const struct list *l = &a->tabs[a->page];
     bool artist = a->page == CATALOG && a->catalog_mode;
     bool album = (a->page == LIBRARY && one_album(l)) || (a->page == CATALOG && !artist);
@@ -6017,7 +6307,9 @@ static void collection(struct app *a, int x, int end, int h) {
     bool compact = a->controls->view.compact;
     int stride = compact ? 48 : 60, pad = compact ? 1 : 6, w = end - x;
     int s = clamp(w * 24 / 100 < (h - 180) * 36 / 100 ? w * 24 / 100 : (h - 180) * 36 / 100, 160, 232);
-    int tall = s + 28, bottom = content_bottom(a, h);
+    int bottom = content_bottom(a, h);
+    if (record_page(a)) s = clamp(w * 36 / 100, 200, clamp((bottom - BAR) / 2, 200, 480));
+    int tall = s + 28;
     int rows = clamp((bottom - BAR - 32) / stride, 1, 32);
     if (a->page == CATALOG && a->pages) {
         a->pages->section_view = pages_custom(a);
@@ -6127,7 +6419,8 @@ static void library_grid(struct app *a, int x, int end, int h) {
     feedback(a, CIDER_VIEW_OP, 2, rx - 238, iy - 16, 81, 32, 3);
     reg(a, rx - 238, iy - 16, 81, 32, CIDER_VIEW_OP, 2);
     if (more) home_link(a, rx - 348, iy, 102, "Load more", REFRESH, 0);
-    struct tile_grid albums = tile_grid(w, 22, 192, 246, 0);
+    struct tile_grid albums = is_recent ? tile_grid(w, 26, 246, 326, 0)
+                                        : tile_grid(w, 22, 192, 246, 0);
     int cols = albums.columns, sz = albums.size;
     if (!n) {
         scroll_offset(a, 0, 1, 1);
@@ -6205,6 +6498,28 @@ static void library_grid(struct app *a, int x, int end, int h) {
 }
 
 // Sorting and playback actions stay in the heading, leaving every row accessible.
+// Group only adjacent releases. A shared title alone ("Greatest Hits")
+// is too ambiguous. Never remove rows from the playback or hit index.
+static bool same_release(const struct song *a, const struct song *b) {
+    if (!*a->album || strcmp(a->album, b->album)) return false;
+    if (*a->art && *b->art) return !strcmp(a->art, b->art);
+    return *a->artist && !strcmp(a->artist, b->artist) && !strcmp(a->year, b->year);
+}
+
+static void catalogue_letter(char out[20], const struct song *s, int key) {
+    const char *name = key == CIDER_SORT_NAME ? s->name : key == CIDER_SORT_ARTIST ? s->artist : s->album;
+    unsigned char c = (unsigned char)*name;
+    if (c < 128) {
+        out[0] = isalpha(c) ? (char)toupper(c) : '#';
+        out[1] = 0;
+    } else {
+        size_t bytes = text_cluster_next(name, strlen(name), 0);
+        if (bytes > 19) bytes = 0;
+        memcpy(out, name, bytes);
+        out[bytes] = 0;
+    }
+}
+
 static void songs_table(struct app *a, int x, int end, int h) {
     struct list *l = &a->tabs[a->page];
     int w = end - x, bottom = ui_top_player(a) ? h - 12 : h - (foot_reserve(a) + 20);
@@ -6240,12 +6555,15 @@ static void songs_table(struct app *a, int x, int end, int h) {
     int sleeve = cover ? cover + 10 : 0;
     bool show_rel = w >= 700, show_gen = w >= 920;
     bool year_only = show_rel && !show_gen;
-    int col_fav = x + 6;
+    int key = a->cider_view.lib_sort;
+    bool grouped = key == CIDER_SORT_ALBUM;
+    int margin = w >= 620 && (grouped || key == CIDER_SORT_NAME || key == CIDER_SORT_ARTIST) ? 30 : 0;
+    int col_fav = x + margin + 6;
     int col_more = end - 24;
     int col_time = col_more - 52;
     int col_gen = show_gen ? col_time - 92 : col_time;
     int col_rel = show_rel ? col_gen - (year_only ? 54 : 96) : col_gen;
-    int col_name = x + 34 + sleeve;
+    int col_name = x + margin + 34 + sleeve;
     int flex = col_rel - col_name;
     int col_artist = col_name + flex * 43 / 100;
     int col_album = col_artist + flex * 27 / 100;
@@ -6306,14 +6624,29 @@ static void songs_table(struct app *a, int x, int end, int h) {
                 box(a, x - 6, ry, w + 12, stride - 1, 2, PAINT(TEXT_INK, 12));
             }
             feedback(a, ROW, idx, x - 6, ry, w + 12, stride - 1, 2);
-            rule_h(a, x, ry + stride - 1, w, PAINT(TEXT_INK, CONTRAST ? 48 : 12));
             int cy = ry + stride / 2;
+            // Repeat the heading as its row crosses the top edge. A long
+            // album still has an identifiable cover halfway through a scroll.
+            const struct song *prev = i && ry - stride / 2 >= top ? &l->songs[order[row_i - 1]] : NULL;
+            bool shared = grouped && prev && same_release(prev, s);
+            bool next = grouped && row_i + 1 < n && same_release(s, &l->songs[order[row_i + 1]]);
+            int rule = next ? col_name : x + margin;
+            rule_h(a, rule, ry + stride - 1, end - rule, grouped && !next ? RULE_SOFT :
+                   PAINT(TEXT_INK, CONTRAST ? 48 : 12));
+            if (margin) {
+                char ch[20], old[20] = "";
+                catalogue_letter(ch, s, key);
+                if (prev) catalogue_letter(old, prev, key);
+                if (strcmp(ch, old)) text(a, x, cy + 6, margin - 2, 18, GRAY, ch, false);
+            }
             bool fav = cider_is_fav(s);
             if (fav || ((a->tip.action == ROW || a->tip.action == FAVORITE) && a->tip.data == idx)) {
                 icon(a, col_fav + 10, cy, 13, ICON_STAR, fav ? LIME : GRAY);
             }
             reg(a, col_fav - 2, ry, 26, stride, FAVORITE, idx);
-            if (cover) art_rounded(a, s, col_name - sleeve, cy - cover / 2, cover, 2, idx);
+            if (cover && !shared) art_rounded(a, s, col_name - sleeve, cy - cover / 2, cover, 2, idx);
+            if (cover && shared)
+                box(a, col_name - sleeve + cover / 2, ry, 1, next ? stride : stride / 2, 0, RULE_SOFT);
             int name_w = col_artist - col_name - (s->explicit_flag ? 28 : 10);
             text(a, col_name, cy + 5, name_w, compact ? 14 : 15, active ? LIME : WHITE, s->name, true);
             if (s->explicit_flag) {
@@ -6322,8 +6655,11 @@ static void songs_table(struct app *a, int x, int end, int h) {
                 text_tab(a, ex + 4, cy + 4, 10, 9, GRAY, "E", true);
             }
             text(a, col_artist, cy + 5, col_album - col_artist - 10, 13, GRAY, s->artist, false);
-            text(a, col_album, cy + 5, col_rel - col_album - 10, 13, GRAY, s->album, false);
-            if (show_rel) {
+            bool reveal = shared && a->tip.data == idx &&
+                          (a->tip.action == ROW || a->tip.action == SONG_ALBUM || a->tip.action == SONG_ARTIST);
+            if (!shared || reveal)
+                text(a, col_album, cy + 5, col_rel - col_album - 10, 13, grouped ? WHITE : GRAY, s->album, grouped);
+            if (show_rel && (!shared || strcmp(s->year, prev->year))) {
                 char year[5];
                 const char *date = *s->year ? s->year : "—";
                 if (year_only && strspn(date, "0123456789") >= 4) {
@@ -6332,14 +6668,15 @@ static void songs_table(struct app *a, int x, int end, int h) {
                 }
                 text_tab(a, col_rel, cy + 5, col_gen - col_rel - 8, 12, GRAY, date, false);
             }
-            if (show_gen) text(a, col_gen, cy + 5, col_time - col_gen - 10, 11, GRAY, *s->genre ? s->genre : "Music", false);
+            if (show_gen && (!shared || strcmp(s->genre, prev->genre)))
+                text(a, col_gen, cy + 5, col_time - col_gen - 10, 11, GRAY, *s->genre ? s->genre : "Music", false);
             char dur[16] = "";
             if (s->duration > 0) stamp(dur, s->duration);
             text_tab(a, col_time, cy + 5, 48, 12, GRAY, dur, false);
             reg(a, col_name - sleeve - 4, ry, col_more - col_name + sleeve, stride, ROW, idx);
             if (song_id(s->id) && *s->artist && col_album > col_artist)
                 reg(a, col_artist, ry, col_album - col_artist, stride, SONG_ARTIST, idx);
-            if (song_id(s->id) && *s->album && col_rel > col_album)
+            if (song_id(s->id) && *s->album && col_rel > col_album && (!shared || reveal))
                 reg(a, col_album, ry, col_rel - col_album, stride, SONG_ALBUM, idx);
             tool(a, col_more + 10, cy, ICON_MORE, GRAY, TRACK_MENU, idx);
         }
@@ -6575,7 +6912,14 @@ static void tracks(struct app *a, int x, int end, int h) {
     bool clear = a->page == QUEUE && l->n > (queue_active(a) ? 1 : 0);
     if (undo && clear) tw -= w < 408 ? 42 : 82;
     accent_bar(a, x, 92, 64);
-    text(a, x, 135, tw, a->controls->view.small_titles ? 28 : tw < 320 ? 31 : 43, WHITE, title, true);
+    int title_width = text(a, x, 135, tw, a->controls->view.small_titles ? 28 : tw < 320 ? 31 : 43, WHITE, title, true);
+    if (a->page == QUEUE && l->n && tw - title_width > 192) {
+        struct queue_drawer *d = &a->ui->drawer;
+        queue_drawer_index(d, a, queue_active(a) ? a->queue_index + 1 : 0);
+        char eta[80];
+        queue_caption(a, d, eta);
+        text_tab(a, x + title_width + 18, 134, tw - title_width - 22, 13, GRAY, eta, false);
+    }
     rule_h(a, x - 7, 144, w + 14, RULE_SOFT);
     switch (a->page) {
     case HISTORY:
@@ -7045,6 +7389,12 @@ void compose(struct app *a) {
     aurora(a, immersed);
     int x, end;
     bool docked = columns(a, w, h, &x, &end);
+    uint64_t route = (uint64_t)a->page << 32;
+    if (a->page == LIBRARY) route |= a->library_generation;
+    if (a->page == CATALOG) route |= a->catalog_ticket;
+    sleeve_begin(&g->sleeves, a->motion, route, !immersed && !a->mini && c->sheet == HIDDEN);
+    g->transfer.rect.size = 0;
+    g->rim.w = 0;
     if (!immersed) {
         if (editorial_page(a)) {
             int margin = page_margin(w);
@@ -7079,6 +7429,18 @@ void compose(struct app *a) {
                 discover(a, x, end, h);
             else
                 tracks(a, x, end, h);
+        }
+        // Draw above the typeset page but below controls. Hits and scrolling
+        // use the destination immediately, even if the listener goes back.
+        g->sleeves.enabled = false;
+        if (g->transfer.rect.size > 0) {
+            struct sleeve_rect r = g->transfer.rect;
+            g->clip_top = BAR;
+            g->clip_bottom = content_bottom(a, h);
+            g->transfer.drawing = true;
+            home_cover(a, r.x, r.y, r.size, &g->transfer.song);
+            g->transfer.drawing = false;
+            g->clip_top = g->clip_bottom = 0;
         }
         if (words_shown(a, w, h) && c->sheet != IMMERSIVE && c->sheet != WORDS)
             words_panel(a, w, h, docked);

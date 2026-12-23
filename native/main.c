@@ -605,8 +605,11 @@ static void hover(struct view *v) {
     struct app *a = v->a;
     struct hit h = v->inside && !resize_edge(v) ? hit_at(v) : (struct hit){0};
     if (a->motion) motion_point(a->motion, h, motion_ms());
+    int old_x = a->pointer_x, old_y = a->pointer_y;
     a->pointer_x = v->x < 0 ? -1 : ui_coord(a, v->x);
     a->pointer_y = v->y < 0 ? -1 : ui_coord(a, v->y);
+    if ((old_x != a->pointer_x || old_y != a->pointer_y) &&
+        (ui_rim_at(a, old_x, old_y) || ui_rim_at(a, a->pointer_x, a->pointer_y))) a->dirty = true;
     // A tooltip waits for the pointer to rest on one control. The kernel
     // timer wakes the loop to draw it; moving to another control restarts it.
     if (h.action != a->tip.action || h.data != a->tip.data || h.x != a->tip.x || h.y != a->tip.y) {
@@ -1777,7 +1780,7 @@ static bool present(struct view *v) {
         gpu_glass(v->gpu, a->glass, a->diffusion, a->intensity, a->scale);
         prefs->can_blend = gpu_translucency(v->gpu, prefs->translucent ? prefs->opacity : 100);
         fd = gpu_draw_region(v->gpu, (v->uploaded && !a->backdrop_changed) ? NULL : a->background,
-                             a->overlay, a->lenses, a->count, partial ? damage : NULL);
+                             a->overlay, a->lenses, a->count, partial ? damage : NULL, ui_backdrop_fade(a));
     }
     if (v->stats && fd == -4) v->stats->skipped++;
     if (fd < -1) {
@@ -2430,6 +2433,29 @@ static bool check_motion(struct app *a, uint32_t *saved) {
 }
 
 // Raster helpers split rows across cores. Not one pixel may change.
+// At the compact width the masthead's Commands button contains only
+// the note. Reuse the same cached mask with two different text colours.
+static bool check_note_ink(struct app *a) {
+    uint32_t saved = a->controls->theme.value[TEXT_INK];
+    const uint32_t inks[] = {0xff925cd3u, 0xff46312cu};
+    bool ok = true;
+    for (size_t i = 0; i < LEN(inks); i++) {
+        a->controls->theme.value[TEXT_INK] = inks[i];
+        compose(a);
+        int painted = 0;
+        for (int j = 0; j < a->nhits; j++) {
+            struct hit b = a->hits[j];
+            if (b.action != COMMANDS || b.w != 40) continue;
+            int sc = (int)a->scale;
+            for (int y = b.y * sc; y < (b.y + b.h) * sc; ++y)
+                for (int x = b.x * sc; x < (b.x + b.w) * sc; ++x)
+                    painted += a->overlay[y * a->width + x] == inks[i];
+        }
+        if (painted < 100) ok = false;
+    }
+    a->controls->theme.value[TEXT_INK] = saved;
+    return ok;
+}
 static bool check_parallel(struct app *a) {
     static const enum page pages[] = {TOP, DISCOVER, PREFS_PAGE, WIDGET_BOARD};
     size_t n = (size_t)a->width * a->height;
@@ -2910,6 +2936,10 @@ static bool offscreen(struct view *v, bool picture) {
     open_menu(a, HIDDEN);
     for (int sc = 1; sc <= 2; sc++) {
         if (!ui_resize(a, 820 * sc, 632 * sc, sc)) return false;
+        if (!check_note_ink(a)) {
+            fprintf(stderr, "Masthead note did not follow text colour at %dx\n", sc);
+            return false;
+        }
         for (int first = 0; first <= 1; first++) {
             discover->first = first;
             compose(a);

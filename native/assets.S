@@ -49,6 +49,10 @@ js_Pages:
 pear_logo:
 .incbin "../assets/pear-music.png"
 pear_logo_end:
+.globl pear_note,pear_note_end
+pear_note:
+.incbin "../assets/pear-music-note.png"
+pear_note_end:
 .balign 65536
 pear_asset_end:
 .section .rodata

@@ -30,7 +30,7 @@ struct pages {
     int track_count;
     // Apple Music, through the signed-in player.
     struct page_cards playlists, appears_on, similar;
-    char about[3000], origin[128], born[64], notes[3000], label[160];
+    char about[3000], origin[128], born[64], notes[3000], label[160], composers[1024], production[1024];
     enum page_extras extras;
     unsigned extras_ticket;
     int attempts;

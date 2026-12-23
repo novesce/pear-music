@@ -91,7 +91,15 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
         if (y >= bottom) break;
         const struct song *s = l->songs + i;
         bool selected = browser_matches(a, s);
-        if (selected) box(a, x - 7, y + 8, 2, stride - 16, 0, LIME);
+        if (selected) {
+            int at = j * stride;
+            if (a->motion) {
+                struct glide *g = &a->motion->browser_row;
+                if (fabsf(g->target - at) > 4 * stride) g->set = false;
+                at = (int)lroundf(motion_tween(a->motion, g, at, MOTION_LIST, false));
+            }
+            box(a, x - 7, top + at - b->offset + 8, 2, stride - 16, 0, LIME);
+        }
         feedback(a, BROWSE_PICK, i, x, y, w - 10, stride, 3);
         if (artists) art_rounded(a, selected && *b->portrait.art ? &b->portrait : s, x + 2, y + 9, 38, 3, i);
         int tx = x + (artists ? 52 : 6);
@@ -111,12 +119,13 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
 }
 
 static void browser_switch(struct app *a, int x, int cy, bool songs) {
+    float t = a->motion ? motion_tween(a->motion, &a->motion->browser_tab, songs, MOTION_LIST, false) : songs;
+    int from = label_width(a, "Albums", 15, true), to = label_width(a, "Songs", 15, true);
+    accent_bar(a, x + (int)lroundf(t * 84), cy + 21, (int)lroundf(lerp(from, to, t)));
     for (int i = 0; i < 2; ++i) {
         const char *label = i ? "Songs" : "Albums";
         int left = x + i * 84;
-        int width = label_width(a, label, 15, songs == i);
         text(a, left, cy + 5, 76, 15, songs == i ? WHITE : GRAY, label, songs == i);
-        if (songs == i) accent_bar(a, left, cy + 21, width);
         feedback(a, BROWSE_MODE, i, left - 5, cy - 18, 76, 36, 3);
         reg(a, left - 5, cy - 18, 76, 36, BROWSE_MODE, i);
     }

@@ -49,9 +49,11 @@ int gpu_draw(struct pear_gpu *, const uint32_t *background, const uint32_t *over
 // The overlay remains a full-size row-major image. Only pixels in the
 // exclusive rectangle [x0,y0,x1,y1) are read and uploaded. Clip to image
 // bounds and retain the previous overlay for empty regions. A NULL region
-// or a new background always uploads the entire overlay.
+// or a new background always uploads the entire overlay. With a fade,
+// upload its field alongside the background, then vary only its weight.
 int gpu_draw_region(struct pear_gpu *, const uint32_t *background, const uint32_t *overlay,
-                    const struct lens *lenses, unsigned count, const int32_t region[4]);
+                    const struct lens *lenses, unsigned count, const int32_t region[4],
+                    const struct backdrop_fade *fade);
 bool gpu_readback(struct pear_gpu *, uint32_t *dst);
 void gpu_info_summary(const struct pear_gpu *, char *out, size_t cap);
 // Cached host memory sized for the overlay after the last resize, or NULL.

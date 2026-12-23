@@ -20,7 +20,7 @@ static const struct {
     [SEC_MORE_BY] = {"moreByArtist", "More by this artist", PAGE_ALBUM, true},
     [SEC_VERSIONS] = {"otherVersions", "Other versions", PAGE_ALBUM, true},
     [SEC_NOTES] = {"editorialNotes", "Editorial notes", PAGE_ALBUM, false},
-    [SEC_RELEASE] = {"releaseInfo", "Copyright and release info", PAGE_ALBUM, false},
+    [SEC_RELEASE] = {"releaseInfo", "Credits & release", PAGE_ALBUM, false},
 };
 static const int top_counts[] = {0, 5, 10, 20};
 
@@ -28,13 +28,13 @@ bool page_section_cards(enum page_section s) { return (unsigned)s < SEC_COUNT &&
 const char *page_section_title(enum page_section s) { return (unsigned)s < SEC_COUNT ? sections[s].title : ""; }
 const char *page_section_key(enum page_section s) { return (unsigned)s < SEC_COUNT ? sections[s].key : ""; }
 
-// An artist opens on the complete profile. Album pages start with the track list.
+// An artist opens on the complete profile. A record opens with tracks and liner notes.
 void page_layout_default(struct page_layout *l, enum page_kind kind) {
     *l = (struct page_layout){.top_songs = kind == PAGE_ARTIST ? 5 : 0};
     for (int s = 0; s < SEC_COUNT; s++) {
         if (sections[s].kind != kind) continue;
         l->order[l->count++] = (unsigned char)s;
-        if (kind == PAGE_ALBUM && s != SEC_TRACKS) l->hidden |= 1u << s;
+        if (kind == PAGE_ALBUM && s != SEC_TRACKS && s != SEC_RELEASE) l->hidden |= 1u << s;
         if (sections[s].cards) l->rows |= 1u << s;
     }
 }

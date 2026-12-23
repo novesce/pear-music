@@ -123,8 +123,8 @@ static void page_cards_draw(struct app *a, enum page_section section, int x, int
 static void page_latest(struct app *a, int x, int y, int w) {
     const struct song *s = &a->pages->latest;
     int data = SEC_LATEST << 8;
-    box(a, x, y, w, 116, 10, FAINT);
-    art_rounded(a, s, x + 10, y + 10, 96, 7, 0);
+    rule_h(a, x, y + 116, w, RULE_SOFT);
+    art_rounded(a, s, x, y + 4, 102, 2, 0);
     text(a, x + 126, y + 33, w - 174, 13, GRAY, s->album, false);
     text(a, x + 126, y + 63, w - 174, 20, WHITE, s->name, true);
     text(a, x + 126, y + 88, w - 174, 14, GRAY, s->artist, false);
@@ -170,9 +170,15 @@ static int page_paragraph(struct app *a, enum page_section s, int x, int y, int 
     } else if (s == SEC_RELEASE) {
         char count[32] = "";
         if (p->track_count) snprintf(count, sizeof count, "%d %s", p->track_count, p->track_count == 1 ? "track" : "tracks");
-        snprintf(info, sizeof info, "%s%s%s%s%s%s%s%s%s", p->released, *p->released && *p->genre ? " · " : "",
-                 p->genre, (*p->released || *p->genre) && *count ? " · " : "", count,
-                 *p->label ? "\n" : "", p->label, *p->copyright ? "\n" : "", p->copyright);
+        snprintf(info, sizeof info, "%s%s%s%s%s", p->released, *p->released && *p->genre ? " · " : "",
+                 p->genre, (*p->released || *p->genre) && *count ? " · " : "", count);
+        const char *fields[][2] = {{"Composition    ", p->composers}, {"Production    ", p->production},
+                                   {"Label    ", p->label}, {"", p->copyright}};
+        for (unsigned i = 0; i < LEN(fields); i++) {
+            if (!*fields[i][1]) continue;
+            size_t used = strlen(info);
+            snprintf(info + used, sizeof info - used, "%s%s%s", used ? "\n" : "", fields[i][0], fields[i][1]);
+        }
         body = info;
     }
     int n = 0;
@@ -234,7 +240,8 @@ static int page_section_view(struct app *a, enum page_section s, int x, int end,
         if (draw) text(a, x, y + 15, w, 14, GRAY, pages_empty(a, s), false);
         height = 24;
     } else if (page_section_cards(s)) {
-        int cols = clamp((w + PAGE_GAP) / 166, 2, PAGE_CARDS);
+        int pitch = s == SEC_ALBUMS || s == SEC_MORE_BY ? 196 : 166;
+        int cols = clamp((w + PAGE_GAP) / pitch, 2, PAGE_CARDS);
         int size = (w + PAGE_GAP) / cols - PAGE_GAP;
         more = page_layout_row(l, s) && n > cols;
         int last = more && !expanded ? n - cols : 0;
@@ -253,7 +260,7 @@ static int page_section_view(struct app *a, enum page_section s, int x, int end,
         int stride = a->controls->view.compact ? 48 : 60;
         more = s == SEC_TOP_SONGS && l->top_songs > 0 && n > l->top_songs;
         if (more && !expanded) n = l->top_songs;
-        int header = s == SEC_TOP_SONGS ? 0 : 32;
+        int header = s == SEC_TOP_SONGS || p->viewport < 435 ? 0 : 32;
         height = header + stride * n;
         if (draw && s == SEC_TOP_SONGS) {
             for (int i = 0; i < n; i++) {
@@ -261,17 +268,19 @@ static int page_section_view(struct app *a, enum page_section s, int x, int end,
                 if (row + stride > BAR && row < a->ui->clip_bottom) profile_song(a, x, end, row, stride, i, true);
             }
         } else if (draw) {
-            column_titles(a, x, end, y);
-            int first = clamp((BAR - y - 32) / stride, 0, n);
-            int count = clamp((a->ui->clip_bottom - y - 32 + stride - 1) / stride - first, 0, n - first);
-            if (count) draw_rows(a, x, end, y + 32 + first * stride + (stride == 48 ? 1 : 6), first, count);
+            if (header) column_titles(a, x, end, y);
+            int first = clamp((BAR - y - header) / stride, 0, n);
+            int count = clamp((a->ui->clip_bottom - y - header + stride - 1) / stride - first, 0, n - first);
+            if (count) draw_rows(a, x, end, y + header + first * stride + (stride == 48 ? 1 : 6), first, count);
         } else {
             p->song_top = y + header;
             p->song_count = n;
             if (a->tabs[CATALOG].selected >= n) a->tabs[CATALOG].selected = n - 1;
         }
     } else {
-        height = page_paragraph(a, s, x, y, w, draw, &more);
+        // Keep the text column aligned with the section name, not the folio.
+        int inset = w >= 480 ? 54 : 0;
+        height = page_paragraph(a, s, x + inset, y, clamp(w - inset, 1, 744), draw, &more);
     }
     if (draw) {
         rule_h(a, x, top, w, RULE_STRONG);
@@ -297,7 +306,8 @@ static void artist_header(struct app *a, int x, int end, int y, int height) {
     const struct song *art = *p->portrait.art ? &p->portrait : l->n ? l->songs : &p->latest;
     int w = end - x;
     int inset = w >= 780 ? clamp(w / 14, 54, 116) : 0;
-    int side = *art->art && w >= 540 ? clamp(w / 3, 140, height) : 0;
+    int side = *art->art && w >= 460 ? clamp(w * 39 / 100, 132, height) : 0;
+    if (side && w - side - inset < 312) side = w - inset - 312;
     int right = end - (side ? side + 26 : 0);
     int left = x + inset, width = right - left;
     if (side) home_cover(a, end - side, y + (height - side) / 2, side, art);
@@ -311,9 +321,28 @@ static void artist_header(struct app *a, int x, int end, int y, int height) {
     int by = y + height - 40;
     char detail[240];
     snprintf(detail, sizeof detail, "%s%s%s", p->genre, *p->genre && *p->origin ? "  ·  " : "", p->origin);
-    int headroom = height - 82 - (*detail ? 27 : 0);
-    home_title(a, left, y + 34 + headroom / 2, width, headroom * 3 / 2 + 52, a->catalog_title);
-    if (*detail) text(a, left, by - 19, width, 15, GRAY, detail, false);
+    // The lead is a pull from the actual biography. Respect a hidden About
+    // section, and keep the full text available in its original position.
+    bool lead = *p->about && page_layout_shown(pages_layout(a), SEC_ABOUT) && height >= 268 && width >= 320;
+    int lines = lead && height >= 305 ? 2 : lead ? 1 : 0;
+    int caption = by - 18 - (lines ? lines * 21 + 10 : 0);
+    int headroom = caption - y - (*detail ? 47 : 28);
+    home_title(a, left, y + 28 + headroom / 2, width, headroom * 13 / 10 + 68, a->catalog_title);
+    if (*detail) text(a, left, caption, width, 15, WHITE, detail, false);
+    if (lines) {
+        int measure_width = clamp(width, 1, 536);
+        const char *body = p->about;
+        for (int row = 0; row < lines && *body; row++) {
+            int n = page_line(a, body, measure_width);
+            if (!n) break;
+            char line[808];
+            bool cut = row + 1 == lines && body[n] && body[n] != '\n';
+            snprintf(line, sizeof line, "%.*s%s", n, body, cut ? "…" : "");
+            text(a, left, caption + 31 + 21 * row, measure_width, 15, GRAY, line, false);
+            body += n;
+            while (*body == ' ') body++;
+        }
+    }
     int next = left;
     if (l->n) {
         home_button(a, left, by, 96, 40, ICON_PLAY, "Play", ROW, 0);
@@ -332,14 +361,15 @@ static void artist_header(struct app *a, int x, int end, int y, int height) {
 static int page_flow(struct app *a, int x, int end, int y, bool draw) {
     struct pages *p = a->pages;
     const struct page_layout *l = pages_layout(a);
-    int number = 2;
+    int number = p->kind == PAGE_ARTIST ? 2 : 1;
     bool pair = p->kind == PAGE_ARTIST && l->order[0] == SEC_TOP_SONGS && l->order[1] == SEC_LATEST &&
                 page_layout_shown(l, SEC_TOP_SONGS) && page_layout_shown(l, SEC_LATEST) &&
                 p->has_latest && l->top_songs == 5 && !(p->expanded & (1u << SEC_TOP_SONGS)) &&
                 a->tabs[CATALOG].n >= 4 && end - x >= 650;
     for (int i = 0; i < l->count && (!draw || y < a->ui->clip_bottom); i++) {
         enum page_section s = l->order[i];
-        if (!page_layout_shown(l, s) || (p->kind == PAGE_ARTIST && !pages_count(a, s))) continue;
+        if (!page_layout_shown(l, s) ||
+            ((p->kind == PAGE_ARTIST || s == SEC_RELEASE) && !pages_count(a, s))) continue;
         if (pair && i == 0) {
             int size = clamp((end - x) / 4, 168, a->controls->view.compact ? 186 : 240);
             int right = page_section_view(a, SEC_TOP_SONGS, x + size + 32, end, y, draw, number + 1);
@@ -373,7 +403,7 @@ static void page_sections(struct app *a, int x, int end, int bottom, int size) {
         return;
     }
     bool artist = p->kind == PAGE_ARTIST;
-    int height = bottom - BAR, start = artist ? clamp((end - x) * 3 / 10, 210, clamp(height / 2, 210, 360)) + 46 : size + 30;
+    int height = bottom - BAR, start = artist ? clamp((end - x) * 36 / 100, 210, clamp(height / 2, 210, 448)) + 46 : size + (height < 435 ? 30 : 38);
     p->viewport = height;
     int total = page_flow(a, x, end, start, false);
     int max = total > height ? total - height : 0;

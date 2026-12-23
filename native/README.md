@@ -28,11 +28,13 @@ chart uses the same layout without a subscription.
 
 Open **Preferences** with Ctrl+, or start with `--preferences`. In **Layout**,
 choose **Bottom dock**, **Mojave LCD** at the top, or **Stage** with a
-full-width scrubber above the controls. The queue icon toggles **Playing Next**
+full-width scrubber above the controls. The queue icon toggles **Up next**
 when the window has room for a drawer. Closing it leaves your queue intact.
 **Repeat** beside Next cycles through repeat queue, repeat song (marked **1**)
 and off. Ctrl+R cycles through the same modes.
-The Pear logo opens the command palette. **Index** beside the logo opens
+The Pear logo opens the command palette. It follows the theme’s **Text**
+color, including when the window is too narrow to show the app name.
+**Index** beside the logo opens
 Apple Music, Library and Playlists side by side. On smaller windows, use
 the list icon in the same spot. The arrow keys move between destinations,
 Enter opens one and Escape closes the index. The margin index is visible by
@@ -265,6 +267,11 @@ Latest Release, albums, singles and videos where available. Apple Music can
 also supply portraits, playlists, similar artists and a biography. The star
 appears when Apple reports the artist’s favorite state.
 
+Catalog albums show the sleeve and a numbered track list. Scroll to
+**Credits & release** for the release date, label, composition and production
+credits when Apple includes them with the album. In **Library → Songs**,
+sort by Album to group consecutive tracks under one cover.
+
 Open a track’s menu and choose **Song details** for credits, tempo and key
 where Apple supplies them. **Start station from song** uses that track as
 the seed. Choose **Radio** on an artist profile to start their station.
@@ -273,7 +280,7 @@ On an artist or album, choose **Edit page**. Drag the handles or use the
 arrows to reorder sections. Switch on the sections you want, choose a row
 or grid for releases and set how many top songs to show. **Done** keeps
 one layout for all artists and a separate one for albums. **Reset** restores
-the full artist profile or the album track list.
+the full artist profile or the album track list with release credits.
 
 ### Queue and playback order
 
@@ -292,7 +299,7 @@ Back and Forward restore library destinations, filters and position.
 Changing accounts clears those library history entries.
 
 Drag a track to the gap between two upcoming songs in the queue drawer.
-Drop it on the Queue tab to append it. Scroll Playing Next independently
+Drop it on the Queue tab to append it. Scroll **Up next** independently
 or open the full queue with **Ctrl+Q**. Choose **Undo** or press **Ctrl+Z**
 to reverse the last removal, clear or batch addition. The undo lasts until
 another edit, a playback change or the end of the session.

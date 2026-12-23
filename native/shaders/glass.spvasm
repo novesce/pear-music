@@ -98,7 +98,7 @@ OpMemberDecorate %Params 4 Offset 56
 %MaskPtr = OpTypePointer PhysicalStorageBuffer %u
 ; Push words 0..3 = blurred source, output, bytes from the overlay to the
 ; lens records, sampler.
-; Words 4..7 = output width, height, unfiltered source and lens count.
+; Words 4..7 = output width, height, previous light weight (float bits) and lens count.
 ; Words 8..11 = face diffusion, dock diffusion, amount, native look.
 ; Words 12..13 = lens pointer. Words 14..15 = window alpha, pixel scale.
 %Params = OpTypeStruct %u4 %u4 %f4 %LensList %f2
@@ -315,9 +315,26 @@ OpBranchConditional %inside %render %exit
 %pixel = OpFAdd %f2 %pos %center
 %texelStep = OpFDiv %f2 %one2 %dims
 %uv = OpFMul %f2 %pixel %texelStep
-%pOriginal = OpUntypedAccessChainKHR %heap %textures %resources %mode
+%pOriginal = OpUntypedAccessChainKHR %heap %textures %resources %uint0
 %original = OpLoad %texType %pOriginal
-%base = OpImageFetch %f4 %original %xy Lod %uint0
+%currentLight = OpImageFetch %f4 %original %xy Lod %uint0
+; Sample a 64x64 field only during the change of record. The full size
+; backdrop and its blur pyramid need just one upload per song.
+%oldWeight = OpBitcast %f %mode
+%changing = OpFOrdGreaterThan %bool %oldWeight %zero
+OpSelectionMerge %backgroundReady None
+OpBranchConditional %changing %mixLight %backgroundReady
+%mixLight = OpLabel
+%pPrevious = OpUntypedAccessChainKHR %heap %textures %resources %uint2
+%previousTex = OpLoad %texType %pPrevious
+%previousSampler = OpSampledImage %sampled %previousTex %smp
+%oldLight = OpImageSampleExplicitLod %f4 %previousSampler %uv Lod %zero
+%lightDelta = OpFSub %f4 %oldLight %currentLight
+%lightShift = OpVectorTimesScalar %f4 %lightDelta %oldWeight
+%blendedLight = OpFAdd %f4 %currentLight %lightShift
+OpBranch %backgroundReady
+%backgroundReady = OpLabel
+%base = OpPhi %f4 %currentLight %render %blendedLight %mixLight
 
 ; Opaque foreground pixels bypass all glass shading completely.
 %fgX = OpCompositeExtract %u %xy 0
@@ -369,15 +386,15 @@ OpBranchConditional %hasGlass %lookup %setup
 OpBranch %setup
 
 %setup = OpLabel
-%initial = OpPhi %u %uint0 %render %candidates %lookup
-%opt0 = OpPhi %f4 %defaultOpt0 %render %opt0Load %lookup
-%opt1 = OpPhi %f4 %defaultOpt1 %render %opt1Load %lookup
-%opt2 = OpPhi %f4 %defaultOpt2 %render %opt2Load %lookup
-%kfM0 = OpPhi %f4 %defKfM0 %render %kfM0Load %lookup
-%kfM1 = OpPhi %f4 %defKfM1 %render %kfM1Load %lookup
-%kfM2 = OpPhi %f4 %defKfM2 %render %kfM2Load %lookup
-%kfL0 = OpPhi %f4 %defKfLobe0 %render %kfL0Load %lookup
-%kfL1 = OpPhi %f4 %defKfLobe1 %render %kfL1Load %lookup
+%initial = OpPhi %u %uint0 %backgroundReady %candidates %lookup
+%opt0 = OpPhi %f4 %defaultOpt0 %backgroundReady %opt0Load %lookup
+%opt1 = OpPhi %f4 %defaultOpt1 %backgroundReady %opt1Load %lookup
+%opt2 = OpPhi %f4 %defaultOpt2 %backgroundReady %opt2Load %lookup
+%kfM0 = OpPhi %f4 %defKfM0 %backgroundReady %kfM0Load %lookup
+%kfM1 = OpPhi %f4 %defKfM1 %backgroundReady %kfM1Load %lookup
+%kfM2 = OpPhi %f4 %defKfM2 %backgroundReady %kfM2Load %lookup
+%kfL0 = OpPhi %f4 %defKfLobe0 %backgroundReady %kfL0Load %lookup
+%kfL1 = OpPhi %f4 %defKfLobe1 %backgroundReady %kfL1Load %lookup
 %optRefract = OpCompositeExtract %f %opt0 0
 %optDisp = OpCompositeExtract %f %opt0 1
 %optSpec = OpCompositeExtract %f %opt0 2

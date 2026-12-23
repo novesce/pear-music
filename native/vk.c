@@ -24,7 +24,7 @@
 
 // The overlay has no image: the glass pass reads it from the upload plane.
 // Heap slots past N_IMAGES hold storage descriptors for swapchain images.
-enum { BG, HALF, QUARTER, EIGHTH, SOFT, OUT, DMA_COUNT = 3, N_IMAGES = OUT + DMA_COUNT, MAX_SWAP = 16,
+enum { BG, OLD_LIGHT, HALF, QUARTER, EIGHTH, SOFT, OUT, DMA_COUNT = 3, N_IMAGES = OUT + DMA_COUNT, MAX_SWAP = 16,
        HEAP_IMAGES = N_IMAGES + MAX_SWAP, MAX_LENSES = 256 };
 enum { MAX_EDGE = 16384, LENS_GROUP = 8, MASKED_LENSES = 32 };
 _Static_assert(MAX_LENSES * sizeof(struct lens) == 8192, "glass shader mask offset");
@@ -83,7 +83,9 @@ struct pear_gpu {
     struct buffer resources, samplers, staging;
     VkBindHeapInfoEXT res_bind, samp_bind;
     struct image textures[N_IMAGES];
-    size_t plane, lens_offset;
+    size_t plane, lens_offset, light_offset;
+    float fade;
+    bool light_ready;
     bool valid, recreate, painted, blurred;
     bool premultiplied;
     bool storage; // the glass pass writes swapchain images itself, no blit
@@ -632,7 +634,7 @@ static bool make_texture(struct pear_gpu *g, unsigned i, unsigned w, unsigned h)
             .format = rgba, .extent=t->extent, .mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
             .usage=VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                 (i==OUT ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0) |
-                (i==BG ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0) };
+                ((i==BG || i==OLD_LIGHT) ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0) };
         CHECK(vkCreateImage(g->dev,&info,NULL,&t->handle));
         VkMemoryRequirements r;
         vkGetImageMemoryRequirements(g->dev,t->handle,&r);
@@ -923,16 +925,22 @@ bool gpu_resize(struct pear_gpu *g,unsigned w,unsigned h)
     g->plane = align_up((uint64_t)w*h*4,64);
     g->lens_offset = g->plane*2;
     size_t masks=(groups(w)+groups(h))*sizeof(uint32_t);
+    g->light_ready=false;
+    g->light_offset=align_up(g->lens_offset + MAX_LENSES*sizeof(struct lens) + sizeof(struct glass_optics) + masks,64);
     // Prefer cached host memory: the overlay is then drawn straight into the
     // upload plane and never copied. The GPU snoops it on integrated parts.
     if (!new_buffer(g,&g->staging,
-        g->lens_offset + MAX_LENSES*sizeof(struct lens) + sizeof(struct glass_optics) + masks,
+        g->light_offset + FADE_SIDE*FADE_SIDE*4,
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         true)
         || (g->staging.address & 15)) return false;
     // Writing swapchain images directly leaves no use for an offscreen output.
     g->textures[OUT].extent = (VkExtent3D){w,h,1};
     for (unsigned i=0;i<(g->direct ? N_IMAGES : g->storage ? OUT : OUT+1);i++) {
+        if (i==OLD_LIGHT) {
+            if (!make_texture(g,i,FADE_SIDE,FADE_SIDE)) return false;
+            continue;
+        }
         unsigned scale = (i>=HALF && i<=EIGHTH) ? 1u<<(i-HALF+1) : 1;
         if (!make_texture(g,i,(w+scale-1)/scale,(h+scale-1)/scale)) return false;
     }
@@ -1014,10 +1022,12 @@ static void upload(struct pear_gpu *g,bool changed,bool blur)
     for (unsigned i=0;i<(g->direct || g->storage ? OUT : OUT+1);i++) {
         if ((i==BG && !changed) || (i>=HALF && i<=SOFT && !blur)) continue;
         struct image *t=&g->textures[i];
-        if (i==BG) {
+        if (i==OLD_LIGHT && (!changed || !g->light_ready)) continue;
+        if (i==BG || i==OLD_LIGHT) {
             transition(g,t->handle,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,0,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkBufferImageCopy bg = { .imageSubresource=layer,.imageExtent=t->extent };
+            VkBufferImageCopy bg = { .bufferOffset=i==OLD_LIGHT ? g->light_offset : 0,
+                .imageSubresource=layer,.imageExtent=t->extent };
             vkCmdCopyBufferToImage(g->cmd,g->staging.handle,t->handle,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&bg);
             transition(g,t->handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL,
@@ -1042,6 +1052,10 @@ static void dispatch(struct pear_gpu *g,unsigned src,unsigned dst,unsigned mode,
         .dx=1.f/(float)in.width,.dy=1.f/(float)in.height,.radius=mode ? g->spread : 1.f,
         .lenses=g->staging.address + g->lens_offset };
     if (dst>=OUT) {
+        // Glass uses fixed descriptors for the backdrop and previous light.
+        // Pass the mix in the blur pipeline's otherwise unused mode word.
+        _Static_assert(BG==0 && OLD_LIGHT==1,"glass backdrop descriptor ABI");
+        memcpy(&args.mode,&g->fade,sizeof g->fade);
         args.dx=g->softness;
         args.dy=g->dock_softness;
         args.radius=g->strength;
@@ -1128,7 +1142,7 @@ static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed
         transition(g,g->swap[index],VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     unsigned out=g->direct ? OUT+index : g->storage ? N_IMAGES+index : OUT;
-    dispatch(g,count ? SOFT : BG,out,2*BG,count);
+    dispatch(g,count ? SOFT : BG,out,0,count);
     if (g->direct) ownership(g,index,false);
     else finish(g,index);
     CHECK(vkEndCommandBuffer(g->cmd));
@@ -1167,11 +1181,12 @@ static bool submit(struct pear_gpu *g,unsigned index)
 int gpu_draw(struct pear_gpu *g,const uint32_t *background,const uint32_t *overlay,
              const struct lens *lenses,unsigned count)
 {
-    return gpu_draw_region(g,background,overlay,lenses,count,NULL);
+    return gpu_draw_region(g,background,overlay,lenses,count,NULL,NULL);
 }
 
 int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t *overlay,
-                    const struct lens *lenses,unsigned count,const int32_t region[4])
+                    const struct lens *lenses,unsigned count,const int32_t region[4],
+                    const struct backdrop_fade *fade)
 {
     if (!g || !g->valid || (!background && !g->painted) || !overlay || count>MAX_LENSES || (count && !lenses)) return -2;
     if (!g->strength) count=0;
@@ -1195,7 +1210,12 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     unsigned char *dst = g->staging.mapped;
     VkExtent3D size=g->textures[OUT].extent;
     size_t bytes=(size_t)size.width*size.height*4;
-    if (background) raster_copy(dst,background,bytes);
+    if (background) {
+        raster_copy(dst,background,bytes);
+        g->light_ready=fade!=NULL;
+        if (fade) memcpy(dst+g->light_offset,fade->field,sizeof fade->field);
+    }
+    g->fade=fade && g->light_ready ? fade->previous : 0;
     stage_ui(g,overlay,background ? NULL : region);
     if (count) stage_lenses(dst+g->lens_offset,size,lenses,count,&g->optics,g->scale);
 

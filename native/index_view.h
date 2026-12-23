@@ -22,6 +22,7 @@ static void music_index(struct app *a, int w, int h, int dim) {
     }
     box(a, x, y, width, height, r, PAINT(PANEL_FILL, a->glass && !CONTRAST ? 214 : 255));
     ring(a, x, y, width, height, r, 1, RULE_STRONG);
+    reading_light(a, x, y, width, r);
     reg(a, x, y, width, height, PANEL_BLOCK, 0);
     const char *title = c->view.cider_sidebar_wordmark ? "Pear Music  /  Index" : c->title;
     text(a, x + gap, y + 47, width - 340, 32, WHITE, title, true);
