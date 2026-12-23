@@ -32,6 +32,7 @@ struct app;
 void theme_apply(struct app *);
 void theme_read(struct app *, json_t *);
 json_t *theme_save(const struct app *);
+const uint32_t *theme_preset_colors(int index);
 void theme_menu(struct app *);
 void theme_choice(struct app *, int);
 bool theme_custom(struct app *, const char *);

@@ -100,7 +100,7 @@ OPTIONS: tuple[CiderOpt, ...] = (
              "components.MojaveLayouts.PlayerType", "Player layout", 0, 0, 2,
              ("Bottom dock", "Mojave LCD", "Stage"), ("glass-compact", "mojave-top", "cider-stage")),
     CiderOpt(2, "bool", "cider_queue_drawer", "PR_CO_QUEUE_DRAWER", "ciderQueueDrawer",
-             "components.ImmersiveSolarium.QueueIsDrawer", "Right-hand Playing Next drawer", 0),
+             "components.ImmersiveSolarium.QueueIsDrawer", "Show Up next on the right", 0),
     CiderOpt(2, "choice", "cider_home_layout", "PR_CO_HOME_LAYOUT", "ciderHomeLayout",
              "appleMusic.home.layoutMode", "Home layout", 0, 0, 1,
              ("Feature", "Shelves"), ("classic", "bento")),
@@ -411,25 +411,8 @@ def generate_header() -> str:
     lines.append("static void pref_cider_options(struct app *a, int x, int y, int w) {")
     lines.append("    const struct preferences *p = &a->controls->view;")
     lines.append("    int tab = clamp(p->cider_opt_tab, 0, CIDER_OPT_TABS - 1);")
-    lines.append('    pref_card(a, x, y, w, cider_options_height(a), "Advanced preferences");')
     lines.append("    x += 21; w -= 42;")
-    lines.append("    int bar = y + 72;")
-    lines.append("    highlight(a, x, bar, w, 36, 3, PAINT(TEXT_INK, 14));")
-    lines.append("    ring(a, x, bar, w, 36, 3, 1, RULE_SOFT);")
-    lines.append("    for (int i = 0; i < CIDER_OPT_TABS; i++) {")
-    lines.append("        int left = x + 3 + (w - 6) * i / CIDER_OPT_TABS;")
-    lines.append("        int len = (w - 6) * (i + 1) / CIDER_OPT_TABS - (w - 6) * i / CIDER_OPT_TABS - 1;")
-    lines.append("        bool on = i == tab;")
-    lines.append("        if (on) {")
-    lines.append("            highlight(a, left, bar + 3, len, 30, 2, PAINT(TEXT_INK, 40));")
-    lines.append("            box(a, left, bar + 31, len, 2, 0, LIME);")
-    lines.append("        }")
-    lines.append("        int lw = ui_coord(a, advance(a, cider_opt_tabs[i],")
-    lines.append("                                     cider_opt_tabs[i] + strlen(cider_opt_tabs[i]),")
-    lines.append("                                     pixels(a, 12)) / (int)a->scale);")
-    lines.append("        text(a, left + (len - lw) / 2, bar + 23, len - 4, 12, on ? WHITE : GRAY, cider_opt_tabs[i], on);")
-    lines.append("        reg(a, left, bar, len, 36, PREF_ACTION, PR_CO_TAB + i);")
-    lines.append("    }")
+    lines.append("    pref_tabs(a, x, y + 90, w, cider_opt_tabs, CIDER_OPT_TABS, tab, PR_CO_TAB);")
     lines.append("    int row = y + 134;")
     lines.append("    switch (tab) {")
     for t_idx in range(len(TABS)):

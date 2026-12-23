@@ -24,8 +24,12 @@ static void music_index(struct app *a, int w, int h, int dim) {
     ring(a, x, y, width, height, r, 1, RULE_STRONG);
     reading_light(a, x, y, width, r);
     reg(a, x, y, width, height, PANEL_BLOCK, 0);
-    const char *title = c->view.cider_sidebar_wordmark ? "Pear Music  /  Index" : c->title;
-    text(a, x + gap, y + 47, width - 340, 32, WHITE, title, true);
+    if (c->view.cider_sidebar_wordmark) {
+        icon(a, x + gap + 13, y + 34, 28, ICON_PEAR, WHITE);
+        text(a, x + gap + 38, y + 46, width - 356, 29, WHITE, "Pear Music  /  Index", true);
+    } else {
+        text(a, x + gap, y + 47, width - 340, 34, WHITE, c->title, true);
+    }
     int right = x + width - gap;
     if (c->view.cider_sidebar_profile) {
         icon(a, right - 213, y + 36, 16, ICON_USER, GRAY);
@@ -50,9 +54,12 @@ static void music_index(struct app *a, int w, int h, int dim) {
             int cy = top + step / 2;
             bool extra = i > CIDER_NAV_ITEM_COUNT;
             if (i == CIDER_NAV_ITEM_COUNT + 1) rule_h(a, left, top, col, RULE_STRONG);
-            if (i == c->cursor) box(a, left - 5, top, col + 10, step, 3, FAINT);
+            if (i == c->cursor) {
+                box(a, left - 5, top, col + 10, step, 3, FAINT);
+                box(a, left - 5, top + 6, 2, step - 12, 0, LIME);
+                if (CONTRAST) ring(a, left - 5, top, col + 10, step, 3, 2, LIME);
+            }
             feedback(a, MENU_CHOICE, i, left - 5, top, col + 10, step, 3);
-            if (active) box(a, left - 5, top + 6, 2, step - 12, 0, LIME);
             icon(a, left + 13, cy, 16, item->icon, active ? LIME : GRAY);
             text(a, left + 34, cy + 5, col - 34, col >= 220 ? 16 : 14, extra ? GRAY : WHITE, item->title, active);
             reg(a, left - 5, top, col + 10, step, MENU_CHOICE, i);

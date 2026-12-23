@@ -674,25 +674,8 @@ static void cider_opt_slider(struct app *a, int x, int y, int width, const char 
 static void pref_cider_options(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     int tab = clamp(p->cider_opt_tab, 0, CIDER_OPT_TABS - 1);
-    pref_card(a, x, y, w, cider_options_height(a), "Advanced preferences");
     x += 21; w -= 42;
-    int bar = y + 72;
-    highlight(a, x, bar, w, 36, 3, PAINT(TEXT_INK, 14));
-    ring(a, x, bar, w, 36, 3, 1, RULE_SOFT);
-    for (int i = 0; i < CIDER_OPT_TABS; i++) {
-        int left = x + 3 + (w - 6) * i / CIDER_OPT_TABS;
-        int len = (w - 6) * (i + 1) / CIDER_OPT_TABS - (w - 6) * i / CIDER_OPT_TABS - 1;
-        bool on = i == tab;
-        if (on) {
-            highlight(a, left, bar + 3, len, 30, 2, PAINT(TEXT_INK, 40));
-            box(a, left, bar + 31, len, 2, 0, LIME);
-        }
-        int lw = ui_coord(a, advance(a, cider_opt_tabs[i],
-                                     cider_opt_tabs[i] + strlen(cider_opt_tabs[i]),
-                                     pixels(a, 12)) / (int)a->scale);
-        text(a, left + (len - lw) / 2, bar + 23, len - 4, 12, on ? WHITE : GRAY, cider_opt_tabs[i], on);
-        reg(a, left, bar, len, 36, PREF_ACTION, PR_CO_TAB + i);
-    }
+    pref_tabs(a, x, y + 90, w, cider_opt_tabs, CIDER_OPT_TABS, tab, PR_CO_TAB);
     int row = y + 134;
     switch (tab) {
     case 0: {
@@ -753,7 +736,7 @@ static void pref_cider_options(struct app *a, int x, int y, int w) {
         { static const char *const ch[] = {"Bottom dock", "Mojave LCD", "Stage"};
           pref_choice(a, x, row, w, "Player layout", ch, 3, clamp(p->cider_player_layout, 0, 2), PR_CO_PLAYER_LAYOUT); }
         row += 40;
-        pref_switch(a, x, row, w, "Right-hand Playing Next drawer", p->cider_queue_drawer, PR_CO_QUEUE_DRAWER);
+        pref_switch(a, x, row, w, "Show Up next on the right", p->cider_queue_drawer, PR_CO_QUEUE_DRAWER);
         row += 40;
         { static const char *const ch[] = {"Feature", "Shelves"};
           pref_choice(a, x, row, w, "Home layout", ch, 2, clamp(p->cider_home_layout, 0, 1), PR_CO_HOME_LAYOUT); }

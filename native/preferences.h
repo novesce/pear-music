@@ -11,9 +11,14 @@ struct app;
 struct hit;
 struct glass_optics;
 enum { SCROLL_MIN = 10, SCROLL_DEFAULT = 50 };
+// The page, its contents and keyboard/snapshot jumps share this order.
+enum preference_section {
+    PS_ACCOUNT, PS_APPEARANCE, PS_LAYOUT, PS_LYRICS, PS_PLAYBACK, PS_AUDIO,
+    PS_ACCESS, PS_KEYS, PS_STORAGE, PS_SERVICES, PS_DESKTOP, PS_ADVANCED, PS_COUNT
+};
 struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
-    bool auto_scale;
+    bool auto_scale, start_glass;
     bool fine, glass_pro, cider_glass, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
     // Full Liquid Glass optics (0..100; recipe 0=Apple 26, 1=Liquid, 2=Glass, 3=Clear Ice, 4=Prism, 5=Cider, -1=Custom).
     int glass_recipe;
@@ -31,7 +36,7 @@ struct preferences {
     unsigned hidden_widgets;
     unsigned sidebar_collapsed; // collapsible Cider sidebar sections (bit 0=Apple Music, 1=Library, 2=Playlists)
     int lyric_glow, lyric_lift; // percent; 50 is the default strength
-    int anchors[9];             // scroll offsets of the sections the bar jumps to
+    int anchors[PS_COUNT];     // scroll positions below the pinned contents
     bool drop_sung, no_times, hide_empty, bold, contrast, sharp_lyrics;
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
     bool autoplay, natural_volume, legacy, no_auto_lyrics, share_media_keys;
@@ -134,8 +139,8 @@ enum preference_id {
     PR_START, // START_COUNT choices follow
     PR_PLACE = PR_START + 7, // eight sidebar places follow
     PR_PLACE_END = PR_PLACE + 8,
-    PR_JUMP = PR_PLACE_END, // nine sections of the page follow
-    PR_JUMP_END = PR_JUMP + 9,
+    PR_JUMP = PR_PLACE_END,
+    PR_JUMP_END = PR_JUMP + PS_COUNT,
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,

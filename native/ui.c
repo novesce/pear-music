@@ -5795,12 +5795,17 @@ static void restore_plate(void *ctx, int from, int to) {
         memcpy(m->overlay + (size_t)(i + m->y) * m->stride + m->x,
                m->plate + (size_t)i * m->w, (size_t)m->w * sizeof *m->plate);
 }
+// The stored glass plate and the hit targets have to agree on where
+// scrolling starts, including when switching from a list to an editor.
+static int menu_head(const struct controls *c) {
+    return c->editing ? 145 : *c->hint ? 120 : 92;
+}
 static bool moving_menu(struct app *a) {
     const struct menu_plate *m = &a->ui->menu;
     const struct scroll_motion *s = a->sheet_scroller;
     const struct controls *c = a->controls;
     if (!m->plate || m->overlay != a->overlay || m->sheet != c->sheet || m->page != a->page ||
-        m->count != c->count || m->head != (c->editing ? 135 : *c->hint ? 112 : 80) ||
+        m->count != c->count || m->head != menu_head(c) ||
         m->zoom != zoom(a) || a->tip_drawn || !a->motion || a->motion->lift || a->motion->shade != 1 ||
         !s || s->sheet != (int)c->sheet) return false;
     return scroll_moving(s) || (s->phase == SCROLL_TRACK && a->motion->now - s->at < 100);
@@ -5823,19 +5828,81 @@ static void save_plate(struct app *a, int x, int y, int w, int h, int head) {
     a->ui->menu = (struct menu_plate){a->overlay, plate, x0, y0, cols, rows, a->width, zoom(a),
                                       c->sheet, a->page, c->count, head, false};
 }
+// Use a short section label rather than a second rendering of the title.
+// Only static Latin captions go through home_label's tracked lettering.
+static const char *menu_section(enum sheet sheet) {
+    switch (sheet) {
+    case PALETTE: case KEY_PANEL: case KEY_CAPTURE: return "SHORTCUTS";
+    case STUDIO: case STUDIO_BANDS: case STUDIO_BAND: case STUDIO_PRESETS:
+    case STUDIO_WAVE: case STUDIO_SPECTRUM: case LOCAL_EQ: case AUDIO_OUTPUTS:
+    case ATMOS_MODE: case ATMOS_PATH: return "AUDIO";
+    case AUTO_MIX: case MIX_IMPORT: case MIX_DURATION_PANEL: case MIX_TEMPO:
+    case MIX_LEVEL: case MIX_EXCLUSIONS: case SPEEDS: case TIMER: case REHEARSAL:
+    case SCREEN_PICK: return "PLAYBACK";
+    case THEME_PANEL: case THEME_INPUT: case ACCENT: case CUSTOM_COLOR:
+    case GLASS_LEVEL: case GLASS_STYLES: return "APPEARANCE";
+    case PREF_PROFILES: case PREF_NAME: case PREF_MANAGE: case PREF_DELETE:
+    case PREF_IMPORT: case PREF_EXPORT: case PREF_RESET: case PREF_SCALE:
+    case SETTINGS_EXPORT: case SETTINGS_IMPORT: case START_PICK: case SIDEBAR_ITEMS:
+    case PROXY_URL_EDIT: case RPC_TOKEN_EDIT: case DIAGNOSTICS: return "PREFERENCES";
+    case WORDS: case LYRIC_MENU: case LYRIC_LOAD: case LYRIC_ADD: case LYRIC_SAVE:
+    case LYRIC_EDIT: case LYRIC_CONFIRM: case LYRIC_PUBLISH_CONFIRM:
+    case LYRIC_TIMELINE: case LYRIC_FIND: case LYRIC_TRANSLATE: return "NOW PLAYING";
+    case TRACK: case SONG_DETAILS: case SONG_CREDITS: case FAVORITE_CHECK: return "TRACK";
+    case PLAYLIST_PICK: case NEW_LIST: case RENAME_LIST: case DELETE_LIST: case ADD_LIST:
+    case CLOUD_LIST: case CLOUD_RENAME_LIST: case CLOUD_EDIT_CONFIRM: case CLOUD_POSITION:
+    case SMART_LISTS: case RULE_PANEL: case RULE_NAME: case RULE_ARTIST: case RULE_TEXT:
+    case RULE_LIMIT: case RULE_MAX: case RULE_MIN: case RULE_DELETE: return "PLAYLISTS";
+    case COLLECTIONS: case ARTIST_ALBUMS: case FILE_MENU: case FILE_URL:
+    case SOURCE_SETTINGS: case SOURCE_MANIFEST: case SOURCE_MUSIC: case ORIGINAL_URL:
+    case BROWSER_OPTIONS: return "LIBRARY";
+    case AIRPLAY2_PANEL: case AIRPLAY2_PIN: case AIRPLAY2_ADDRESS: case CAST_PANEL:
+    case CAST_ADDRESS: case CAST_CONFIRM: case CAST_APP_ID: case LAN_CHOOSE:
+    case LAN_CONFIRM: case REMOTE_PANEL: case REMOTE_ADDRESS: return "DEVICES";
+    case REGIONS: case GECKO_PANEL: case API_PANEL: case API_SETUP: case API_DEVELOPER:
+    case API_TEAM: case API_KEY: case API_USER: case API_CONFIRM: return "APPLE MUSIC";
+    case REPLAY_MONTHS: case REPLAY_YEARS: case REPLAY_GOAL: case REPLAY_GOAL_MINUTES:
+    case REPLAY_SHARE: case REPLAY_SAVE_PATH: return "REPLAY";
+    default: return "PEAR MUSIC";
+    }
+}
+static void menu_header(struct app *a, int x, int y, int w) {
+    const struct controls *c = a->controls;
+    bool timeline = c->sheet == LYRIC_TIMELINE;
+    int left = x + 26, right = x + w - 26;
+    accent_bar(a, left, y + 23, 25);
+    home_label(a, left + 36, y + 28, w - 170, menu_section(c->sheet), 11);
+    int font = w >= 472 ? 33 : 27;
+    if (label_width(a, c->title, font, true) > w - 100) font -= 5;
+    text(a, left, y + 64, w - 94, font, WHITE, c->title, true);
+    tool(a, right - 10, y + 43, ICON_CLOSE, WHITE, DISMISS, 0);
+    if (c->editing) {
+        int inset = c->sheet == PALETTE || c->sheet == LYRIC_FIND ? 30 : 0;
+        reg(a, left, y + 77, right - left, 52, PANEL_BLOCK, 1);
+        if (inset) icon(a, left + 10, y + 104, 17, ICON_SEARCH, GRAY);
+        text(a, left + inset, y + 109, right - left - inset, 16, *c->input ? WHITE : GRAY,
+             *c->input ? (c->sheet == RPC_TOKEN_EDIT ? "••••••••" : c->input) : c->hint, false);
+        rule_h(a, left, y + 126, right - left, LIME);
+    } else {
+        if (*c->hint)
+            text(a, left, y + (timeline ? 85 : 91), right - left - (timeline && w > 588 ? 96 : 0),
+                 14, GRAY, c->hint, false);
+        if (!timeline) rule_h(a, left, y + (*c->hint ? 105 : 78), right - left, RULE_STRONG);
+    }
+}
 // Keep the word beside the switch so its state is readable without colour.
 // The whole row remains the target, including its trailing control.
-static void choice_label(struct app *a, const struct choice *o, int left, int top, int right) {
+static void choice_label(struct app *a, const struct choice *o, int left, int top, int right, bool focused) {
     const struct controls *c = a->controls;
     const char *title = o->title;
     bool selected = o->op == MIX_SET && *o->detail;
     if (o->op == MIX_TOGGLE && (!strcmp(o->detail, "On") || !strcmp(o->detail, "Off"))) {
         bool on = !strcmp(o->detail, "On");
         float travel = motion_switch(a->motion, 0x4d00 + o->argument, on);
-        highlight(a, right - 36, top + 13, 36, 18, 3, on ? LIME : PAINT(TEXT_INK, 69));
-        box(a, right - 33 + (int)lroundf(18 * travel), top + 16, 12, 12, 2, on ? on_accent(LIME) : WHITE);
+        highlight(a, right - 36, top + 13, 36, 18, 9, on ? LIME : PAINT(TEXT_INK, 69));
+        box(a, right - 33 + (int)lroundf(18 * travel), top + 16, 12, 12, 6, on ? on_accent(LIME) : WHITE);
         right -= 46;
-    } else if (!c->view.plain_menus && (selected || (c->sheet == AUTO_MIX && o->op == OPEN))) {
+    } else if (!c->view.plain_menus && (selected || o->op == OPEN)) {
         icon(a, right - 8, top + 22, 15, selected ? ICON_CHECK : ICON_RIGHT, selected ? LIME : GRAY);
         right -= 26;
     }
@@ -5844,10 +5911,12 @@ static void choice_label(struct app *a, const struct choice *o, int left, int to
     // Keep review metadata together, and give long values (including
     // non-Latin names) a full second line within the same 48 px stride.
     bool track = o->op == TEXT_ONLY && o->icon == ICON_MUSIC;
-    bool two = len && (track || label_width(a, title, 15, true) + len + 16 > room);
     bool heading = c->sheet == SONG_CREDITS && o->icon == ICON_LIST;
-    text(a, left, top + (two ? 18 : 27), room - (len && !two ? len + 16 : 0), 15,
-         heading ? LIME : WHITE, title, true);
+    bool strong = heading || selected || focused || o->op == MIX_SAVE;
+    int font = room >= 410 ? 16 : 15;
+    bool two = len && (track || label_width(a, title, font, true) + len + 18 > room);
+    text(a, left, top + (two ? 18 : 27), room - (len && !two ? len + 18 : 0), font,
+         heading ? LIME : WHITE, title, strong);
     if (len)
         text(a, two ? left : right - len, top + (two ? 36 : 27), two ? room : len, 13,
              selected ? LIME : GRAY, o->detail, false);
@@ -5879,7 +5948,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     bool timeline = c->sheet == LYRIC_TIMELINE;
     int panel = clamp(w - 56, 320, timeline ? 780 : 568);
     int count = c->sheet == STUDIO_SPECTRUM ? 5 : c->sheet == WORDS ? 8 : c->count;
-    int head = c->editing ? 135 : *c->hint ? 112 : 80;
+    int head = menu_head(c);
     bool faders = c->sheet == STUDIO && h >= 555;
     if (faders) head += 164;
     int shown = clamp((h - head - 70) / 48, 1, count > 0 ? count : 1);
@@ -5894,7 +5963,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     a->nhits = 0;
     reg(a, 0, 0, w, h, DISMISS, 0);
     int outer = a->glass ? clamp(16 * a->roundness / 50, 0, 32) : 6;
-    int inner = a->glass ? clamp(outer - 8, 2, 14) : 3;
+    int inner = a->glass ? clamp(outer / 4, 2, 6) : 2;
     if (reuse) {
         struct menu_plate *m = &a->ui->menu;
         raster_rows(restore_plate, m, m->h, (size_t)m->w * sizeof *m->plate);
@@ -5905,13 +5974,13 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             glass_refract_overlay(a, x, y, panel, high, r);
             lens(a, x, y, panel, high, r, 1.f, true);
             int fill_pct = a->controls ? a->controls->view.glass_fill : 45;
-            int alpha = 253 - a->intensity * (c->theme.light ? 52 : 116) / 100;
-            alpha = clamp(alpha * (20 + fill_pct) / 65, 36, 224);
+            // Keep large high-contrast sleeve lettering behind the lens
+            // from competing with the menu, even on dark themes.
+            int alpha = 253 - a->intensity * (c->theme.light ? 52 : 84) / 100;
+            alpha = CONTRAST ? 244 : clamp(alpha * (20 + fill_pct) / 65, 36, 224);
             box(a, x, y, panel, high, r, PAINT(PANEL_FILL, alpha));
-            if (a->legacy) {
-                glint(a, x, y, panel, high, r, 128);
-                ring(a, x, y, panel, high, r, 1, RULE_STRONG);
-            }
+            if (a->legacy) glint(a, x, y, panel, high, r, 128);
+            ring(a, x, y, panel, high, r, 1, a->legacy ? RULE_STRONG : RULE_SOFT);
         } else {
             box(a, x, y, panel, high, outer, RULE_STRONG);
             box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
@@ -5919,19 +5988,8 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
         save_plate(a, x, y, panel, high, head);
     }
     reading_light(a, x, y, panel, outer);
-    if (panel - 2 * outer >= 24) accent_bar(a, x + outer, y + 1, clamp(panel - 2 * outer, 0, 76));
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
-    text(a, x + 25, y + 49, panel - 94, 27, WHITE, c->title, true);
-    rule_h(a, x + 24, y + 60, panel - 48, RULE_SOFT);
-    tool(a, x + panel - 37, y + 37, ICON_CLOSE, WHITE, DISMISS, 0);
-    if (c->editing) {
-        reg(a, x + 24, y + 67, panel - 48, 45, PANEL_BLOCK, 1);
-        highlight(a, x + 24, y + 67, panel - 48, 45, inner, PAINT(PANEL_FILL, 195));
-        text(a, x + 40, y + 95, panel - 76, 15, *c->input ? WHITE : GRAY,
-             *c->input ? (c->sheet == RPC_TOKEN_EDIT ? "••••••••" : c->input) : c->hint, false);
-        box(a, x + 40, y + 110, panel - 80, 1, 0, LIME);
-    } else if (*c->hint)
-        text(a, x + 25, y + 83, panel - (timeline && panel > 588 ? 146 : 48), 14, GRAY, c->hint, false);
+    menu_header(a, x, y, panel);
     if (timeline) {
         lyric_timeline_draw(a, x, y + TIMELINE_HEAD, panel, high - TIMELINE_HEAD);
         return;
@@ -5939,8 +5997,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     if (faders) {
         static const char *const hz[] = {"31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
         int span = panel - 44, top = y + head - 140;
-        box(a, x + 22, top - 28, span, 158, 2, PAINT(TEXT_INK, 10));
-        ring(a, x + 22, top - 28, span, 158, 2, 1, RULE_SOFT);
+        rule_h(a, x + 26, top + 134, panel - 52, RULE_STRONG);
         for (int i = 0; i < 10; i++) {
             int left = x + 22 + span * i / 10, mid = left + span / 20;
             int gain = c->draft_bands[i], center = top + 54, value = center - 6 * gain;
@@ -5965,7 +6022,8 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
         }
         return;
     }
-    if (!count) text(a, x + 27, y + head + 29, panel - 60, 16, GRAY, "No matching commands", false);
+    if (!count) text(a, x + 27, y + head + 29, panel - 60, 16, GRAY,
+                     c->sheet == PALETTE ? "No matching commands" : "No items", false);
     bool words = c->sheet == WORDS;
     int cue = words ? lyrics_current(a) : -1;
     int length = words ? lyrics_count(a) : c->count;
@@ -5973,6 +6031,13 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     int offset = words ? clamp(motion_list(a->motion, clamp(cue - shown / 2, 0, limit) * 48, 48), 0,
                                limit * 48)
                        : sheet_offset(a, length, shown, 48);
+    if (!words && length > shown) {
+        char range[40];
+        int first = clamp((offset + 24) / 48, 0, length - shown);
+        snprintf(range, sizeof range, "%d–%d  /  %d", first + 1, first + shown, length);
+        int len = label_width(a, range, 12, false) + 6;
+        text(a, x + panel - 74 - len, y + 28, len, 12, GRAY, range, false);
+    }
     a->ui->clip_top = y + head;
     a->ui->clip_bottom = y + head + shown * 48;
     for (int n = offset / 48; n < length && n * 48 < offset + shown * 48; n++) {
@@ -5987,13 +6052,15 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             continue;
         }
         const struct choice *o = c->items + n;
-        // A stationary pointer can hover a different row from the one
-        // Enter would activate. Give only the keyboard cursor an outline.
+        // A pointer hover can differ from the row activated by Enter.
+        // The margin mark stays with the keyboard, including on a glass panel.
+        bool focused = n == c->cursor && o->op != TEXT_ONLY;
         if (o->op != TEXT_ONLY)
             feedback(a, MENU_CHOICE, n, x + 22, top, panel - 44, 43, inner);
-        if (n == c->cursor) {
-            highlight(a, x + 22, top, panel - 44, 43, inner, PAINT(TEXT_INK, 22));
-            ring(a, x + 22, top, panel - 44, 43, inner, CONTRAST ? 2 : 1, LIME);
+        if (focused) {
+            highlight(a, x + 22, top, panel - 44, 43, inner, PAINT(TEXT_INK, CONTRAST ? 38 : 16));
+            box(a, x + 22, top + 6, 2, 31, 0, LIME);
+            if (CONTRAST) ring(a, x + 22, top, panel - 44, 43, inner, 2, LIME);
         }
         if (n && c->sheet == AUTO_MIX &&
             (c->items[n - 1].op == MIX_SAVE || (c->items[n - 1].op == MIX_TOGGLE && o->op != MIX_TOGGLE) ||
@@ -6001,11 +6068,27 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             rule_h(a, x + 26, top - 3, panel - 52, RULE_SOFT);
         // Accent choices carry their colour as the argument and no icon.
         bool accent = c->sheet == ACCENT && o->icon == ICON_COUNT;
-        if (accent || (c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS)) {
-            box(a, x + 34, top + 11, 22, 22, 11, EDGE);
-            box(a, x + 35, top + 12, 20, 20, 10, accent ? (uint32_t)o->argument : c->paint[n - 1]);
-        } else if (!c->view.plain_menus)
-            icon(a, x + 45, top + 22, 18, o->icon, o->op == MIX_SAVE ? LIME : GRAY);
+        bool paint = c->sheet == THEME_PANEL && o->op == THEME_SELECT && o->argument >= 0;
+        const uint32_t *preset = paint ? theme_preset_colors(o->argument - PAINTS) : NULL;
+        if (preset) {
+            // A small printed colour key for the surface, text and accent.
+            box(a, x + 33, top + 13, 24, 18, 2, preset[WINDOW_FILL]);
+            box(a, x + 41, top + 13, 8, 18, 0, preset[TEXT_INK]);
+            box(a, x + 49, top + 13, 8, 18, 1, preset[ACCENT_INK]);
+            ring(a, x + 33, top + 13, 24, 18, 2, 1, RULE_STRONG);
+        } else if (accent || (paint && o->argument < PAINTS)) {
+            uint32_t swatch = accent ? (uint32_t)o->argument : c->paint[o->argument];
+            box(a, x + 35, top + 12, 20, 20, 2, swatch);
+            ring(a, x + 35, top + 12, 20, 20, 2, 1, RULE_STRONG);
+        } else if (!c->view.plain_menus) {
+            if (c->sheet == PALETTE || c->sheet == KEY_PANEL) {
+                char num[16];
+                snprintf(num, sizeof num, "%02d", n + 1);
+                text_tab(a, x + 33, top + 27, 30, 14, focused ? LIME : GRAY, num, false);
+            } else {
+                icon(a, x + 45, top + 22, 18, o->icon, focused || o->op == MIX_SAVE ? LIME : GRAY);
+            }
+        }
         if (c->sheet == STUDIO && o->op == STUDIO_SING_LEVEL) {
             int inset_sing = c->view.plain_menus ? 27 : 0;
             int level = c->view.cider_vocal_level;
@@ -6022,14 +6105,16 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             reg(a, left - 8, top, span + 16, 43, PREF_SLIDER, PR_CO_VOCAL_LEVEL);
             continue;
         }
-        int inset = c->view.plain_menus && !accent && !(c->sheet == THEME_PANEL && n >= 1 && n <= PAINTS) ? 27 : 0;
-        choice_label(a, o, x + 65 - inset, top, x + panel - 38);
+        int inset = c->view.plain_menus && !accent && !paint ? 27 : 0;
+        choice_label(a, o, x + 65 - inset, top, x + panel - 38, focused);
         if (o->op != TEXT_ONLY) reg(a, x + 22, top, panel - 44, 43, MENU_CHOICE, n);
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
     if (!words && c->count > shown) {
         int bar = shown * 48;
-        box(a, x + panel - 15, y + head + offset * shown / c->count, 3, bar * shown / c->count, 1, GRAY);
+        int thumb = clamp(bar * shown / c->count, 16, bar);
+        box(a, x + panel - 13, y + head, 2, bar, 1, FAINT);
+        thumb_bar(a, x + panel - 13, y + head, bar, thumb, offset, limit * 48, 2, GRAY);
     }
 }
 static bool songs_only(const struct list *l) { return l->n > 0 && !*l->songs[0].collection; }

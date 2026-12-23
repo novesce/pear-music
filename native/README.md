@@ -41,6 +41,11 @@ Enter opens one and Escape closes the index. The margin index is visible by
 default across pages. Press Ctrl+B to hide or restore it. **Podcasts** links to Apple Podcasts in
 your browser. **Home layout** switches between Feature and Shelves.
 
+The **Contents** panel in Preferences follows the current chapter. Select a
+numbered entry to jump there. On compact windows, all twelve destinations
+fit into a grid above the controls. Commands and Music tools show the visible
+range while scrolling. An accent mark identifies the row that Enter activates.
+
 In **Appearance → Liquid Ass**,
 choose Regular, Clear, Frosted, Vivid or Crystal. Drag **Intensity**, then
 expand **Fine tune** for diffusion, accent tint and roundness. Changes show

@@ -2334,6 +2334,24 @@ static bool check_scroll(struct app *a) {
     a->page = PREFS_PAGE;
     return true;
 }
+// A section must stay reachable both before and after the contents
+// pins, even with a short window, enlarged labels or a custom zoom.
+static bool check_contents(struct app *a) {
+    struct preferences *p = &a->controls->view;
+    int width = ui_coord(a, a->width / a->scale), height = ui_coord(a, a->height / a->scale);
+    unsigned seen = 0;
+    for (int i = 0; i < a->nhits; i++) {
+        struct hit b = a->hits[i];
+        if (b.action != PREF_ACTION || b.data < PR_JUMP || b.data >= PR_JUMP_END) continue;
+        int index = b.data - PR_JUMP;
+        if ((seen & (1u << index)) || b.w < 60 || b.h < 24 || b.x < 0 || b.y < 78 ||
+            b.x + b.w > width || b.y + b.h > height - 112 ||
+            (index && p->anchors[index] <= p->anchors[index - 1]) || p->anchors[index] > p->maximum)
+            return false;
+        seen |= 1u << index;
+    }
+    return seen == (1u << PS_COUNT) - 1;
+}
 static bool check_preferences(struct app *a) {
     struct preferences *p = &a->controls->view;
     int old = a->glass;
@@ -2345,8 +2363,16 @@ static bool check_preferences(struct app *a) {
     if (a->glass != 6 || a->diffusion != 0) return false;
     for (int z = 85; z <= 125; z += 20) {
         p->zoom = z;
-        p->scroll = 588; // past the title and the 48 px section bar
+        p->scroll = 0;
         compose(a);
+        if (!check_contents(a)) return false;
+        for (int i = 0; i < PS_COUNT; ++i) {
+            preferences_action(a, PR_JUMP + i);
+            if (p->scroll != p->anchors[i]) return false;
+        }
+        p->scroll = p->anchors[PS_APPEARANCE] + 312;
+        compose(a);
+        if (!check_contents(a)) return false;
         int found = 0;
         for (int i = 0; i < a->nhits; i++) {
             struct hit slider = a->hits[i];
@@ -2627,7 +2653,10 @@ static bool offscreen(struct view *v, bool picture) {
         if (json_is_object(j)) preferences_read(a, j, false);
         json_decref(j);
     }
-    if (picture && getenv("PEAR_SNAPSHOT_PREFS_AT")) a->controls->view.scroll = atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
+    if (picture && getenv("PEAR_SNAPSHOT_PREFS_AT")) {
+        a->controls->view.start_glass = false;
+        a->controls->view.scroll = atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
+    }
     const char *browse = picture ? getenv("PEAR_SNAPSHOT_LIBRARY") : NULL;
     // PEAR_SNAPSHOT_CATALOG=0 opens the first song's album, 1 its artist.
     const char *open = picture ? getenv("PEAR_SNAPSHOT_CATALOG") : NULL;
@@ -2835,14 +2864,14 @@ static bool offscreen(struct view *v, bool picture) {
         a->controls->view.cider_bar_vis = abs(atoi(getenv("PEAR_SNAPSHOT_VIS"))) % 4;
     if (picture && getenv("PEAR_SNAPSHOT_IMM_BG"))
         a->controls->view.cider_imm_bg = abs(atoi(getenv("PEAR_SNAPSHOT_IMM_BG"))) % 4;
-    // PEAR_SNAPSHOT_JUMP=n presses the nth chip of the Preferences section bar.
+    // PEAR_SNAPSHOT_JUMP=n follows the nth entry in the Preferences contents.
     if (picture && getenv("PEAR_SNAPSHOT_JUMP")) {
         compose(a);
-        preferences_action(a, PR_JUMP + abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % 9);
-        // PEAR_SNAPSHOT_PREFS_AT=px then scrolls on from that card.
+        preferences_action(a, PR_JUMP + abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % PS_COUNT);
+        // PEAR_SNAPSHOT_PREFS_AT=px then scrolls on from that chapter.
         if (getenv("PEAR_SNAPSHOT_PREFS_AT")) {
             struct preferences *p = &a->controls->view;
-            int target = p->anchors[abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % 9] + atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
+            int target = p->anchors[abs(atoi(getenv("PEAR_SNAPSHOT_JUMP"))) % PS_COUNT] + atoi(getenv("PEAR_SNAPSHOT_PREFS_AT"));
             target = target < 0 ? 0 : target > p->maximum ? p->maximum : target;
             if (!scroll_glide_to(a, target, scroll_clock())) p->scroll = target;
         }
@@ -3173,7 +3202,7 @@ int main(int argc, char **argv) {
     else if (startup == CMD_COUNT) {
         command(a, CMD_SETTINGS);
         a->controls->view.fine = true;
-        a->controls->view.scroll = 349;
+        a->controls->view.start_glass = true;
     } else if (startup >= 0)
         command(a, startup);
     if (replay_view) {

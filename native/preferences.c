@@ -993,7 +993,7 @@ void preferences_action(struct app *a, int id) {
         return;
     }
     if (id >= PR_JUMP && id < PR_JUMP_END) {
-        // The section bar glides to a card, as a wheel notch would.
+        // Use the same interruptible glide as a wheel notch.
         int target = clamp(p->anchors[id - PR_JUMP], 0, p->maximum);
         if (!scroll_glide_to(a, target, scroll_clock())) p->scroll = target;
         return;

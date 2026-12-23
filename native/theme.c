@@ -609,6 +609,9 @@ json_t *theme_save(const struct app *a) {
         json_array_append_new(array, json_integer(a->controls->theme.original[i]));
     return array;
 }
+const uint32_t *theme_preset_colors(int index) {
+    return (unsigned)index < LEN(palette) ? palette[index].colors : NULL;
+}
 static const char *preset_detail(const char *name) {
     if (!strcmp(name, "Sumi")) return "Editorial dark · Vermilion";
     if (!strcmp(name, "Washi")) return "Editorial paper · Hanko red";
