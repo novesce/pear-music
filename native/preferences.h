@@ -16,7 +16,7 @@ enum preference_section {
     PS_ACCOUNT, PS_APPEARANCE, PS_LAYOUT, PS_LYRICS, PS_PLAYBACK, PS_AUDIO,
     PS_ACCESS, PS_KEYS, PS_STORAGE, PS_SERVICES, PS_DESKTOP, PS_ADVANCED, PS_COUNT
 };
-enum { PREF_GLASS_Y = 286 }; // switch center relative to the Appearance heading
+enum { PREF_GLASS_Y = 326 }; // switch center relative to the Appearance heading
 struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
     bool auto_scale, start_glass;

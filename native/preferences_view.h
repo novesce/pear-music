@@ -255,7 +255,7 @@ static void pref_connections(struct app *a, int x, int y, int w) {
 static int appearance_height(struct app *a) {
     struct preferences *p = &a->controls->view;
     int fine_h = p->fine ? 196 + (p->glass_pro ? 514 : 0) : 0;
-    return PREF_GLASS_Y + (a->glass ? 176 + fine_h : 0) + (p->translucent ? 75 : 0) + 457;
+    return PREF_GLASS_Y + (a->glass ? 176 + fine_h : 0) + (p->translucent ? 75 : 0) + 417;
 }
 static void pref_appearance(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
@@ -293,9 +293,10 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     if (w >= 404) icon(a, x + w - 16, y + 145, 17, ICON_CHECK, WHITE);
     reg(a, field, y + 124, x + w - field, 42, OPEN_PANEL, CUSTOM_COLOR);
     pref_switch(a, x, y + 189, w, "Accent color from artwork", p->adaptive, PR_ADAPTIVE);
-    text(a, x, y + 238, w - 120, 14, WHITE, "Window and text colors", false);
-    pref_link(a, x + w - 109, y + 233, 109, ICON_SETTINGS, "Customize", PREF_ACTION, PR_COLORS);
-    box(a, x, y + 261, w, 1, 0, FAINT);
+    pref_switch(a, x, y + 229, w, "Follow system accent color", p->follow_system_accent, PR_FOLLOW_ACCENT);
+    text(a, x, y + 278, w - 120, 14, WHITE, "Window and text colors", false);
+    pref_link(a, x + w - 109, y + 273, 109, ICON_SETTINGS, "Customize", PREF_ACTION, PR_COLORS);
+    box(a, x, y + 301, w, 1, 0, FAINT);
     y += PREF_GLASS_Y;
     pref_switch(a, x, y, w, "Liquid Ass", a->glass != 0, PR_GLASS);
     if (a->glass) {
@@ -355,11 +356,9 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     icon(a, x + w - 18, y + 100, 15, ICON_DOWN, GRAY);
     reg(a, x + w - 122, y + 83, 122, 34, PREF_ACTION, PR_ZOOM);
     pref_slider(a, x, y + 144, w, "Scroll speed", p->scroll_speed, PR_SCROLL_SPEED);
-    y += 40;
-    pref_switch(a, x, y + 144, w, "Reduce motion", p->reduce_motion, PR_MOTION);
-    pref_switch(a, x, y + 184, w, "Animated album artwork (motion covers)",
+    pref_switch(a, x, y + 184, w, "Reduce motion", p->reduce_motion, PR_MOTION);
+    pref_switch(a, x, y + 224, w, "Animated album artwork (motion covers)",
                 p->motion_covers && !p->reduce_motion, PR_MOTION_COVERS);
-    pref_switch(a, x, y + 224, w, "Follow system accent color", p->follow_system_accent, PR_FOLLOW_ACCENT);
     pref_switch(a, x, y + 264, w, "Compact song rows", p->compact, PR_COMPACT);
     pref_switch(a, x, y + 304, w, "Show featured banner on Discover", !p->hide_hero, PR_HERO);
     pref_switch(a, x, y + 344, w, "Show sidebar", !a->hide_side, -CMD_SIDE);

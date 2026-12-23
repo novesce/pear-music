@@ -2373,16 +2373,18 @@ static bool check_preferences(struct app *a) {
         // Check the order and the hit areas, even on a short viewport.
         p->scroll = p->anchors[PS_APPEARANCE] + 100;
         compose(a);
-        struct hit swatch = {0}, artwork = {0}, colors = {0};
+        struct hit swatch = {0}, artwork = {0}, system_accent = {0}, colors = {0};
         for (int i = 0; i < a->nhits; ++i) {
             struct hit b = a->hits[i];
             if (b.action != PREF_ACTION) continue;
             if (b.data == PR_COLOR) swatch = b;
             if (b.data == PR_ADAPTIVE) artwork = b;
+            if (b.data == PR_FOLLOW_ACCENT) system_accent = b;
             if (b.data == PR_COLORS) colors = b;
         }
-        if (!swatch.h || !artwork.h || !colors.h ||
-            swatch.y + swatch.h > artwork.y || artwork.y + artwork.h > colors.y)
+        if (!swatch.h || !artwork.h || !system_accent.h || !colors.h ||
+            swatch.y + swatch.h > artwork.y || artwork.y + artwork.h > system_accent.y ||
+            system_accent.y + system_accent.h > colors.y)
             return false;
         // Bring the four glass sliders into view relative to the switch.
         p->scroll = p->anchors[PS_APPEARANCE] + PREF_GLASS_Y + 66;
