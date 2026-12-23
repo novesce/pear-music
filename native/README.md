@@ -79,8 +79,9 @@ loop sleeps between events and waits for the compositor and GPU before
 submitting another frame. Idle windows do not run an animation loop.
 On CPUs with Linux preferred-core rankings, Pear uses the ranking to
 choose between otherwise equal cores. While animating, the UI and raster
-threads request a utilization floor of 512/1024, subject to their existing
-limits. They restore the previous floor at rest. This hint can increase
+threads request a utilization floor of 512/1024. When the UI thread draws
+alone it requests 768/1024. Both respect the existing utilization ceiling
+and restore the previous floor at rest. This hint can increase
 power use during motion. Raster threads park on a private futex between
 batches. Pear starts up to two helpers based on the worker CPU mask.
 Use `PEAR_RASTER_THREADS` to override that count, or `PEAR_NO_BOOST=1` to
@@ -754,6 +755,14 @@ to measure the wheel. With monotonic Wayland presentation feedback,
 frames. At 120 Hz one refresh takes 8.33 ms. The missed refresh count
 includes intentional skips if you set a lower frame cap.
 
+To exercise single-core rendering, use `taskset` with one CPU from your
+allowed set and add `--legacy` to the smoke command. On a machine with
+more cores, `PEAR_RASTER_THREADS=0` disables just the raster helpers.
+With no helpers the software renderer combines drawing and background
+blending in one pass per band. The final raster work then falls under
+**upload and submit** in frame stats. Compare displayed intervals or
+total frame cost across modes.
+
 Set `PEAR_BENCH_DISCOVER=1` when running `--snapshot --scale 2` to
 compare CPU redraws of the same chart with and without the retained
 spotlight. The check compares pixels and click targets and reports
@@ -802,8 +811,11 @@ Check the rim and small lettering visually too.
   timer submits frames when idle. Eligible playback ticks repaint just
   the progress strip or the Mojave player. The final Vulkan compute pass
   still composites the entire output image. Software rendering tracks
-  changed rectangles separately for both shared buffers. When both are
-  busy the Wayland buffer release wakes the existing io_uring watch.
+  changed rectangles separately for both shared buffers. Scrolling menus
+  restore the areas occupied by the last frame’s text and controls. Each
+  buffer retains its own map of those areas to account for missed frames.
+  When both buffers are busy the Wayland buffer release wakes the existing
+  io_uring watch.
 - **Rendering.** [ui.c](ui.c) rebuilds the backdrop on resize, artwork or theme changes and rasterizes
   text, icons and controls into premultiplied RGBA8 on the CPU. [vk.c](vk.c)
   uses the [descriptor heap extension](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_descriptor_heap.html).

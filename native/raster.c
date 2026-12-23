@@ -55,7 +55,7 @@ struct sched_attr_v1 {
     uint32_t util_min, util_max;
 };
 enum { RESET_ON_FORK = 1, KEEP_POLICY = 8, KEEP_PARAMS = 16, UTIL_CLAMP_MIN = 32,
-       FRAME_UTIL_MIN = 512 };
+       FRAME_UTIL_MIN = 512, SOLO_UTIL_MIN = 768 };
 
 bool raster_priority(int nice) {
 #ifdef SYS_sched_setattr
@@ -71,7 +71,7 @@ bool raster_priority(int nice) {
 
 // Hint to schedutil on transitions only. Do not lower a user-supplied
 // floor, override a utilization ceiling, or depend on permission to renice.
-static void motion_floor(bool moving) {
+static void motion_floor(bool moving, uint32_t target) {
 #if defined(SYS_sched_setattr) && defined(SYS_sched_getattr)
     static _Thread_local bool active, unavailable;
     static _Thread_local uint32_t idle, busy;
@@ -79,12 +79,12 @@ static void motion_floor(bool moving) {
     struct sched_attr_v1 attr = {0};
     if (moving) {
         if (syscall(SYS_sched_getattr, 0, &attr, sizeof attr, 0) || attr.size < sizeof attr ||
-            attr.util_min >= FRAME_UTIL_MIN || attr.util_max <= attr.util_min) {
+            attr.util_min >= target || attr.util_max <= attr.util_min) {
             unavailable = true;
             return;
         }
         idle = attr.util_min;
-        busy = attr.util_max < FRAME_UTIL_MIN ? attr.util_max : FRAME_UTIL_MIN;
+        busy = attr.util_max < target ? attr.util_max : target;
     }
     attr = (struct sched_attr_v1){.size = sizeof attr,
         .flags = RESET_ON_FORK | KEEP_POLICY | KEEP_PARAMS | UTIL_CLAMP_MIN,
@@ -93,6 +93,7 @@ static void motion_floor(bool moving) {
     else active = moving;
 #else
     (void)moving;
+    (void)target;
 #endif
 }
 
@@ -115,7 +116,7 @@ static void *helper(void *nice) {
         }
         seen = now;
         if (atomic_load_explicit(&pool.quit, memory_order_relaxed)) return NULL;
-        motion_floor(atomic_load(&pool.moving));
+        motion_floor(atomic_load(&pool.moving), FRAME_UTIL_MIN);
         atomic_fetch_add(&pool.inside, 1);
         if (atomic_load(&pool.open)) take_part();
         if (atomic_fetch_sub(&pool.inside, 1) == 1 && atomic_load(&pool.waiting))
@@ -132,7 +133,9 @@ static void wake(void) {
 void raster_motion(bool moving) {
     if (atomic_load(&pool.moving) == moving) return;
     atomic_store(&pool.moving, moving);
-    motion_floor(moving);
+    // The sole raster thread also handles input and submission. Ask
+    // schedutil for 75% capacity during motion, never above util_max.
+    motion_floor(moving, pool.helpers ? FRAME_UTIL_MIN : SOLO_UTIL_MIN);
     // The start of the next batch wakes helpers on entry. On exit the last
     // batch may already have finished, so explicitly release a parked helper.
     if (!moving && pool.helpers) wake();

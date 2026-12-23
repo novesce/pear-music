@@ -422,5 +422,7 @@ const struct backdrop_fade *ui_backdrop_fade(const struct app *);
 bool ui_resize(struct app *, unsigned, unsigned, unsigned);
 bool benchmark_discover(struct app *);
 void compose(struct app *);
+// Record software drawing for immediate completion by ui_flatten.
+void ui_record_frame(struct app *);
 bool compose_progress(struct app *, int32_t region[4]);
 #endif

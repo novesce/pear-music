@@ -153,7 +153,7 @@ struct view {
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
     unsigned probe_frames;
-    bool scroll_probe, screen_probe, bench, fling_bench, boost;
+    bool scroll_probe, screen_probe, bench, fling_bench, boost, solo;
     struct frame_stats *stats;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
@@ -1685,7 +1685,7 @@ static bool present(struct view *v) {
         // audio still come first, and children start again at nice 0.
         v->boost = !getenv("PEAR_NO_BOOST");
         if (v->boost) raster_priority(-10);
-        raster_start(raster_helpers());
+        v->solo = !raster_start(raster_helpers());
         ring_pin_ui(a->ring);
         if (!v->gpu && !v->soft && !v->x11) return false;
         v->renderer_ready = true;
@@ -1754,7 +1754,10 @@ static bool present(struct view *v) {
         if (v->boost && animate) raster_motion(true);
         motion_begin(a->motion, animation_time(v), a->page, a->controls->sheet,
                      a->controls->view.reduce_motion, !v->uploaded);
-        compose(a);
+        // One core can paint and composite each band in one cache pass.
+        // ui_flatten below finishes the recorded work before presentation.
+        if (v->solo && a->legacy) ui_record_frame(a);
+        else compose(a);
         hover(v);
         update_pointer(v);
     }
@@ -2554,24 +2557,40 @@ static bool check_menu_scroll(struct app *a, uint32_t *saved, enum sheet which) 
     compose(a);
     int32_t damage[4];
     if (ui_menu_damage(a, damage)) return false;
+    // Paint into two buffers in a non-alternating order. Neither buffer
+    // may keep the lettering of an older scroll position.
+    uint32_t *extra = malloc(2 * bytes);
+    if (!extra) return false;
+    uint32_t *full = extra + bytes / sizeof *extra;
     ui_flatten(a, saved, true, NULL);
-    sheet_scroll(a, 73, false, 1003);
-    motion_begin(&motion, 1008, a->page, which, false, false);
-    compose(a);
+    memcpy(extra, saved, bytes);
+    static const int steps[] = {19, 34, -16, 13, -7, 30};
+    bool repainted = true;
+    for (unsigned i = 0; i < LEN(steps); ++i) {
+        sheet_scroll(a, steps[i], false, 1003 + 8 * i);
+        motion_begin(&motion, 1008 + 8 * i, a->page, which, false, false);
+        if (i % 2) ui_record_frame(a);
+        else compose(a);
+        if (!ui_menu_damage(a, damage)) {
+            repainted = false;
+            break;
+        }
+        uint32_t *dst = i % 3 == 1 ? extra : saved;
+        ui_flatten(a, dst, true, damage);
+        ui_flatten(a, full, true, NULL);
+        if (memcmp(dst, full, bytes)) {
+            repainted = false;
+            break;
+        }
+    }
+    free(extra);
     int nhits = a->nhits;
     unsigned count = a->count;
-    if (!ui_menu_damage(a, damage)) return false;
-    ui_flatten(a, saved, true, damage);
-    uint32_t *full = malloc(bytes);
-    if (!full) return false;
-    ui_flatten(a, full, true, NULL);
-    bool repainted = !memcmp(saved, full, bytes);
-    free(full);
     memcpy(saved, a->overlay, bytes);
     memcpy(hits, a->hits, nhits * sizeof *hits);
     memcpy(lenses, a->lenses, count * sizeof *lenses);
     bool tracked = menu.phase == SCROLL_TRACK && menu.position == 73;
-    scroll_lift(a, 0, 1009);
+    scroll_lift(a, 0, motion.now + 1);
     compose(a);
     bool same = repainted && tracked && nhits == a->nhits && count == a->count &&
         !memcmp(saved, a->overlay, bytes) && !memcmp(hits, a->hits, nhits * sizeof *hits) &&

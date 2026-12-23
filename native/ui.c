@@ -83,6 +83,41 @@ struct menu_plate {
     int count, head;
     bool refresh;
 };
+// A menu can be mostly untouched glass between runs of text. Each word
+// describes eight physical scanlines, with at most 64 tiles across a row.
+// The mask is conservative: drawing outside the known glyph/box cases
+// invalidates the whole width of the affected rows.
+enum { INK_HEIGHT = 8 };
+struct menu_ink {
+    uint64_t row[8192 / INK_HEIGHT];
+};
+struct painted_menu {
+    uint32_t *dst;
+    struct menu_ink ink;
+};
+static int ink_shift(int w) { return w <= 2048 ? 5 : w <= 4096 ? 6 : 7; }
+static void ink_mark(struct menu_ink *ink, const struct menu_plate *m, int x, int y, int end, int bottom) {
+    x = x < m->x ? 0 : x - m->x;
+    y = y < m->y ? 0 : y - m->y;
+    end = end > m->x + m->w ? m->w : end - m->x;
+    bottom = bottom > m->y + m->h ? m->h : bottom - m->y;
+    if (x >= end || y >= bottom) return;
+    int shift = ink_shift(m->w);
+    uint64_t mask = (UINT64_MAX << (x >> shift)) & (UINT64_MAX >> (63 - ((end - 1) >> shift)));
+    for (int i = y / INK_HEIGHT; i <= (bottom - 1) / INK_HEIGHT; i++) ink->row[i] |= mask;
+}
+// Combine adjacent tiles into a single copy or vector blend.
+static inline bool ink_span(uint64_t *bits, int w, int *left, int *right) {
+    if (!*bits) return false;
+    int lo = __builtin_ctzll(*bits);
+    uint64_t gaps = ~*bits & (UINT64_MAX << lo);
+    int hi = gaps ? __builtin_ctzll(gaps) : 64;
+    *bits = hi == 64 ? 0 : *bits & (UINT64_MAX << hi);
+    *left = lo << ink_shift(w);
+    *right = hi << ink_shift(w);
+    if (*right > w) *right = w;
+    return true;
+}
 struct backdrop_image {
     struct area buffer;
     unsigned width, height;
@@ -128,6 +163,10 @@ struct graphics {
     struct area scaled_area;
     struct area glass_scratch;
     struct menu_plate menu;
+    struct menu_ink ink[2];
+    struct painted_menu painted[2];
+    unsigned ink_index;
+    bool marking;
     uint64_t batch; // ops_flush calls so far
     bool scaled_failed, full_glass, menu_reused;
     int font;
@@ -484,12 +523,14 @@ static void ops_flush(struct app *a) {
     g->nops = 0;
     g->batch++;
 }
-static void record(struct app *a, raster_fn *fn, const void *ctx, size_t size, int base, int rows) {
+static void record_rect(struct app *a, raster_fn *fn, const void *ctx, size_t size,
+                        int base, int rows, int left, int right) {
     struct graphics *g = a->ui;
     if (rows <= 0 || size > OP_CTX) return;
     if (g->nops == MAX_OPS) ops_flush(a);
     int lo = base < 0 ? 0 : base, hi = base + rows > (int)a->height ? (int)a->height : base + rows;
     if (lo >= hi) return;
+    if (g->marking) ink_mark(&g->ink[g->ink_index], &g->menu, left, lo, right, hi);
     if (!g->nops || lo < g->ops_lo) g->ops_lo = lo;
     if (!g->nops || hi > g->ops_hi) g->ops_hi = hi;
     struct op *o = &g->ops[g->nops++];
@@ -497,6 +538,9 @@ static void record(struct app *a, raster_fn *fn, const void *ctx, size_t size, i
     o->base = base;
     o->rows = rows;
     memcpy(o->ctx, ctx, size);
+}
+static void record(struct app *a, raster_fn *fn, const void *ctx, size_t size, int base, int rows) {
+    record_rect(a, fn, ctx, size, base, rows, 0, a->width);
 }
 // Set a rectangle of rows to one value: clearing, and the flat deck strip.
 struct set_job {
@@ -706,7 +750,7 @@ static void tile_layer(struct app *a, int x, int y, int w, int h, int radius, ui
                          .line = border ? pixels(a, 1) : 0, .size = size, .first = first,
                          .color = color, .border = border, .replace = replace};
     if (img && end > first && !a->ui->transfer.drawing) t.cache = scaled_find(a, img, size, w, h);
-    record(a, tile_rows, &t, sizeof t, y + first, end - first);
+    record_rect(a, tile_rows, &t, sizeof t, y + first, end - first, x + low, x + high);
 }
 #define tile(...) tile_layer(__VA_ARGS__, false)
 #define box(a, x, y, w, h, r, c) tile(a, x, y, w, h, r, c, NULL, 0, 0)
@@ -917,7 +961,7 @@ static int text_run(struct app *a, int x, int baseline, int width, int px, uint3
             if (i0 < i1 && j0 < j1) {
                 struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
                                      gl->width, i0, i1, j0, color};
-                record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
+                record_rect(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0, x0 + i0, x0 + i1);
             }
         }
         pen += sg->x_adv;
@@ -933,7 +977,7 @@ static int text_run(struct app *a, int x, int baseline, int width, int px, uint3
             if (i0 < i1 && j0 < j1) {
                 struct mask_job m = {a->overlay, g->glyphs->pixels + gl->offset, a->width, x0, y0,
                                      gl->width, i0, i1, j0, color};
-                record(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0);
+                record_rect(a, mask_rows, &m, sizeof m, y0 + j0, j1 - j0, x0 + i0, x0 + i1);
             }
             pen += dots.x_adv;
         }
@@ -1715,7 +1759,7 @@ static void icon(struct app *a, int x, int y, int size, enum icon_id id, uint32_
     const struct glyph *gl = icon_mask(a, id, n);
     if (!gl) return;
     struct mask_job m = {a->overlay, a->ui->glyphs->pixels + gl->offset, a->width, x, y, n, 0, n, lo, color};
-    record(a, mask_rows, &m, sizeof m, y + lo, hi - lo);
+    record_rect(a, mask_rows, &m, sizeof m, y + lo, hi - lo, m.x + m.i0, m.x + m.i1);
 }
 // Hit targets stay full size even as a pressed glyph compresses.
 static float feedback(struct app *a, enum action op, int arg, int x, int y, int w, int h, int radius) {
@@ -2081,7 +2125,7 @@ static void ring(struct app *a, int x, int y, int w, int h, int radius, int line
     if (start >= end || left < 0 || left + w > (int)a->width || top < 0 || w <= 0) return;
     struct ring_job job = {a->overlay + (ptrdiff_t)top * a->width + left, a->width, w, h, start,
                            clamp(pixels(a, radius), 0, (w < h ? w : h) / 2), pixels(a, line), color};
-    record(a, ring_rows, &job, sizeof job, top + start, end - start);
+    record_rect(a, ring_rows, &job, sizeof job, top + start, end - start, left, left + w);
 }
 // Width of text as text() draws it, in device pixels.
 static int measure(struct app *a, const char *s, const char *stop, int size) {
@@ -5863,11 +5907,20 @@ static bool tooltip(struct app *a, int w, int h) {
 #include "lyric_timeline_view.h"
 static uint32_t cover_accent(const struct art *, bool);
 #include "player_screen_draw.h"
+struct restore_job {
+    const struct menu_plate *plate;
+    const struct menu_ink *old;
+};
 static void restore_plate(void *ctx, int from, int to) {
-    const struct menu_plate *m = ctx;
-    for (int i = from; i < to; ++i)
-        memcpy(m->overlay + (size_t)(i + m->y) * m->stride + m->x,
-               m->plate + (size_t)i * m->w, (size_t)m->w * sizeof *m->plate);
+    const struct restore_job *job = ctx;
+    const struct menu_plate *m = job->plate;
+    for (int i = from; i < to; ++i) {
+        uint64_t bits = job->old->row[i / INK_HEIGHT];
+        int x, end;
+        while (ink_span(&bits, m->w, &x, &end))
+            memcpy(m->overlay + (size_t)(i + m->y) * m->stride + m->x + x,
+                   m->plate + (size_t)i * m->w + x, (size_t)(end - x) * sizeof *m->plate);
+    }
 }
 // The stored glass plate and the hit targets have to agree on where
 // scrolling starts, including when switching from a list to an editor.
@@ -6042,8 +6095,8 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
         struct menu_plate *m = &a->ui->menu;
         // Restore each band just before drawing its text, while the pixels
         // are still hot. This also saves a round trip to the raster workers.
-        _Static_assert(sizeof *m <= OP_CTX, "menu restore job too large");
-        record(a, restore_plate, m, sizeof *m, m->y, m->h);
+        struct restore_job job = {m, &a->ui->ink[a->ui->ink_index]};
+        record(a, restore_plate, &job, sizeof job, m->y, m->h);
     } else {
         box(a, 0, 0, w, h, 0, RGBA(3, 3, 10, dim));
         if (a->glass) {
@@ -6063,6 +6116,13 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
             box(a, x + 1, y + 1, panel - 2, high - 2, outer > 0 ? outer - 1 : 0, PAINT(PANEL_FILL, 252));
         }
         save_plate(a, x, y, panel, high, head);
+    }
+    if (a->ui->menu.plate) {
+        struct graphics *g = a->ui;
+        g->ink_index ^= 1;
+        memset(&g->ink[g->ink_index], 0, sizeof *g->ink);
+        g->marking = true;
+        if (!reuse) g->painted[0].dst = g->painted[1].dst = NULL;
     }
     reading_light(a, x, y, panel, outer);
     reg(a, x, y, panel, high, PANEL_BLOCK, 0);
@@ -7448,6 +7508,7 @@ struct flatten_job {
     uint32_t *dst;
     unsigned width, left, right, top;
     bool bgr;
+    const struct menu_ink *now, *old;
 };
 // Keep the common full-width case contiguous and the output unaliased
 // so the compiler can vectorize both the full frame and short spans.
@@ -7467,6 +7528,17 @@ static void flatten_rows(void *ctx, int from, int to) {
     const struct flatten_job *j = ctx;
     size_t offset = (size_t)(from + j->top) * j->width + j->left;
     size_t n = j->right - j->left;
+    if (j->old) {
+        for (int y = from; y < to; ++y, offset += j->width) {
+            int k = y / INK_HEIGHT, x, end;
+            uint64_t bits = j->old->row[k] | j->now->row[k];
+            while (ink_span(&bits, n, &x, &end)) {
+                size_t i = offset + x;
+                flatten_span(j->dst + i, j->overlay + i, j->background + i, end - x, j->bgr);
+            }
+        }
+        return;
+    }
     if (n == j->width) {
         flatten_span(j->dst + offset, j->overlay + offset, j->background + offset, n * (to - from), j->bgr);
         return;
@@ -7477,9 +7549,29 @@ static void flatten_rows(void *ctx, int from, int to) {
 void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
     int top = damage ? damage[1] : 0, bottom = damage ? damage[3] : (int)a->height;
     struct flatten_job j = {a->background, a->overlay, dst, a->width, damage ? damage[0] : 0,
-                            damage ? (unsigned)damage[2] : a->width, top, bgr};
+                            damage ? (unsigned)damage[2] : a->width, top, bgr, NULL, NULL};
+    _Static_assert(sizeof j <= OP_CTX, "flatten job too large");
+    struct graphics *g = a->ui;
+    struct painted_menu *out = NULL;
+    int32_t rect[4];
+    // Track what was drawn into this exact shared buffer. A release can
+    // skip any number of frames. New buffers and larger invalidations get
+    // the complete requested rectangle before becoming eligible.
+    if (bgr && damage && ui_menu_damage(a, rect) && !memcmp(damage, rect, sizeof rect)) {
+        out = &g->painted[0];
+        if (out->dst && out->dst != dst) out = &g->painted[1];
+        j.now = &g->ink[g->ink_index];
+        if (out->dst == dst) j.old = &out->ink;
+    } else {
+        for (unsigned i = 0; i < LEN(g->painted); ++i)
+            if (g->painted[i].dst == dst) g->painted[i].dst = NULL;
+    }
     record(a, flatten_rows, &j, sizeof j, top, bottom - top);
     ops_flush(a);
+    if (out) {
+        out->dst = dst;
+        out->ink = *j.now;
+    }
 }
 bool ui_menu_damage(const struct app *a, int32_t damage[4]) {
     if (!a->ui->menu_reused) return false;
@@ -7541,6 +7633,10 @@ static void pick_accent(struct app *a) {
 #include "replay_view.h"
 
 void compose(struct app *a) {
+    ui_record_frame(a);
+    ops_flush(a);
+}
+void ui_record_frame(struct app *a) {
     frame_clock_ready = false;
     lyrics_col_drawn = false;
     a->ui->drawer.bounds.w = 0;
@@ -7549,7 +7645,7 @@ void compose(struct app *a) {
         a->ui->menu.refresh |= a->dirty || a->progress_dirty;
         a->nhits = 0;
         sheet(a, ui_coord(a, a->width / a->scale), ui_coord(a, a->height / a->scale), true);
-        ops_flush(a);
+        a->ui->marking = false;
         // Complete any pending updates behind the sheet after the last
         // moving frame, even if playback or artwork changed mid-fling.
         if (a->ui->menu.refresh && !moving_menu(a)) a->motion->next = true;
@@ -7639,6 +7735,7 @@ void compose(struct app *a) {
             deck(a, w, h);
     }
     sheet(a, w, h, false);
+    g->marking = false;
     bool tipped = !a->drop.dragging && tooltip(a, w, h);
     if (a->drop.dragging && c->sheet == HIDDEN) {
         int before = a->drop.before;
@@ -7660,7 +7757,6 @@ void compose(struct app *a) {
         text(a, dx + 12, dy + 40, 191, 12, before < 0 ? GRAY : LIME, label, false);
         a->ui->spot.height = 0;
     }
-    ops_flush(a);
     // A tooltip may lie over the banner, whose pixels are kept between
     // frames: draw it afresh while one shows and once it goes.
     if (c->sheet != HIDDEN || (a->motion && a->motion->shade) || tipped || a->tip_drawn) a->ui->spot.height = 0;
