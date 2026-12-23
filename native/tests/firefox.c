@@ -92,11 +92,18 @@ int main(int argc,char **argv)
         // Never substitute an installed browser for a broken override.
         assert(!setenv("PEAR_FIREFOX","/nonexistent/pear-firefox",1));
         assert(!firefox_login(f));
+        assert(!firefox_forget_pages(f) && !firefox_pid(f));
         assert(firefox_state(f)->account==FF_UNKNOWN && !firefox_take_login(f));
+        // X_OK also succeeds for a searchable directory, which cannot launch a browser.
+        char profile[PATH_MAX];
+        assert(!setenv("PEAR_FIREFOX",home,1));
+        assert(!firefox_profile(f,profile) && !firefox_login(f) && !firefox_forget_pages(f));
+        assert(!setenv("PEAR_FIREFOX","/nonexistent/pear-firefox",1));
         assert(!firefox_play(f,"ra.978194965",0));
         assert(!firefox_state(f)->pending);
         assert(!firefox_library(f,0,library,&callbacks) && callbacks==1);
         assert(!setenv("PEAR_FIREFOX","/bin/false",1));
+        assert(firefox_profile(f,profile) && strstr(profile,"/player/firefox"));
         assert(firefox_login(f));
         assert(firefox_state(f)->account==FF_SIGNING_IN && !firefox_state(f)->authorized);
         assert(firefox_forget_pages(f) && !firefox_forget_pages(f));

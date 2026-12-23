@@ -281,6 +281,10 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
     case OPEN_PANEL:
         open_menu(a, h.data);
         break;
+    case LOGIN:
+        // The sidebar, Home and Preferences use the same setup as the welcome guide.
+        preferences_action(a, PR_SIGN_IN);
+        break;
     case SHOW_PLAYLIST:
         if (playlist_select(a, h.data)) navigate(a, PLAYLISTS);
         break;

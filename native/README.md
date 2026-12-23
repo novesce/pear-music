@@ -95,6 +95,14 @@ See [Mozilla's DRM playback guide](https://support.mozilla.org/en-US/kb/enable-d
 Firefox and Widevine are external to the executable. A musl build of Pear
 can start a compatible host Firefox on a glibc desktop.
 
+If Firefox is missing, **Account** opens **Set up Apple Music**. Choose
+**Install Firefox Nightly for Pear** and then **Sign in to Apple Music**,
+or install Firefox through your distribution and choose **Retry with system
+Firefox**. You can do this without restarting Pear. The Arch package now
+requires Firefox. For an earlier AUR install, use `sudo pacman -S --needed firefox`.
+If you set `PEAR_FIREFOX`, a broken path takes precedence over installed
+browsers. Correct it or unset it before restarting Pear.
+
 Pear prefers `$XDG_DATA_HOME/pear-music/gecko/current/firefox`, then system
 Firefox Nightly, Firefox or Firefox ESR. The default data root is
 `~/.local/share/pear-music`. Set `PEAR_FIREFOX` to an absolute path to a

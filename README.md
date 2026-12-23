@@ -43,6 +43,10 @@ On **Arch Linux or CachyOS** (x86-64), install
 yay -S pear-music-bin
 ```
 
+The Arch package installs Firefox for Apple Music sign-in. On older installs
+where **Account** opens no window, run `sudo pacman -S --needed firefox`
+and click **Account** again. Pear uses a separate browser profile.
+
 On **Ubuntu** (amd64), download the `pear-music_*_amd64.deb` from the newest
 [Pear Music release in Avernella Packaging](https://github.com/novesce/avernella-packaging/releases?q=pear-music).
 The release notes identify the Ubuntu version used for the build.
@@ -52,9 +56,9 @@ In the directory containing that one download, run
 sudo apt install ./pear-music_*_amd64.deb
 ```
 
-For Apple Music, install private Gecko inside Pear (**Preferences →
-Private Gecko → Install Nightly**) or use an existing Firefox with
-protected media enabled.
+For Apple Music, use a native Firefox with protected media enabled.
+If Pear cannot find Firefox, **Account → Install Firefox Nightly for Pear**
+offers a private installation. Choose **Sign in to Apple Music** when it finishes.
 
 Each push to `main` runs the [native tests and a Debian build](https://github.com/novesce/pear-music/actions/workflows/debian.yml)
 on GitHub's `ubuntu-latest` runner. The separate

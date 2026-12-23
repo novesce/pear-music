@@ -11,6 +11,7 @@
 #include "studio.h"
 #include "sing.h"
 #include "firefox.h"
+#include "page_cache.h"
 #include "scroll.h"
 #include "lyrics.h"
 #include "spicy_lyrics.h"
@@ -1110,9 +1111,22 @@ void preferences_action(struct app *a, int id) {
         case PR_CLEAR_CACHE:
             clear_cache(a);
             return;
-        case PR_SIGN_IN:
+        case PR_SIGN_IN: {
+            if (a->offline || !a->ff) return;
+            // Check before stopping playback or invalidating the current library.
+            // Recheck on every attempt so an install can be used without a restart.
+            char profile[PATH_MAX];
+            if (!firefox_profile(a->ff, profile)) {
+                open_menu(a, GECKO_PANEL);
+                return;
+            }
+            if (!a->snapshots) {
+                const char *region = c->playback_region;
+                snapshots_open(a, profile, *region ? region : a->market);
+            }
             player_action(a, LOGIN, 0);
             return;
+        }
         case PR_PLAYLIST_ART:
             p->plain_playlists = !p->plain_playlists;
             break;

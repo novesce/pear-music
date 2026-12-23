@@ -262,9 +262,32 @@ void panel_menu(struct app *a, enum sheet page) {
         preview(a);
         break;
     case GECKO_PANEL: {
+        char profile[PATH_MAX];
+        const struct ff_state *account = firefox_state(a->ff);
+        if (account && !a->offline && !firefox_profile(a->ff, profile)) {
+            const char *override = getenv("PEAR_FIREFOX");
+            COPY(c->title, "Set up Apple Music");
+            if (override && *override) {
+                COPY(c->hint, "Fix or unset PEAR_FIREFOX, then restart Pear.");
+                button(a, ICON_USER, "Retry sign-in", APPLY_PREF, PR_SIGN_IN);
+                break;
+            }
+            COPY(c->hint, *gecko_status(a) ? gecko_status(a) :
+                 "Sign-in needs Firefox. Install it here or use system Firefox.");
+            if (gecko_busy(a))
+                button(a, ICON_CLOSE, "Cancel installation", GECKO_CANCEL, 0);
+            else {
+                button(a, ICON_DOWNLOAD, "Install Firefox Nightly for Pear", GECKO_INSTALL, 0);
+                button(a, ICON_USER, "Retry with system Firefox", APPLY_PREF, PR_SIGN_IN);
+            }
+            break;
+        }
         COPY(c->title, "Private Firefox");
         COPY(c->hint, *gecko_status(a) ? gecko_status(a) : "Nightly runs on demand for Apple Music.");
         const char *build = gecko_build(a);
+        if (account && !a->offline && !gecko_busy(a) && account->account != FF_SIGNED_IN &&
+            account->account != FF_SIGNING_IN)
+            button(a, ICON_USER, "Sign in to Apple Music", APPLY_PREF, PR_SIGN_IN);
         option(a, ICON_GLOBE, "Installed build", *build ? build : "None", TEXT_ONLY, 0);
         option(a, ICON_TIMER, "Prepare Apple Music on launch", c->early_player ? "On · 2 min idle" : "Off",
                GECKO_EARLY, 0);

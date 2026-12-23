@@ -496,7 +496,8 @@ static bool choose_profile(const struct firefox *f, char exe[PATH_MAX], char pat
             }
         }
     }
-    if (access(exe, X_OK) ||
+    struct stat st;
+    if (access(exe, X_OK) || stat(exe, &st) || !S_ISREG(st.st_mode) ||
         snprintf(path, PATH_MAX, "%s/%s", f->data, nightly ? "firefox-nightly" : "firefox") >= PATH_MAX)
         return false;
     return true;
@@ -1786,7 +1787,6 @@ bool firefox_login(struct firefox *f) {
     // interrupt an account mutation or resend it on the new connection.
     cancel_reads(f, true);
     f->login_complete = f->login_dialog = false;
-    f->forget_pages = true;
     f->video = f->station = false;
     f->song[0] = f->action[0] = 0;
     f->state = (struct ff_state){.pending = true,
@@ -1794,7 +1794,9 @@ bool firefox_login(struct firefox *f) {
                                  .favorite_seq = f->state.favorite_seq,
                                  .favorite_result = f->state.favorite_result};
     f->serial++;
-    return ensure(f, true);
+    if (!ensure(f, true)) return false;
+    f->forget_pages = true;
+    return true;
 }
 
 void firefox_control(struct firefox *f, const char *command, double value) {
