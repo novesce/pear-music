@@ -2,6 +2,7 @@
 // Cider-compatible Apple Music editorial hubs (Home, New, Radio, Concerts).
 #ifndef PEAR_EDITORIAL_H
 #define PEAR_EDITORIAL_H
+#include "app.h"
 #include <stdbool.h>
 #include <jansson.h>
 
@@ -72,7 +73,17 @@ struct editorial_hub {
     struct editorial_shelf shelves[EDITORIAL_MAX_SHELVES];
 };
 
+// A separately owned snapshot keeps the featured record independent of
+// the open catalog page, the public chart, and the playing queue.
+struct home_record {
+    char id[25];
+    unsigned epoch, queue_revision;
+    bool pending, failed, complete;
+    struct list tracks;
+};
+
 struct editorial_state {
+    struct home_record record;
     struct editorial_hub hubs[HUB_COUNT];
     bool new_show_chart; // allow toggling classic Top 50 view on New page
 };
@@ -84,6 +95,8 @@ void editorial_forget(struct app *);
 void editorial_after_login(struct app *a);
 void editorial_load(struct app *a, int hub, bool force);
 void editorial_tick(struct app *a);
+int editorial_feature(const struct editorial_hub *home);
+const struct list *editorial_record(const struct editorial_state *e);
 void editorial_parse_hub(struct editorial_hub *h, json_t *data);
 void editorial_activate(struct app *a, int hub, int shelf, int item);
 void editorial_scroll(struct app *a, int hub, int shelf, int delta);

@@ -83,13 +83,16 @@ static void reorder(struct app *a, int start) {
     }
 }
 
-bool queue_can_start(struct app *a, enum page page) {
-    if (page == QUEUE) return true;
-    int need = page == a->page && song_table_shown(a) ? song_table_rows(a) : a->tabs[page].n;
+bool queue_can_start_record(struct app *a, int need) {
     if (need < 1) need = 1;
     for (int i = 0; i < a->tabs[QUEUE].n; i++)
         if (a->queued[i] == Q_REQUEST || a->queued[i] == Q_AFTER) ++need;
     return queue_reserve(a, need);
+}
+
+bool queue_can_start(struct app *a, enum page page) {
+    if (page == QUEUE) return true;
+    return queue_can_start_record(a, page == a->page && song_table_shown(a) ? song_table_rows(a) : a->tabs[page].n);
 }
 
 bool queue_active(const struct app *a) {
@@ -185,6 +188,11 @@ static void start_source(struct app *a, const struct song *source, int count, in
     a->queue_index = index;
     a->queued[index] = false;
     select_row(a, index);
+}
+
+// Call only after reserving the entire record plus manual requests.
+void queue_start_record(struct app *a, const struct list *record, int index) {
+    start_source(a, record->songs, record->n, index);
 }
 
 void queue_start(struct app *a, enum page page, int index) {
@@ -353,30 +361,35 @@ static void insert(struct app *a, struct song song, enum action action) {
 
 // One gap for the whole loaded list. Never silently enqueue a partial album,
 // reverse its order, or evict an existing request to make a batch fit.
-bool queue_batch(struct app *a, enum action action) {
-    if (a->page == QUEUE || (action != PLAY_NEXT && action != ENQUEUE && action != PLAY_AFTER)) return false;
-    const struct list *source = &a->tabs[a->page];
-    int *rows = source->work + source->capacity;
-    bool grouped = browser_page(a);
-    int count = grouped ? browser_indices(a, rows, false) : source->n;
-    if (song_table_shown(a)) {
-        count = song_table_rows(a);
-        rows = source->work;
-        grouped = true;
-    }
+static bool insert_list(struct app *a, enum action action, const struct list *source, const int *rows, int count) {
     struct list *q = &a->tabs[QUEUE];
     if (count <= 0 || count > LIST_MAX - q->n) return false;
     for (int j = 0; j < count; j++)
-        if (*source->songs[grouped ? rows[j] : j].collection) return false;
+        if (*source->songs[rows ? rows[j] : j].collection) return false;
     if (!queue_reserve(a, q->n + count)) return false;
     int index = insertion_index(a, action);
     if (!begin_undo(a, index)) return false;
     insert_gap(a, index, count, action == PLAY_AFTER ? Q_AFTER : Q_REQUEST);
     for (int j = 0; j < count; j++)
-        q->songs[index + j] = source->songs[grouped ? rows[j] : j];
+        q->songs[index + j] = source->songs[rows ? rows[j] : j];
     finish_edit(a);
     snprintf(a->status, sizeof a->status, "%d song%s added · Undo (Ctrl+Z)", count, count == 1 ? "" : "s");
     return true;
+}
+
+bool queue_add_record(struct app *a, const struct list *record) {
+    return insert_list(a, ENQUEUE, record, NULL, record->n);
+}
+
+bool queue_batch(struct app *a, enum action action) {
+    if (a->page == QUEUE || (action != PLAY_NEXT && action != ENQUEUE && action != PLAY_AFTER)) return false;
+    const struct list *source = &a->tabs[a->page];
+    if (song_table_shown(a)) return insert_list(a, action, source, source->work, song_table_rows(a));
+    if (browser_page(a)) {
+        int *rows = source->work + source->capacity;
+        return insert_list(a, action, source, rows, browser_indices(a, rows, false));
+    }
+    return insert_list(a, action, source, NULL, source->n);
 }
 
 // A drop targets a gap, including the gap past the last item. Reject stale

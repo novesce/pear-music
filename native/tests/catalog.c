@@ -5,6 +5,8 @@
 #include "firefox.h"
 #include "library.h"
 #include "controls.h"
+#include "queue.h"
+#include "collection_route.h"
 #include "stream_plan.h"
 #include <time.h>
 #include <assert.h>
@@ -120,14 +122,87 @@ static void finish(void) {
     ring_close(a.ring);
     area_free(&a.storage);
 }
-static void deliver(const char *route,unsigned offset,const char *data) {
-    assert(callback && a.getting_library && !strcmp(route_name,route) && requested_offset==offset);
+static void reply(const char *route,unsigned offset,const char *data) {
+    assert(callback && !strcmp(route_name,route) && requested_offset==offset);
     void (*fn)(void *,json_t *)=callback;
     callback=NULL;
     json_t *obj=json_loads(data,JSON_REJECT_DUPLICATES,NULL);
     assert(obj);
     fn(callback_arg,obj);
     json_decref(obj);
+}
+static void deliver(const char *route,unsigned offset,const char *data) {
+    assert(a.getting_library);
+    reply(route, offset, data);
+}
+
+// Home can fetch a record without mutating the library or the queue. A
+// stale response, invalid row or broken page chain must never enable Play.
+static void home_record(void) {
+    static struct controls controls;
+    lists_close(&a);
+    memset(&a, 0, sizeof a);
+    assert(lists_init(&a));
+    a.controls = &controls;
+    a.ff = (struct firefox *)&a;
+    a.page = DISCOVER;
+    a.editorial = editorial_open();
+    assert(a.editorial);
+    browsing = true;
+    const char *path = "catalog/albums/123/tracks";
+    assert(collection_route(path));
+    assert(!collection_route("catalog/albums/0/tracks"));
+    assert(!collection_route("catalog/albums/01/tracks"));
+    assert(!collection_route("catalog/albums/55/tracks?limit=3"));
+    assert(!collection_route("catalog/albums/123456789012345678901/tracks"));
+    struct editorial_hub *home = &a.editorial->hubs[HUB_HOME];
+    struct editorial_item *item = home->shelves[1].items;
+    home->n_shelves = 2;
+    home->shelves[0].n = home->shelves[1].n = 1;
+    *item = (struct editorial_item){.kind=ED_ITEM_ALBUM, .name="Record", .id="123", .art="cover", .subtitle="Artist"};
+    COPY(home->shelves[0].title, "Recently Played");
+    home->shelves[0].items[0] = *item;
+    COPY(home->shelves[0].items[0].id, "111");
+    assert(editorial_feature(home) == 64);
+    controls.view.hide_hero = true;
+    editorial_tick(&a);
+    assert(!callback);
+    controls.view.hide_hero = false;
+    editorial_tick(&a);
+    editorial_tick(&a);
+    reply(path, 0, "{\"next\":\"?offset=1\",\"data\":[{\"type\":\"songs\",\"id\":\"42\","
+                   "\"attributes\":{\"name\":\"First\",\"durationInMillis\":146250,\"releaseDate\":\"2024-01-03\"}}]}");
+    assert(!editorial_record(a.editorial));
+    editorial_tick(&a);
+    const char *last = "{\"data\":[{\"type\":\"songs\",\"id\":\"43\",\"attributes\":{\"name\":\"Last\"}}]}";
+    reply(path, 1, last);
+    const struct list *l = editorial_record(a.editorial);
+    assert(l && l->n == 2 && !a.tabs[QUEUE].n && !a.tabs[LIBRARY].n);
+    assert(!strcmp(l->songs[0].year, "2024") && l->songs[0].duration == 146);
+    assert(queue_add_record(&a, l) && a.tabs[QUEUE].n == 2 && !strcmp(a.tabs[QUEUE].songs[1].id, "43"));
+    assert(queue_undo(&a) && !a.tabs[QUEUE].n);
+    assert(queue_can_start_record(&a, l->n));
+    queue_start_record(&a, l, 1);
+    assert(a.queue_index == 1 && a.tabs[QUEUE].n == 2);
+    COPY(item->id, "124");
+    assert(!editorial_record(a.editorial));
+    editorial_tick(&a);
+    COPY(item->id, "125");
+    reply("catalog/albums/124/tracks", 0, last);
+    assert(!editorial_record(a.editorial));
+    editorial_tick(&a);
+    reply("catalog/albums/125/tracks", 0, "{\"data\":[{\"type\":\"songs\",\"id\":\"44\","
+          "\"attributes\":{\"name\":\"Song\"}}],\"next\":\"?offset=0\"}");
+    editorial_tick(&a);
+    assert(!editorial_record(a.editorial) && !callback);
+    COPY(item->id, "126");
+    editorial_tick(&a);
+    editorial_forget(&a);
+    reply("catalog/albums/126/tracks", 0, last);
+    assert(!editorial_record(a.editorial) && !strcmp(a.tabs[QUEUE].songs[1].id, "43"));
+    editorial_close(a.editorial);
+    a.editorial = NULL;
+    puts("Home record pagination, queue order, undo and stale replies passed.");
 }
 static void collections(void) {
     static struct controls controls;
@@ -894,6 +969,7 @@ int main(void) {
     a.play_first = true;
     received(&a, -2, 1, (const unsigned char *)"{\"results\":[]}", 14);
     assert(!a.play_first && !a.tabs[SEARCH].n);
+    home_record();
     collections();
     navigation();
     playlist_access();

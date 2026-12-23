@@ -750,7 +750,7 @@ static void pref_cider_options(struct app *a, int x, int y, int w) {
         break;
     }
     case 2: {
-        { static const char *const ch[] = {"Bottom dock", "Top LCD", "Cider Stage"};
+        { static const char *const ch[] = {"Bottom dock", "Mojave LCD", "Stage"};
           pref_choice(a, x, row, w, "Player layout", ch, 3, clamp(p->cider_player_layout, 0, 2), PR_CO_PLAYER_LAYOUT); }
         row += 40;
         pref_switch(a, x, row, w, "Right-hand Playing Next drawer", p->cider_queue_drawer, PR_CO_QUEUE_DRAWER);

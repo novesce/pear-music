@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "editorial.h"
 #include "app.h"
+#include "apple_api.h"
 #include "controls.h"
 #include "download.h"
 #include "firefox.h"
@@ -57,7 +58,12 @@ struct editorial_state *editorial_open(void) {
     return e;
 }
 
-void editorial_close(struct editorial_state *e) { free(e); }
+void editorial_close(struct editorial_state *e) {
+    if (!e) return;
+    free(e->record.tracks.songs);
+    free(e->record.tracks.work);
+    free(e);
+}
 
 int editorial_hub_for_page(int page) {
     switch (page) {
@@ -153,6 +159,10 @@ void editorial_cached(struct app *a, const char *key) {
 }
 void editorial_forget(struct app *a) {
     if (!a->editorial) return;
+    struct home_record *r = &a->editorial->record;
+    r->complete = r->failed = false;
+    r->id[0] = 0;
+    r->tracks.n = 0;
     for (int i = 0; i < HUB_COUNT; ++i) {
         struct editorial_hub *h = &a->editorial->hubs[i];
         h->n_shelves = 0;
@@ -214,6 +224,7 @@ void editorial_load(struct app *a, int hub, bool force) {
     }
     double age = difftime(time(NULL), h->refreshed);
     if (h->loading || h->queued || (!force && h->loaded && age >= 0 && age < 300)) return;
+    if (hub == HUB_HOME && force && a->editorial->record.failed) a->editorial->record.id[0] = 0;
     if (!h->loaded) editorial_cached(a, hub_names[hub]);
     h->queued = true;
     dispatch_hub(a, hub);
@@ -229,10 +240,115 @@ void editorial_after_login(struct app *a) {
         refresh(a);
     a->dirty = true;
 }
+static const char *album_id(const struct editorial_item *it) {
+    return song_id(it->catalog_id) ? it->catalog_id : song_id(it->id) ? it->id : "";
+}
+
+// Prefer an album with a sleeve, then another playable suggestion.
+// Keep the original shelf and index for every action, even after paging.
+int editorial_feature(const struct editorial_hub *home) {
+    int fallback = -1, recent = -1;
+    for (int s = 0; s < home->n_shelves; s++) {
+        const struct editorial_shelf *sh = &home->shelves[s];
+        for (int i = 0; i < sh->n; i++) {
+            const struct editorial_item *it = &sh->items[i];
+            if (!*it->name || it->kind == ED_ITEM_UNKNOWN) continue;
+            // Recently Played also heads the shelves. Prefer a different
+            // record for the feature whenever recommendations allow it.
+            if (it->kind == ED_ITEM_ALBUM && *it->art && *album_id(it)) {
+                if (strcasecmp(sh->title, "Recently Played")) return (s << 6) | i;
+                if (recent < 0) recent = (s << 6) | i;
+            }
+            if (fallback < 0) fallback = (s << 6) | i;
+        }
+    }
+    return recent >= 0 ? recent : fallback;
+}
+
+static const struct editorial_item *featured_album(const struct editorial_state *e) {
+    const struct editorial_hub *h = &e->hubs[HUB_HOME];
+    int index = editorial_feature(h);
+    if (index < 0) return NULL;
+    const struct editorial_item *it = &h->shelves[index >> 6].items[index & 63];
+    return it->kind == ED_ITEM_ALBUM && *album_id(it) ? it : NULL;
+}
+
+const struct list *editorial_record(const struct editorial_state *e) {
+    if (!e || !e->record.complete || !e->record.tracks.n) return NULL;
+    const struct editorial_item *it = featured_album(e);
+    return it && !strcmp(e->record.id, album_id(it)) ? &e->record.tracks : NULL;
+}
+
+static void record_page(void *opaque, json_t *page) {
+    struct app *a = opaque;
+    if (!a->editorial) return;
+    struct home_record *r = &a->editorial->record;
+    r->pending = false;
+    a->dirty = true;
+    const struct editorial_item *it = featured_album(a->editorial);
+    if (!it || r->epoch != a->snapshot_epoch || strcmp(r->id, album_id(it))) {
+        r->id[0] = 0;
+        return;
+    }
+    // Reject incomplete or out-of-order responses. Opening the album
+    // always remains available, even if streaming the whole record isn't.
+    r->failed = true;
+    struct list *l = &r->tracks;
+    json_t *items = json_object_get(page, "data");
+    size_t count = json_array_size(items);
+    if (!count || count > 50 || !list_reserve(l, l->n + count)) return;
+    json_t *row;
+    size_t i;
+    json_array_foreach(items, i, row) {
+        json_t *d = json_object_get(row, "attributes");
+        const char *id = jstr(row, "id");
+        if (strcmp(jstr(row, "type"), "songs") || !song_id(id) || !*jstr(d, "name")) return;
+        struct song *song = &l->songs[l->n++];
+        *song = (struct song){.favorite = apple_favorite(a, id)};
+        COPY(song->id, id);
+        COPY(song->name, jstr(d, "name"));
+        COPY(song->artist, *jstr(d, "artistName") ? jstr(d, "artistName") : it->subtitle);
+        COPY(song->album, it->name);
+        COPY(song->art, it->art);
+        const char *date = jstr(d, "releaseDate");
+        if (strspn(date, "0123456789") == 4) snprintf(song->year, sizeof song->year, "%.4s", date);
+        json_int_t ms = json_integer_value(json_object_get(d, "durationInMillis"));
+        if (ms > 0 && ms <= 86400000) song->duration = (ms + 500) / 1000;
+    }
+    if (json_object_get(page, "next") && !json_is_string(json_object_get(page, "next"))) return;
+    const char *next = jstr(page, "next");
+    char expected[40];
+    snprintf(expected, sizeof expected, "?offset=%d", l->n);
+    if (*next && strcmp(next, expected)) return;
+    r->complete = !*next;
+    r->failed = false;
+}
+
+static void load_record(struct app *a) {
+    struct home_record *r = &a->editorial->record;
+    if (r->pending || a->controls->view.hide_hero || a->controls->view.cider_home_layout) return;
+    const struct editorial_item *it = featured_album(a->editorial);
+    if (!it) return;
+    const char *id = album_id(it);
+    if (strcmp(id, r->id) || r->epoch != a->snapshot_epoch) {
+        COPY(r->id, id);
+        r->epoch = a->snapshot_epoch;
+        r->tracks.n = 0;
+        r->queue_revision = 0;
+        r->complete = r->failed = false;
+    }
+    if (r->complete || r->failed) return;
+    char route[64];
+    snprintf(route, sizeof route, "catalog/albums/%s/tracks", id);
+    r->pending = true;
+    if (!apple_api_collection(a, route, r->tracks.n, record_page, a)) r->pending = false;
+}
+
 void editorial_tick(struct app *a) {
     if (!a || !a->editorial || !a->ff || a->offline || a->guest) return;
     int cur = editorial_hub_for_page(a->page);
     if (cur >= 0) dispatch_hub(a, cur);
+    if (cur == HUB_HOME && a->controls) load_record(a);
     for (int i = 0; i < HUB_COUNT; i++) if (i != cur) dispatch_hub(a, i);
 }
 

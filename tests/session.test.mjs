@@ -100,6 +100,19 @@ test('albums, artists, playlists and live stations use constrained Apple routes'
     assert.equal(radio.data.data[0].attributes.url,'https://music.apple.com/jp/station/ra.1');
 });
 
+test('album previews keep track order and fail if the adapter would drop a track', async () => {
+    const {kit, send} = fixture();
+    const path = '/v1/catalog/th/albums/123/tracks?limit=50&offset=0';
+    kit.reply = {data:{data:[{id:'42', type:'songs', attributes:{name:'One', durationInMillis:42100}}],
+                       next:'/v1/catalog/th/albums/123/tracks?limit=50&offset=1'}};
+    const first = await send('GET', path);
+    assert.equal(first.data.next, '?offset=1');
+    assert.equal(first.data.data[0].attributes.durationInMillis, 42100);
+    kit.reply.data.data.push({id:'43', type:'unknown'});
+    assert.equal((await send('GET', path)).ok, false);
+    assert.equal((await send('GET', path + '&foo=1')).status, 400);
+});
+
 test('Cider-compatible editorial hubs (Home, New, Radio, Concerts) project safely and redact secrets', async () => {
     const {send, kit, calls} = fixture();
     // 1. Radio groupings

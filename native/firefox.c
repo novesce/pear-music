@@ -3,6 +3,7 @@
 // browser ports or read sign-in fields. Keep transport and navigation
 // ordered. Independent GETs and one verified heart can overlap playback.
 #include "firefox.h"
+#include "collection_route.h"
 #include "app.h"
 #include "level.h"
 #include "output.h"
@@ -1864,30 +1865,6 @@ void firefox_control(struct firefox *f, const char *command, double value) {
 
 bool firefox_library(struct firefox *f, unsigned offset, void (*done)(void *, json_t *), void *opaque) {
     return firefox_collection(f, "songs", offset, done, opaque);
-}
-
-static bool collection_route(const char *route) {
-    if (!route) return false;
-    static const char *const roots[] = {"songs",     "albums",   "artists",
-                                        "playlists", "editable", "favorite-playlists",
-                                        "recently-added"};
-    for (size_t i = 0; i < LEN(roots); i++)
-        if (!strcmp(route, roots[i])) return true;
-    const char *s;
-    const char *suffix = "/tracks";
-    if (!strncmp(route, "albums/l.", 9))
-        s = route + 9;
-    else if (!strncmp(route, "artists/r.", 10)) {
-        s = route + 10;
-        suffix = "/albums";
-    } else if (!strncmp(route, "playlists/p.", 12))
-        s = route + 12;
-    else if (!strncmp(route, "catalog/playlists/pl.", 21))
-        s = route + 21;
-    else
-        return false;
-    size_t n = strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
-    return n && n <= 126 && !strcmp(s + n, suffix);
 }
 
 static bool enqueue_read(struct firefox *f, enum request kind, const char *route, const char *id,

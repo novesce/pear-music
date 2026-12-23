@@ -98,7 +98,7 @@ OPTIONS: tuple[CiderOpt, ...] = (
     # --- Tab 2: Visual, Layout & Immersive (visual.*, components.*) ---
     CiderOpt(2, "choice", "cider_player_layout", "PR_CO_PLAYER_LAYOUT", "ciderPlayerLayout",
              "components.MojaveLayouts.PlayerType", "Player layout", 0, 0, 2,
-             ("Bottom dock", "Top LCD", "Cider Stage"), ("glass-compact", "mojave-top", "cider-stage")),
+             ("Bottom dock", "Mojave LCD", "Stage"), ("glass-compact", "mojave-top", "cider-stage")),
     CiderOpt(2, "bool", "cider_queue_drawer", "PR_CO_QUEUE_DRAWER", "ciderQueueDrawer",
              "components.ImmersiveSolarium.QueueIsDrawer", "Right-hand Playing Next drawer", 0),
     CiderOpt(2, "choice", "cider_home_layout", "PR_CO_HOME_LAYOUT", "ciderHomeLayout",

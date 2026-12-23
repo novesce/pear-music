@@ -11,6 +11,7 @@
     const libSong = /^i\.[\w-]{1,126}$/;
     const privatePlaylistRoute = /^\/v1\/me\/library\/playlists\/p\.[\w-]{1,126}$/;
     const playlistTracks = /^\/v1\/me\/library\/playlists\/p\.[\w-]{1,126}\/tracks$/;
+    const albumTracks = /^\/v1\/catalog\/[a-z]{2}\/albums\/[1-9][0-9]{0,19}\/tracks$/.test(route);
     const playlists = '/v1/me/library/playlists';
     const favorites = '/v1/me/favorites';
     const storefront = '/v1/me/storefront';
@@ -49,7 +50,7 @@
         if (playlistTracks.test(route) ||
             /^\/v1\/me\/library\/(songs|playlists|albums|artists|albums\/l\.[\w-]{1,126}\/tracks|artists\/r\.[\w-]{1,126}\/albums)$/.test(route))
             return /^limit=50&offset=[0-9]{1,10}&include=catalog(&extend=inFavorites)?$/.test(query);
-        return /^\/v1\/catalog\/[a-z]{2}\/(playlists\/pl\.[\w-]{1,125}\/tracks|albums\/[1-9][0-9]{0,19}\/tracks|artists\/[1-9][0-9]{0,19}\/albums)$/.test(route)
+        return (albumTracks || /^\/v1\/catalog\/[a-z]{2}\/(playlists\/pl\.[\w-]{1,125}\/tracks|artists\/[1-9][0-9]{0,19}\/albums)$/.test(route))
             && /^limit=50&offset=[0-9]{1,10}$/.test(query);
     }
     const only = (obj, ...keys) => !!obj && typeof obj === 'object' && !Array.isArray(obj) &&
@@ -504,7 +505,7 @@
              data.data[0]?.type !== 'library-playlists' || !/^p\.[\w-]{1,126}$/.test(data.data[0].id)))
             return fail(502);
         if (playlistTracks.test(route) && data.data.length !== page.data.length) data.incomplete = true;
-        if (membership && data.data.length !== page.data.length) return fail(502);
+        if ((membership || albumTracks) && data.data.length !== page.data.length) return fail(502);
         if (page.next != null) {
             if (typeof page.next !== 'string' || page.next.length > 4096) return fail(502);
             const offsets = new URL(page.next, location.origin).searchParams.getAll('offset');

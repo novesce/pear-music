@@ -27,7 +27,7 @@ static void cancel_resume(struct app *a) {
     a->resume.seeking = false;
 }
 
-static void play_item(struct app *a, enum page p, int i, bool automatic, const struct song *s) {
+static void play_item(struct app *a, enum page p, int i, bool automatic, const struct song *s, const struct list *record) {
     cancel_resume(a);
     a->dirty = true;
     a->auto_advance = false;
@@ -37,7 +37,7 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
     }
     int row = p == a->page && song_table_shown(a) ? song_table_position(a, i) : i;
     if (i >= 0 && row < 0) return;
-    if (!queue_can_start(a, p)) {
+    if (!(record ? queue_can_start_record(a, record->n) : queue_can_start(a, p))) {
         COPY(a->status, "Queue full. Remove a song first.");
         return;
     }
@@ -79,7 +79,9 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
     }
     forget_autoplay(a);
     a->local.mix_playlist = list;
-    if (i < 0) {
+    if (record) {
+        queue_start_record(a, record, i);
+    } else if (i < 0) {
         // A single linked track or station leaves the browsed list alone.
         queue_station(a, s);
     } else {
@@ -101,7 +103,7 @@ static void play_item(struct app *a, enum page p, int i, bool automatic, const s
 }
 static void play(struct app *a, enum page p, int i, bool automatic) {
     struct list *l = a->tabs + p;
-    if (i >= 0 && i < l->n) play_item(a, p, i, automatic, l->songs + i);
+    if (i >= 0 && i < l->n) play_item(a, p, i, automatic, l->songs + i, NULL);
 }
 void player_continue_autoplay(struct app *a) {
     int i = queue_step(a, 1, true);
@@ -115,7 +117,7 @@ void player_resume(struct app *a, const struct song *song, unsigned seconds) {
         COPY(a->status, "Cannot open that song. Check the queue and connection.");
         return;
     }
-    play_item(a, RADIO, -1, false, song);
+    play_item(a, RADIO, -1, false, song, NULL);
     if (a->have_song && a->remote && seconds && !strcmp(a->current.id, song->id)) {
         COPY(a->resume.id, song->id);
         a->resume.seconds = seconds;
@@ -133,7 +135,10 @@ void player_station(struct app *a, const char *seed, const char *name) {
     copy_text(station.id + 3, sizeof station.id - 3, seed);
     size_t n = strlen(station.name);
     copy_text(station.name + n, sizeof station.name - n, name && *name ? name : seed);
-    play_item(a, RADIO, -1, false, &station);
+    play_item(a, RADIO, -1, false, &station, NULL);
+}
+void player_select_record(struct app *a, const struct list *record, int i) {
+    if (record && i >= 0 && i < record->n) play_item(a, DISCOVER, i, false, record->songs + i, record);
 }
 void player_select_from(struct app *a, enum page p, int i) {
     if ((unsigned)p < PAGES) play(a, p, i, false);

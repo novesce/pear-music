@@ -130,10 +130,3 @@ static inline float backdrop(float u,float v,float amount) {
     return amount * (.05f + .19f * expf(-1.8f * d));
 }
 #define COVER_SIDE 64
-static const struct {float offset; unsigned r,g,b,a;} veil[] = {
-    {0, 22, 22, 26, 255},
-    {.37, 24, 24, 28, 255},
-    {.46, 22, 22, 26, 225},
-    {.62, 16, 16, 19, 104},
-    {.83, 12, 12, 14, 0},
-};

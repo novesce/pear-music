@@ -123,6 +123,7 @@ enum action {
     EDITORIAL_PREV,
     EDITORIAL_NEXT,
     EDITORIAL_TOGGLE_CHART,
+    HOME_TRACK, HOME_QUEUE, HOME_HISTORY, HOME_UP_NEXT, HOME_ARTIST,
     LYRIC_TOOL,
     LYRIC_BLOCK,
     PAGE_ACTION, // Edit page on album and artist pages: pages.h page_op
@@ -401,6 +402,7 @@ void player_stop(struct app *);
 void player_finish(struct app *);
 void player_select(struct app *, int);
 void player_station(struct app *, const char *seed, const char *name);
+void player_select_record(struct app *, const struct list *, int);
 void player_select_from(struct app *, enum page, int);
 void player_resume(struct app *, const struct song *, unsigned seconds);
 void player_action(struct app *, enum action, double);

@@ -419,6 +419,30 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
             if (a->scroller) *a->scroller = (struct scroll_motion){0};
         }
         break;
+    case HOME_TRACK:
+        if (a->page == DISCOVER) player_select_record(a, editorial_record(a->editorial), h.data);
+        break;
+    case HOME_ARTIST: {
+        const struct list *record = editorial_record(a->editorial);
+        if (a->page == DISCOVER && record)
+            catalog_show(a, record->songs[0].id, CATALOG_ARTIST_OF);
+        break;
+    }
+    case HOME_QUEUE: {
+        const struct list *record = editorial_record(a->editorial);
+        if (a->page != DISCOVER || !record) break;
+        if (queue_add_record(a, record))
+            a->editorial->record.queue_revision = a->tabs[QUEUE].revision;
+        else
+            COPY(a->status, "Cannot add this album to the queue.");
+        break;
+    }
+    case HOME_HISTORY:
+        if (a->page == DISCOVER) player_select_from(a, HISTORY, h.data);
+        break;
+    case HOME_UP_NEXT:
+        if (a->page == DISCOVER) player_select_from(a, QUEUE, h.data);
+        break;
     case EDITORIAL_ITEM:
         editorial_activate(a, (h.data >> 12) & 0xF, (h.data >> 6) & 0x3F, h.data & 0x3F);
         break;

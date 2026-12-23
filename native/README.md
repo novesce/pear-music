@@ -16,9 +16,22 @@ The X11 fallback supports mouse, wheel and keyboard input. It omits
 GPU glass, Wayland touch gestures and separate Wayland popovers.
 The initial player volume is 70%. System volume is left alone.
 
-Discover opens with the featured track, Heavy Rotation and More to Explore.
-Open **Preferences** with Ctrl+, or start with `--preferences`. The desktop
-layout stacks the two columns on narrow windows. In **Appearance → Liquid Ass**,
+Home puts a record from your recommendations beside its artwork. Select
+the sleeve for the album, or choose a track in the index to start there.
+**Queue** adds the whole record once every page of tracks is available.
+Use Ctrl+Z to undo. The index steps aside in narrower windows. When
+playback is paused, Home offers to resume the current song. The public
+chart uses the same layout without a subscription.
+
+Open **Preferences** with Ctrl+, or start with `--preferences`. In **Layout**,
+choose **Bottom dock**, **Mojave LCD** at the top, or **Stage** with a
+full-width scrubber above the controls. The queue icon toggles **Playing Next**
+when the window has room for a drawer. Closing it leaves your queue intact.
+The Pear logo opens the command palette. **Library** opens the sidebar
+with your collections and playlists. **Home layout** switches between
+Editorial and Bento.
+
+In **Appearance → Liquid Ass**,
 choose Regular, Clear, Frosted, Vivid or Crystal. Drag **Intensity**, then
 expand **Fine tune** for diffusion, accent tint and roundness. Changes show
 up on navigation, search, panels, sidebar and player as you drag.

@@ -188,6 +188,7 @@ static bool check_responsive_home(struct app *a) {
     struct editorial_hub *home = &a->editorial->hubs[HUB_HOME];
     home->n_shelves = 1;
     struct editorial_shelf *shelf = &home->shelves[0];
+    COPY(shelf->title, "Recently Played");
     shelf->kind = SHELF_CARDS;
     shelf->n = EDITORIAL_MAX_ITEMS;
     a->tabs[DISCOVER].first = 0;
@@ -211,6 +212,42 @@ static bool check_responsive_home(struct app *a) {
                                .y = (last.y + last.h / 2) * zoom(a) / 100};
         struct hit found = hit_at(&pointer);
         if (found.action != last.action || found.data != last.data) return false;
+    }
+    // Selecting Stage must respect the drawer preference. Probe the
+    // actual top toggle and the bottom seekbar on the same rendered frame.
+    struct home_record *r = &a->editorial->record;
+    if (!list_reserve(&r->tracks, 4)) return false;
+    r->complete = true;
+    r->tracks.n = 4;
+    COPY(r->id, "7654");
+    shelf->items[0] = (struct editorial_item){.kind=ED_ITEM_ALBUM, .name="Test record", .id="7654", .art="art"};
+    for (int i = 0; i < r->tracks.n; ++i)
+        r->tracks.songs[i] = (struct song){.name="Sample", .artist="Artist", .duration=201};
+    a->have_song = a->playing = true;
+    a->duration = 201;
+    a->position = 15;
+    a->decorated = true;
+    for (int player = 0; player < 3; ++player) {
+        p->cider_player_layout = player;
+        p->cider_queue_drawer = false;
+        if (!ui_resize(a, 1460, 856, 1)) return false;
+        compose(a);
+        struct hit play = page_hit(a, PLAY, 0), seek = page_hit(a, SEEK, 0);
+        if (!play.w || !seek.w || (play.y < 78) != (player == 1) ||
+            !page_hit(a, HOME_TRACK, 3).w || !page_hit(a, HOME_QUEUE, 0).w ||
+            !page_hit(a, TAB, LIBRARY).w || !page_hit(a, FOCUS, 1).w ||
+            queue_drawer_at(a, 1330, 220)) return false;
+        if (player == 2 && (seek.y >= play.y || seek.w < 1000)) return false;
+        struct hit toggle = page_hit(a, PREF_ACTION, PR_CO_QUEUE_DRAWER);
+        if (!toggle.w) return false;
+        struct view v = {.a=a, .w=1460, .h=856};
+        action(&v, toggle, 0);
+        compose(a);
+        if (!queue_drawer_at(a, 1330, 220) || page_hit(a, HOME_TRACK, 3).w ||
+            !page_hit(a, HOME_TRACK, 0).w || !page_hit(a, PLAY, 0).w) return false;
+        action(&v, toggle, 0);
+        compose(a);
+        if (queue_drawer_at(a, 1330, 220) || !page_hit(a, HOME_TRACK, 3).w) return false;
     }
     return true;
 }

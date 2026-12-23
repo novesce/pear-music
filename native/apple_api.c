@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "apple_api.h"
+#include "collection_route.h"
 #include "firefox.h"
 #include "sys.h"
 #include <curl/curl.h>
@@ -568,34 +569,12 @@ failure:
 // The only authenticated URLs are built here, from the same allowlist as
 // Session.js. Never attach a credential to the public fallback URL.
 
-static bool route_ok(const char *route) {
-    if (!route) return false;
-    static const char *const roots[] = {"songs",     "albums",   "artists",
-                                        "playlists", "editable", "favorite-playlists",
-                                        "recently-added"};
-    for (size_t i = 0; i < LEN(roots); ++i)
-        if (!strcmp(route, roots[i])) return true;
-    const char *tail = "/tracks";
-    if (!strncmp(route, "albums/l.", 9))
-        route += 9;
-    else if (!strncmp(route, "playlists/p.", 12))
-        route += 12;
-    else if (!strncmp(route, "catalog/playlists/pl.", 21))
-        route += 21;
-    else if (!strncmp(route, "artists/r.", 10)) {
-        route += 10;
-        tail = "/albums";
-    } else
-        return false;
-    size_t n = strspn(route, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
-    return n && n <= 126 && !strcmp(route + n, tail);
-}
 static bool ready(const struct app *a) {
     return !a->offline && !a->guest && apple_api_enabled(a) && a->api->phase == READY;
 }
 bool apple_api_collection(struct app *a, const char *route, unsigned offset,
                           void (*done)(void *, json_t *), void *opaque) {
-    if (a->offline || a->guest || !done || offset > INT_MAX || !route_ok(route)) return false;
+    if (a->offline || a->guest || !done || offset > INT_MAX || !collection_route(route)) return false;
     struct apple_api *s = a->api;
     // Resolve writable destinations in precisely the account that will
     // perform the append. A saved REST user can be a different account.
