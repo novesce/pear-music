@@ -95,19 +95,24 @@ See [Mozilla's DRM playback guide](https://support.mozilla.org/en-US/kb/enable-d
 Firefox and Widevine are external to the executable. A musl build of Pear
 can start a compatible host Firefox on a glibc desktop.
 
-If Firefox is missing, **Account** opens **Set up Apple Music**. Choose
-**Install Firefox Nightly for Pear** and then **Sign in to Apple Music**,
-or install Firefox through your distribution and choose **Retry with system
-Firefox**. You can do this without restarting Pear. The Arch package now
-requires Firefox. For an earlier AUR install, use `sudo pacman -S --needed firefox`.
-If you set `PEAR_FIREFOX`, a broken path takes precedence over installed
-browsers. Correct it or unset it before restarting Pear.
+On x86-64 Pear installs its own Firefox Nightly under
+`$XDG_DATA_HOME/pear-music/gecko/current` (by default
+`~/.local/share/pear-music/gecko/current`). Choose **Account** to start
+sign-in. If setup is still running, leave the panel open and sign-in
+will start as soon as Nightly is ready. Closing the panel cancels the
+pending sign-in. The separate `firefox-nightly` profile persists across
+updates. Users switching from a stable Firefox profile may need to sign in once.
 
-Pear prefers `$XDG_DATA_HOME/pear-music/gecko/current/firefox`, then system
-Firefox Nightly, Firefox or Firefox ESR. The default data root is
-`~/.local/share/pear-music`. Set `PEAR_FIREFOX` to an absolute path to a
-trusted executable to override discovery. Pear uses its own
-`firefox-nightly` or `firefox` profile under that root. The browser is
+Pear checks Mozilla's Linux x86-64 Nightly builds on online startup and
+every 30 minutes. It downloads a newer archive only when needed and checks
+the signature against pinned Mozilla fingerprints before switching builds.
+Active sessions keep their browser. The Debian and AUR packages also include
+a systemd user timer for checks while Pear is closed on a logged-in desktop
+using the default data location. **Private Firefox → Automatic updates**
+controls both. Run `pear-music --install-gecko` to check manually.
+
+Set `PEAR_FIREFOX` to the absolute path of a trusted executable to override
+browser selection and skip in-app checks. The browser is
 headless during playback and private library requests. Pause preserves
 the stream. Stop releases the player. Pear keeps the last confirmed
 account status across a browser restart and rechecks the current document
@@ -208,8 +213,7 @@ Use Apple Library's Favorite Songs collection for an online refresh.
   HTTPS FLAC source. Streaming over HTTPS is forward-only.
 - Edit shortcut bindings and choose a color preset or custom swatches
   under Preferences. **Private Firefox** can install or update Nightly
-  with signature verification. Monthly updates are optional. An existing
-  systemd schedule takes precedence.
+  with signature verification and automatic updates.
 - Smart playlists use local filters. Listening stats draw on local history.
   Discord and scrobbling are opt-in. The scrobbling panel can import a
   private JSON file (owned by you, mode 0600) for Last.fm (Key, Secret,
@@ -641,7 +645,8 @@ on the host after a musl cross-build. The plugin
 worker needs WebKitGTK 6.0 and bubblewrap on Wayland. Audio routing
 uses PipeWire, its PulseAudio server and command-line tools. Cast
 needs FFmpeg with libmp3lame and Avahi for discovery. Nightly installation
-requires GnuPG. Keyring access needs secret-tool and a Secret Service.
+requires curl, GnuPG, tar and xz. Nightly needs GTK 3, libXtst and ALSA.
+Keyring access needs secret-tool and a Secret Service.
 
 Use a musl toolchain with a matching sysroot, Vulkan ICD, loader and
 libraries. The binary is dynamically linked. A normal host GCC build

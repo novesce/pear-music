@@ -23,7 +23,8 @@
 #define NEWER "20261217000000"
 #define OLD "20250101000000"
 #define GECKO_DIR "pear-music/gecko/"
-#define TIMER "systemd/user/timers.target.wants/pear-music-gecko-update.timer"
+#define THIRD "20261218000000"
+#define FOURTH "20261219000000"
 
 enum fixture {
     VALID,
@@ -38,6 +39,9 @@ enum fixture {
     DUPLICATE,
     OLDER,
     UPDATE,
+    UPDATE_AGAIN,
+    UPDATE_LAST,
+    BAD_METADATA,
     NON_NIGHTLY,
     STALL
 };
@@ -79,14 +83,14 @@ __attribute__((used, externally_visible)) int __wrap_execve(const char *program,
             put(file, mode == BAD_ARCHIVE ? LINK "../" FILEBASE ".tar.xz\"" : LINK FILEBASE ".tar.xz\"",
                 0600);
         } else if (!strcmp(url, SOURCE FILEBASE ".json") && !strcmp(file, "metadata")) {
-            if (mode != CURRENT) _exit(22);
-            put(file,
-                "{\"buildid\":\"" FIRST
-                "\",\"moz_app_name\":\"firefox\",\"moz_app_version\":\"172.0a1\","
-                "\"moz_update_channel\":\"nightly\",\"moz_pkg_platform\":\"linux-x86_64\"}",
-                0600);
+            char metadata[256];
+            snprintf(metadata, sizeof metadata,
+                     "{\"buildid\":\"%s\",\"moz_app_name\":\"firefox\",\"moz_app_version\":\"172.0a1\","
+                     "\"moz_update_channel\":\"nightly\",\"moz_pkg_platform\":\"linux-x86_64\"}",
+                     mode == CURRENT ? FIRST : mode == BAD_METADATA ? "0" : FOURTH);
+            put(file, metadata, 0600);
         } else {
-            if (mode == CURRENT) _exit(91);
+            if (mode == CURRENT || mode == BAD_METADATA) _exit(91);
             assert((!strcmp(url, SOURCE "KEY") && !strcmp(file, "KEY")) ||
                    (!strcmp(url, SOURCE FILEBASE ".tar.xz.asc") && !strcmp(file, "signature")) ||
                    (!strcmp(url, SOURCE FILEBASE ".tar.xz") && !strcmp(file, "nightly.tar.xz")));
@@ -99,7 +103,8 @@ __attribute__((used, externally_visible)) int __wrap_execve(const char *program,
                !strcmp(arg(args, "--homedir"), stage) && arg(args, "--no-options") &&
                arg(args, "--no-auto-key-retrieve"));
         if (arg(args, "--verify")) {
-            assert(!strcmp(arg(args, "--verify"), "signature") && arg(args, "--status-fd=1"));
+            assert(!strcmp(arg(args, "--verify"), "signature") && arg(args, "--status-fd=1") &&
+                   arg(args, "--no-default-keyring") && !strcmp(arg(args, "--keyring"), "./mozilla.gpg"));
             for (int i = 0; i < (mode == DUPLICATE ? 2 : 1); ++i)
                 dprintf(1,
                         "[GNUPG:] NEWSIG\n[GNUPG:] KEYEXPIRED 1684354261\n"
@@ -108,11 +113,13 @@ __attribute__((used, externally_visible)) int __wrap_execve(const char *program,
                         mode == WRONG_PRIMARY ? SIGNER : PRIMARY);
             if (mode == EXPIRED) dprintf(1, "[GNUPG:] EXPKEYSIG 678E455D76767AA3 Test\n");
         } else
-            assert(!strcmp(arg(args, "--import"), "KEY"));
+            assert(!strcmp(arg(args, "--dearmor"), "KEY") && !strcmp(arg(args, "--output"), "mozilla.gpg"));
     } else if (!strcmp(program, "/usr/bin/tar")) {
         assert(!strcmp(arg(args, "--file"), "nightly.tar.xz") && arg(args, "--no-same-owner"));
         const char *date = mode == INVALID_DATE ? "20269901000000"
-                           : mode == UPDATE     ? NEWER
+                           : mode == UPDATE_AGAIN ? THIRD
+                           : mode == UPDATE_LAST  ? FOURTH
+                           : mode == UPDATE       ? NEWER
                            : mode == OLDER      ? OLD
                                                 : FIRST;
         char ini[128];
@@ -153,6 +160,7 @@ static void remove_release(const char *id) {
     char dir[128];
     snprintf(dir, sizeof dir, GECKO_DIR "releases/%s", id);
     assert(!chdir(dir));
+    assert(!unlink("distribution/policies.json") && !rmdir("distribution") && !unlink(".pear-managed"));
     assert(!unlink("firefox") && !unlink("application.ini"));
     assert(!chdir(base) && !rmdir(dir));
 }
@@ -167,12 +175,12 @@ int main(void) {
     assert(!setenv("HOME", base, 1) && !setenv("XDG_DATA_HOME", base, 1) &&
            !setenv("XDG_CONFIG_HOME", base, 1));
     assert(!setenv("TAR_OPTIONS", "bad", 1) && !setenv("GNUPGHOME", "unused", 1));
+    unsetenv("PEAR_FIREFOX");
+    a.offline = true;
     a.storage = area_new(MIB, false);
     a.ring = ring_open(false);
     assert(a.ring && data_dirs(&a) && gecko_open(&a));
-    assert(!gecko_busy(&a) && !gecko_monthly(&a) && !*gecko_build(&a));
-    assert(!gecko_schedule(&a, true));
-    a.offline = true;
+    assert(!gecko_busy(&a) && gecko_automatic(&a) && !*gecko_build(&a));
     assert(!gecko_install(&a));
     a.offline = false;
     run(BAD_ARCHIVE, "Could not find");
@@ -187,6 +195,7 @@ int main(void) {
     run(VALID, "is ready");
     assert(!strcmp(gecko_build(&a), FIRST));
     run(CURRENT, "already current");
+    run(BAD_METADATA, "Could not check");
     run(OLDER, "already current");
     run(WRONG_PRIMARY, "signature check failed");
     assert(!strcmp(gecko_build(&a), FIRST));
@@ -198,33 +207,35 @@ int main(void) {
     assert(gecko_install(&a));
     gecko_cancel(&a);
     assert(!gecko_busy(&a) && strstr(gecko_status(&a), "cancelled"));
-    assert(gecko_schedule(&a, true) && gecko_monthly(&a));
+    assert(gecko_schedule(&a, false) && !gecko_automatic(&a));
     gecko_close(&a);
-    assert(!unlink(GECKO_DIR ".native-monthly"));
-    put(GECKO_DIR ".native-monthly", "200001", 0600);
     mode = CURRENT;
-    assert(gecko_open(&a) && gecko_busy(&a));
+    assert(gecko_open(&a) && !gecko_busy(&a) && !gecko_automatic(&a));
+    assert(gecko_schedule(&a, true) && gecko_automatic(&a) && gecko_busy(&a));
     finish();
     gecko_close(&a);
-    assert(gecko_open(&a) && !gecko_busy(&a));
-    assert(gecko_schedule(&a, false) && !gecko_monthly(&a));
-    gecko_close(&a);
-    assert(!mkdir("systemd", 0700) && !mkdir("systemd/user", 0700) &&
-           !mkdir("systemd/user/timers.target.wants", 0700));
-    put(TIMER, "external user unit", 0600);
-    assert(gecko_open(&a) && gecko_managed(&a) && !gecko_schedule(&a, false) && !access(TIMER, F_OK));
+    assert(gecko_open(&a) && gecko_busy(&a));
+    finish();
+    ring_unwatch(a.ring, GECKO_CHECK);
+    assert(gecko_event(&a, GECKO_CHECK, -ETIME, false));
+    finish();
+    int pinned = open(GECKO_DIR "releases/" FIRST "/firefox", O_RDONLY);
+    assert(pinned >= 0 && !flock(pinned, LOCK_SH | LOCK_NB));
     run(UPDATE, "is ready");
-    assert(!strcmp(gecko_build(&a), NEWER) && !access(GECKO_DIR "releases/" FIRST "/firefox", X_OK));
+    run(UPDATE_AGAIN, "is ready");
+    assert(!strcmp(gecko_build(&a), THIRD) && !access(GECKO_DIR "releases/" FIRST "/firefox", X_OK));
+    close(pinned);
+    run(UPDATE_LAST, "is ready");
+    assert(!strcmp(gecko_build(&a), FOURTH) && access(GECKO_DIR "releases/" FIRST, F_OK) &&
+           access(GECKO_DIR "releases/" NEWER, F_OK));
     gecko_close(&a);
     ring_close(a.ring);
     area_free(&a.storage);
-    assert(!unlink(TIMER) && !rmdir("systemd/user/timers.target.wants") && !rmdir("systemd/user") &&
-           !rmdir("systemd"));
     assert(!unlink(GECKO_DIR "current") && !unlink(GECKO_DIR ".install.lock"));
-    remove_release(FIRST);
-    remove_release(NEWER);
+    remove_release(THIRD);
+    remove_release(FOURTH);
     assert(!rmdir(GECKO_DIR "releases") && !rmdir(GECKO_DIR) && !rmdir("pear-music"));
     assert(!chdir("/tmp") && !rmdir(base));
-    puts("Nightly package selection, signature gates, atomic upgrade, rollback prevention and monthly "
+    puts("Nightly package selection, signature gates, atomic upgrade, rollback prevention and automatic "
          "checks passed.");
 }

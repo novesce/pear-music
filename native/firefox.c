@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -120,7 +121,7 @@ struct firefox {
     char favorite[21], action[12];
 
     pid_t child;
-    int log, pidfd;
+    int log, pidfd, runtime;
     char line[1024];
     size_t used, preparing;
     CURL *ws;
@@ -392,7 +393,8 @@ static void finish_child(struct firefox *f) {
     ring_unwatch(f->ring, LOG);
     drop(f, f->log);
     drop(f, f->pidfd);
-    f->pidfd = f->log = -1;
+    if (f->runtime >= 0) close(f->runtime);
+    f->runtime = f->pidfd = f->log = -1;
     f->child = 0;
     f->fresh = false;
     f->step = IDLE;
@@ -484,6 +486,8 @@ static bool choose_profile(const struct firefox *f, char exe[PATH_MAX], char pat
         nightly = strstr(override, "nightly") != NULL || strstr(override, "/gecko/") != NULL;
     } else {
         if (snprintf(exe, PATH_MAX, "%s/gecko/current/firefox", f->data) >= PATH_MAX) return false;
+#if !defined(__x86_64__)
+        // The private Nightly installer currently targets Linux x86-64.
         if (access(exe, X_OK)) {
             if (!access("/usr/bin/firefox-nightly", X_OK))
                 strcpy(exe, "/usr/bin/firefox-nightly");
@@ -495,6 +499,7 @@ static bool choose_profile(const struct firefox *f, char exe[PATH_MAX], char pat
                        access("/usr/bin/firefox", X_OK) ? "/usr/bin/firefox-esr" : "/usr/bin/firefox");
             }
         }
+#endif
     }
     struct stat st;
     if (access(exe, X_OK) || stat(exe, &st) || !S_ISREG(st.st_mode) ||
@@ -613,6 +618,21 @@ static bool spawn(struct firefox *f) {
     if (f->preparing) return true;
     if (!f->login && *f->region) strcpy(f->market, f->region);
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, p)) return false;
+    // Pin the release behind "current" until this child exits. A later
+    // update may change the symlink but must not prune a playing browser.
+    const char *override = getenv("PEAR_FIREFOX");
+    if ((!override || !*override) && !strncmp(exe, f->data, strlen(f->data))) {
+        char resolved[PATH_MAX];
+        if (!realpath(exe, resolved) || (f->runtime = open(resolved, O_RDONLY | O_CLOEXEC)) < 0 ||
+            flock(f->runtime, LOCK_SH | LOCK_NB)) {
+            if (f->runtime >= 0) close(f->runtime);
+            f->runtime = -1;
+            close(p[0]);
+            close(p[1]);
+            return false;
+        }
+        strcpy(exe, resolved);
+    }
     struct clone_args options = {
         .flags = CLONE_PIDFD, .pidfd = (uintptr_t)&f->pidfd, .exit_signal = SIGCHLD};
     struct ring *ring = f->ring;
@@ -652,6 +672,8 @@ static bool spawn(struct firefox *f) {
     }
     drop(f, p[1]);
     if (child < 0) {
+        if (f->runtime >= 0) close(f->runtime);
+        f->runtime = -1;
         drop(f, p[0]);
         return false;
     }
@@ -1668,7 +1690,7 @@ struct firefox *firefox_new(struct ring *ring, const char *data_root, const char
     }
     f->storage = storage;
     f->ring = ring;
-    f->pidfd = f->log = f->fd = -1;
+    f->pidfd = f->log = f->fd = f->runtime = -1;
     strcpy(f->data, data_root);
     strcpy(f->market, country(market) ? market : "us");
     f->volume = .7;

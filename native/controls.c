@@ -51,6 +51,7 @@ static void close_menu(struct app *a) {
     a->controls->paste_page = PAGES;
     if (a->controls->sheet == CLOUD_LIST) a->controls->cloud_count = 0;
     a->controls->sheet = HIDDEN;
+    a->controls->sign_in_after_install = false;
     a->controls->editing = a->typing = false;
     a->dirty = true;
 }
@@ -413,6 +414,7 @@ void open_menu(struct app *a, enum sheet type) {
     if (type != HIDDEN) a->mini = false;
     if (c->sheet == CLOUD_LIST || (c->sheet == CLOUD_CONFIRM && type != CLOUD_CONFIRM))
         c->cloud_count = 0;
+    if (type != GECKO_PANEL) c->sign_in_after_install = false;
     c->sheet = type;
     c->editing = a->typing = false;
     c->count = c->cursor = c->top = 0;

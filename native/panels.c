@@ -273,12 +273,14 @@ void panel_menu(struct app *a, enum sheet page) {
                 break;
             }
             COPY(c->hint, *gecko_status(a) ? gecko_status(a) :
-                 "Sign-in needs Firefox. Install it here or use system Firefox.");
-            if (gecko_busy(a))
+                 "Pear uses its own Firefox Nightly for Apple Music.");
+            if (gecko_busy(a)) {
+                if (c->sign_in_after_install)
+                    button(a, ICON_USER, "Apple sign-in will open when ready", TEXT_ONLY, 0);
                 button(a, ICON_CLOSE, "Cancel installation", GECKO_CANCEL, 0);
-            else {
-                button(a, ICON_DOWNLOAD, "Install Firefox Nightly for Pear", GECKO_INSTALL, 0);
-                button(a, ICON_USER, "Retry with system Firefox", APPLY_PREF, PR_SIGN_IN);
+            } else {
+                button(a, ICON_USER, "Install Nightly and sign in", APPLY_PREF, PR_SIGN_IN);
+                button(a, ICON_DOWNLOAD, "Install only", GECKO_INSTALL, 0);
             }
             break;
         }
@@ -296,9 +298,8 @@ void panel_menu(struct app *a, enum sheet page) {
         else if (!a->offline)
             button(a, ICON_DOWNLOAD, *build ? "Check and update Nightly" : "Install Firefox Nightly",
                    GECKO_INSTALL, 0);
-        option(a, ICON_TIMER, "Monthly updates",
-               gecko_managed(a) ? "Managed by systemd" : toggle(gecko_monthly(a)),
-               gecko_managed(a) ? TEXT_ONLY : GECKO_SCHEDULE, 0);
+        option(a, ICON_TIMER, "Automatic updates", gecko_automatic(a) ? "Every 30 minutes" : "Off",
+               GECKO_SCHEDULE, 0);
         break;
     }
     case LAN_CHOOSE: {
@@ -691,7 +692,7 @@ void panel_choose(struct app *a, const struct choice *choice, enum sheet origin,
         open_menu(a, GECKO_PANEL);
         break;
     case GECKO_SCHEDULE:
-        gecko_schedule(a, !gecko_monthly(a));
+        gecko_schedule(a, !gecko_automatic(a));
         open_menu(a, GECKO_PANEL);
         break;
     case GECKO_EARLY:

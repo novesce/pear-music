@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: novesce/avernella-packaging
-          ref: 9d588e7a9c9c8bc2af153ce228a052d51563910e
+          ref: 5f5a43234b78fd7270ffee79175ee2dd2225c5fc
           path: packaging
           persist-credentials: false
       - name: Build and verify the Debian package on ubuntu-latest

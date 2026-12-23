@@ -26,8 +26,8 @@
 #define SUFFIX ".en-US.linux-x86_64.tar.xz"
 #define PRIMARY "14F26682D0916CDD81E37B6D61B7B526D98F0353"
 #define SIGNER "827E658608679618CD349F93678E455D76767AA3"
-#define SCHEDULE ".native-monthly"
-#define TIMER "systemd/user/timers.target.wants/pear-music-gecko-update.timer"
+#define DISABLED ".no-auto-update"
+#define CHECK_MS (30u * 60u * 1000u)
 
 enum phase { PROGRESS, ERROR, CURRENT, INSTALL };
 struct update {
@@ -38,7 +38,7 @@ struct gecko {
     int root, stage, lock, fd;
     pid_t pid;
     char build[15], tmp[48], message[160];
-    bool managed, monthly, success;
+    bool automatic, success, armed;
 };
 
 static int directory(int parent, const char *name, bool create) {
@@ -114,7 +114,9 @@ static bool installed(int root, char id[15]) {
     if (strncmp(relative, "releases/", 9) || !valid_build(relative + 9)) return false;
     int dir = directory(root, relative, false);
     if (dir < 0) return false;
-    bool ok = read_build(dir, id) && !strcmp(id, relative + 9);
+    // Older installations could be updated in place by Nightly itself.
+    // Use the actual newer build as the rollback floor, never a lower one.
+    bool ok = read_build(dir, id) && strcmp(id, relative + 9) >= 0;
     close(dir);
     if (!ok) *id = 0;
     return ok;
@@ -148,20 +150,22 @@ static bool archive_name(const char *index, char name[96], char version[16]) {
     }
     return false;
 }
-static bool same_build(const char *id, const char *version) {
+// 1 for current, 0 for an available update, -1 for untrusted or missing metadata.
+static int up_to_date(const char *id, const char *version) {
     char text[16385];
-    if (!contents(AT_FDCWD, "metadata", text, sizeof text)) return false;
+    if (!contents(AT_FDCWD, "metadata", text, sizeof text)) return -1;
     json_t *json = json_loads(text, JSON_REJECT_DUPLICATES, NULL);
     const char *keys[] = {"buildid", "moz_app_name", "moz_update_channel", "moz_pkg_platform",
                           "moz_app_version"};
     const char *expected[] = {id, "firefox", "nightly", "linux-x86_64", version};
-    bool ok = json_is_object(json);
+    bool ok = json_is_object(json), current = false;
     for (size_t i = 0; ok && i < LEN(keys); ++i) {
         const char *s = json_string_value(json_object_get(json, keys[i]));
-        ok = s && !strcmp(s, expected[i]);
+        ok = s && (i == 0 ? valid_build(s) : !strcmp(s, expected[i]));
+        if (ok && !i) current = strcmp(s, id) <= 0;
     }
     json_decref(json);
-    return ok;
+    return ok ? current : -1;
 }
 // Pin both Mozilla fingerprints from GeckoInstaller.cs. Ignoring KEYEXPIRED
 // for unrelated historic subkeys does not permit an expired signing key.
@@ -273,6 +277,32 @@ static void report(enum phase phase, const char *text) {
     COPY(event.message, text);
     if (send(3, &event, sizeof event, MSG_NOSIGNAL) != sizeof event) _exit(1);
 }
+static void prune_old(const char *existing);
+
+// Pear owns updates for its private copy only. Prevent Nightly from
+// rewriting the live files behind the versioned symlink.
+static bool manage_build(const char *existing) {
+    char next[15];
+    int dir = directory(AT_FDCWD, "firefox", false);
+    if (dir < 0) return false;
+    int policy = directory(dir, "distribution", true);
+    bool ok = read_build(dir, next) && policy >= 0;
+    if (ok) {
+        static const char json[] = "{\"policies\":{\"DisableAppUpdate\":true}}\n";
+        int fd = openat(policy, "policies.json", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        ok = fd >= 0 && write(fd, json, sizeof json - 1) == sizeof json - 1;
+        if (fd >= 0) close(fd);
+    }
+    if (policy >= 0) close(policy);
+    if (ok) {
+        int fd = openat(dir, ".pear-managed", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        ok = fd >= 0;
+        if (fd >= 0) close(fd);
+    }
+    close(dir);
+    if (ok && *existing && strcmp(next, existing) > 0) prune_old(existing);
+    return ok;
+}
 static void worker(const char *existing) {
     struct area mem = area_new(MIB + 1, false);
     char name[96], version[16], key[120];
@@ -285,7 +315,12 @@ static void worker(const char *existing) {
     }
     if (*existing) {
         snprintf(key, sizeof key, "%.*s.json", (int)strlen(name) - 7, name);
-        if (fetch_file(key, "metadata", 16384) && same_build(existing, version)) {
+        int current = fetch_file(key, "metadata", 16384) ? up_to_date(existing, version) : -1;
+        if (current < 0) {
+            report(ERROR, "Could not check Nightly. Keeping the installed browser.");
+            return;
+        }
+        if (current) {
             report(CURRENT, "Private Firefox Nightly is already current.");
             return;
         }
@@ -306,10 +341,12 @@ static void worker(const char *existing) {
 #define GPG                                                                                             \
     "/usr/bin/gpg", "--batch", "--no-options", "--homedir", home, "--no-autostart",                     \
         "--no-auto-key-retrieve", "--no-tty"
-    char *import[] = {GPG, "--import", "KEY", NULL};
-    char *verify[] = {GPG, "--status-fd=1", "--verify", "signature", "nightly.tar.xz", NULL};
+    // A local, read-only keyring needs no agent socket, even on long XDG paths.
+    char *decode[] = {GPG, "--output", "mozilla.gpg", "--dearmor", "KEY", NULL};
+    char *verify[] = {GPG, "--no-default-keyring", "--keyring", "./mozilla.gpg", "--status-fd=1",
+                      "--verify", "signature", "nightly.tar.xz", NULL};
 #undef GPG
-    if (!command(import, NULL, 0) || !command(verify, mem.base, 65536) || !valid_signature(mem.base)) {
+    if (!command(decode, NULL, 0) || !command(verify, mem.base, 65536) || !valid_signature(mem.base)) {
         report(ERROR, "Mozilla signature check failed. The existing runtime was left intact.");
         return;
     }
@@ -321,7 +358,11 @@ static void worker(const char *existing) {
         report(ERROR, "Could not extract Firefox. Check tar, xz and disk space.");
         return;
     }
-    report(INSTALL, "Private Firefox Nightly is ready. Restart Pear when convenient.");
+    if (!manage_build(existing)) {
+        report(ERROR, "The verified runtime could not be installed. Your current build is unchanged.");
+        return;
+    }
+    report(INSTALL, "Private Firefox Nightly is ready for the next browser session.");
 }
 
 // The parent holds the advisory lock and publishes only after the verifier
@@ -345,8 +386,46 @@ static void clear_stage(int fd, int depth) {
     }
     closedir(dir);
 }
+// A Nightly tree is several hundred MB. Keep the current build as a
+// fallback, plus any older browser still locked by a player. Only collect
+// versioned trees created by this updater, never profiles or legacy files.
+static void prune_old(const char *existing) {
+    int releases = directory(AT_FDCWD, "../releases", false);
+    if (releases < 0) return;
+    DIR *list = fdopendir(releases);
+    if (!list) {
+        close(releases);
+        return;
+    }
+    struct dirent *item;
+    while ((item = readdir(list))) {
+        const char *name = item->d_name;
+        if (!valid_build(name) || strcmp(name, existing) >= 0) continue;
+        int dir = directory(releases, name, false);
+        if (dir < 0) continue;
+        char id[15];
+        struct stat marker;
+        int exe = openat(dir, "firefox", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (exe >= 0 && !flock(exe, LOCK_EX | LOCK_NB) &&
+            !fstatat(dir, ".pear-managed", &marker, AT_SYMLINK_NOFOLLOW) && S_ISREG(marker.st_mode) &&
+            read_build(dir, id) && !strcmp(id, name)) {
+            clear_stage(dir, 32);
+            unlinkat(releases, name, AT_REMOVEDIR);
+        } else {
+            close(dir);
+        }
+        if (exe >= 0) close(exe);
+    }
+    closedir(list);
+}
 static void cleanup(struct gecko *g) {
-    if (g->stage >= 0) clear_stage(g->stage, 32);
+    if (g->stage >= 0) {
+        // Btrfs can cap readdir at the last entry present when the fd was
+        // opened. The worker populated this directory after prepare().
+        int populated = directory(g->stage, ".", false);
+        close(g->stage);
+        if (populated >= 0) clear_stage(populated, 32);
+    }
     if (*g->tmp && g->root >= 0) unlinkat(g->root, g->tmp, AT_REMOVEDIR);
     if (g->root >= 0) close(g->root);
     if (g->lock >= 0) close(g->lock);
@@ -411,74 +490,58 @@ const char *gecko_status(const struct app *a) {
 bool gecko_busy(const struct app *a) {
     return a->gecko && a->gecko->pid > 0;
 }
-bool gecko_monthly(const struct app *a) {
-    return a->gecko && (a->gecko->managed || a->gecko->monthly);
-}
-bool gecko_managed(const struct app *a) {
-    return a->gecko && a->gecko->managed;
+bool gecko_automatic(const struct app *a) {
+    return a->gecko && a->gecko->automatic;
 }
 
-// Respect the desktop client's existing user timer without editing or
-// enabling any units. A native-only opt-in checks on first online launch
-// each month and records the month only after successful verification.
-static bool timer_enabled(void) {
-    const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
-    char path[PATH_MAX];
-    int n = config && *config == '/' ? snprintf(path, sizeof path, "%s/" TIMER, config)
-            : home && *home == '/'   ? snprintf(path, sizeof path, "%s/.config/" TIMER, home)
-                                     : -1;
-    return n > 0 && n < PATH_MAX && !access(path, F_OK);
-}
-static bool month(char value[8]) {
-    time_t t = time(NULL);
-    struct tm date;
-    return localtime_r(&t, &date) && strftime(value, 8, "%Y%m", &date) == 6;
-}
-static bool stamp(int root) {
-    char date[8], name[48];
-    uint64_t random;
-    if (!month(date) || getrandom(&random, sizeof random, 0) != sizeof random) return false;
-    snprintf(name, sizeof name, ".month-%016llx", (unsigned long long)random);
-    int fd = openat(root, name, O_CREAT | O_WRONLY | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return false;
-    bool ok = write(fd, date, 6) == 6 && !fsync(fd);
-    close(fd);
-    if (ok && !renameat(root, name, root, SCHEDULE)) return true;
-    unlinkat(root, name, 0);
-    return false;
+// Startup covers missed releases while Pear was closed. The one-shot timer
+// also covers sessions that stay open for days, without a polling thread.
+static void auto_check(struct app *a) {
+    struct gecko *g = a->gecko;
+    const char *override = getenv("PEAR_FIREFOX");
+    if (!a->ring || !g->automatic || a->offline || a->guest || (override && *override)) return;
+    if (!g->armed) g->armed = ring_timeout(a->ring, CHECK_MS, GECKO_CHECK, false);
+    if (!gecko_busy(a)) gecko_install(a);
 }
 bool gecko_schedule(struct app *a, bool enable) {
     struct gecko *g = a->gecko;
-    if (!g || a->guest || gecko_busy(a)) return false;
-    if ((g->managed = timer_enabled()))
-        return status(a, "An existing systemd user timer manages these updates.");
-    if (enable && !*g->build) return status(a, "Install private Firefox Nightly first.");
-    int root = open_root(a, false);
-    if (root < 0) return false;
-    bool ok = enable ? stamp(root) : (!unlinkat(root, SCHEDULE, 0) || errno == ENOENT);
+    if (!g || a->guest) return false;
+    int root = open_root(a, true);
+    if (root < 0) return status(a, "Could not open the private browser folder.");
+    bool ok;
+    if (enable) {
+        ok = !unlinkat(root, DISABLED, 0) || errno == ENOENT;
+    } else {
+        int fd = openat(root, DISABLED, O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+        ok = fd >= 0;
+        if (ok) close(fd);
+    }
     close(root);
-    if (!ok) return status(a, "Could not save the monthly update setting.");
-    g->monthly = enable;
-    status(a, enable ? "Update on the first online launch of each month." : "Monthly updates disabled.");
+    if (!ok) return status(a, "Could not save automatic update settings.");
+    g->automatic = enable;
+    if (enable) {
+        auto_check(a);
+    } else {
+        if (g->armed) ring_unwatch(a->ring, GECKO_CHECK);
+        g->armed = false;
+        status(a, "Automatic Nightly updates disabled.");
+    }
     return true;
 }
 bool gecko_open(struct app *a) {
-    if (a->guest) return true;
-    if (a->gecko) return true;
+    if (a->guest || a->gecko) return true;
     struct gecko *g = take(&a->storage, sizeof *g);
     if (!g) return false;
     a->gecko = g;
-    *g = (struct gecko){.root = -1, .stage = -1, .lock = -1, .fd = -1, .managed = timer_enabled()};
+    *g = (struct gecko){.root = -1, .stage = -1, .lock = -1, .fd = -1, .automatic = true};
     int root = open_root(a, false);
-    if (root < 0) return true;
-    char last[8], date[8];
-    installed(root, g->build);
-    g->monthly = contents(root, SCHEDULE, last, sizeof last) && strlen(last) == 6 &&
-                 strspn(last, "0123456789") == 6;
-    close(root);
-    if (a->ring && !a->offline && !g->managed && g->monthly && *g->build && month(date) &&
-        strcmp(last, date) < 0)
-        gecko_install(a);
+    if (root >= 0) {
+        installed(root, g->build);
+        struct stat st;
+        g->automatic = fstatat(root, DISABLED, &st, AT_SYMLINK_NOFOLLOW) && errno == ENOENT;
+        close(root);
+    }
+    auto_check(a);
     return true;
 }
 static void finish(struct app *a, enum phase phase, const char *text, bool cancel) {
@@ -504,7 +567,6 @@ static void finish(struct app *a, enum phase phase, const char *text, bool cance
         if (phase == CURRENT) text = "Private Firefox Nightly is already current.";
     }
     g->success = phase == CURRENT || phase == INSTALL;
-    if (g->success && g->monthly && !g->managed) stamp(g->root);
     cleanup(g);
     status(a, text);
 }
@@ -512,6 +574,7 @@ void gecko_cancel(struct app *a) {
     finish(a, ERROR, "Firefox update cancelled.", true);
 }
 void gecko_close(struct app *a) {
+    if (a->gecko && a->gecko->armed) ring_unwatch(a->ring, GECKO_CHECK);
     gecko_cancel(a);
     a->gecko = NULL;
 }
@@ -560,6 +623,11 @@ bool gecko_install(struct app *a) {
     return true;
 }
 bool gecko_event(struct app *a, uint64_t tag, int result, bool more) {
+    if (tag == GECKO_CHECK && a->gecko && a->gecko->armed) {
+        a->gecko->armed = false;
+        if (result == -ETIME) auto_check(a);
+        return gecko_busy(a);
+    }
     if (!gecko_busy(a)) return false;
     if (tag == GECKO_LIMIT) {
         finish(a, ERROR, "Firefox update timed out.", true);
@@ -581,7 +649,6 @@ bool gecko_event(struct app *a, uint64_t tag, int result, bool more) {
     return true;
 }
 int gecko_cli(bool scheduled) {
-    if (scheduled && !timer_enabled()) return 0;
     struct area mem = area_new(sizeof(struct app) + MIB, false);
     struct app *a = take(&mem, sizeof *a);
     if (!a) {
@@ -591,7 +658,7 @@ int gecko_cli(bool scheduled) {
     int code = 1;
     a->storage = mem;
     if (!data_dirs(a) || !restrict_self() || !gecko_open(a)) goto out;
-    if (scheduled && !*gecko_build(a)) {
+    if (scheduled && (!gecko_automatic(a) || !*gecko_build(a))) {
         code = 0;
         goto out;
     }

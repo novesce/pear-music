@@ -11,6 +11,7 @@
 #include "studio.h"
 #include "sing.h"
 #include "firefox.h"
+#include "gecko.h"
 #include "page_cache.h"
 #include "scroll.h"
 #include "lyrics.h"
@@ -1117,6 +1118,9 @@ void preferences_action(struct app *a, int id) {
             // Recheck on every attempt so an install can be used without a restart.
             char profile[PATH_MAX];
             if (!firefox_profile(a->ff, profile)) {
+                const char *override = getenv("PEAR_FIREFOX");
+                c->sign_in_after_install = (!override || !*override) &&
+                                           (gecko_busy(a) || gecko_install(a));
                 open_menu(a, GECKO_PANEL);
                 return;
             }

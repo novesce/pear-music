@@ -1865,8 +1865,14 @@ static void event(struct app *a, uint64_t tag, int res, bool more) {
             if (request == CIDER_REQUEST_MINI) command(a, CMD_MINI);
         }
     } else if (tag >= GECKO_START && tag < GECKO_END) {
-        if (gecko_event(a, tag, res, more) && a->controls->sheet == GECKO_PANEL)
-            open_menu(a, GECKO_PANEL);
+        if (gecko_event(a, tag, res, more) && a->controls->sheet == GECKO_PANEL) {
+            // Only a sign-in click may open a browser. Closing the panel
+            // withdraws that intent, even if the download finishes later.
+            bool login = a->controls->sign_in_after_install && !gecko_busy(a) && *gecko_build(a);
+            if (!gecko_busy(a)) a->controls->sign_in_after_install = false;
+            open_menu(a, login ? HIDDEN : GECKO_PANEL);
+            if (login) preferences_action(a, PR_SIGN_IN);
+        }
     } else if (tag >= CAST_START && tag < CAST_END) {
         if (cast_event(a, tag, res, more) &&
             (a->controls->sheet == CAST_PANEL || a->controls->sheet == AUDIO_OUTPUTS))

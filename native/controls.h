@@ -165,7 +165,7 @@ struct library_location {
 struct controls {
     enum sheet sheet;
     char title[200], input[8193], hint[220];
-    bool editing, adding;
+    bool editing, adding, sign_in_after_install;
     struct choice items[CMD_COUNT + 15 * 12 + 85];
     int count, top, cursor, shown;
     struct song target;
