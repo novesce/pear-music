@@ -114,7 +114,7 @@ static void pref_offset(struct app *a, int x, int y, int width) {
 }
 static int layout_height(const struct app *a) {
     bool no_round = a->controls->view.docked_player || a->controls->view.cider_player_layout == 1;
-    return (no_round ? 518 : 558) + 120;
+    return no_round ? 598 : 638;
 }
 static void pref_layout(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
@@ -139,21 +139,20 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     pref_switch(a, x, y + 40, w, "Large page titles", !p->small_titles, PR_TITLES);
     pref_choice(a, x, y + 80, w, "Play and Shuffle", places, 2, p->header_right, PR_HEADER_BELOW);
     pref_switch(a, x, y + 120, w, "Icons in menus", !p->plain_menus, PR_MENU_ICONS);
-    pref_switch(a, x, y + 160, w, "Accent color from artwork", p->adaptive, PR_ADAPTIVE);
-    pref_switch(a, x, y + 200, w, "Compact sidebar", p->compact_side, PR_COMPACT_SIDE);
-    pref_switch(a, x, y + 240, w, "Window controls on the left", p->controls_left, PR_CONTROLS_LEFT);
-    pref_switch(a, x, y + 280, w, "Show audio quality in the player", p->show_quality, PR_QUALITY);
-    pref_switch(a, x, y + 320, w, "Playlist artwork in the sidebar", !p->plain_playlists, PR_PLAYLIST_ART);
+    pref_switch(a, x, y + 160, w, "Compact sidebar", p->compact_side, PR_COMPACT_SIDE);
+    pref_switch(a, x, y + 200, w, "Window controls on the left", p->controls_left, PR_CONTROLS_LEFT);
+    pref_switch(a, x, y + 240, w, "Show audio quality in the player", p->show_quality, PR_QUALITY);
+    pref_switch(a, x, y + 280, w, "Playlist artwork in the sidebar", !p->plain_playlists, PR_PLAYLIST_ART);
     // Two rows that open a list: the page Pear opens at, and the sidebar's items.
-    text(a, x, y + 365, w - 200, 15, WHITE, "Open at startup", false);
+    text(a, x, y + 325, w - 200, 15, WHITE, "Open at startup", false);
     int cw = 170;
-    pref_link(a, x + w - cw, y + 360, cw - 6, ICON_COMPASS, start_names[clamp(p->start_page, 0, START_COUNT - 1)],
+    pref_link(a, x + w - cw, y + 320, cw - 6, ICON_COMPASS, start_names[clamp(p->start_page, 0, START_COUNT - 1)],
               OPEN_PANEL, START_PICK);
-    text(a, x, y + 405, w - 200, 15, WHITE, "Sidebar items", false);
+    text(a, x, y + 365, w - 200, 15, WHITE, "Sidebar items", false);
     char shown[32];
     int on = 8 - __builtin_popcount(p->hidden_places & 255);
     snprintf(shown, sizeof shown, "%d of 8 shown", on);
-    pref_link(a, x + w - cw, y + 400, cw - 6, ICON_LIST, shown, OPEN_PANEL, SIDEBAR_ITEMS);
+    pref_link(a, x + w - cw, y + 360, cw - 6, ICON_LIST, shown, OPEN_PANEL, SIDEBAR_ITEMS);
 }
 enum { LYRICS_CARD = 1104, ACCESS_CARD = 262 };
 static void pref_song_offset(struct app *a, int x, int y, int width) {
@@ -256,7 +255,7 @@ static void pref_connections(struct app *a, int x, int y, int w) {
 static int appearance_height(struct app *a) {
     struct preferences *p = &a->controls->view;
     int fine_h = p->fine ? 196 + (p->glass_pro ? 514 : 0) : 0;
-    return 238 + (a->glass ? 176 + fine_h : 0) + (p->translucent ? 75 : 0) + 465;
+    return PREF_GLASS_Y + (a->glass ? 176 + fine_h : 0) + (p->translucent ? 75 : 0) + 457;
 }
 static void pref_appearance(struct app *a, int x, int y, int w) {
     struct controls *c = a->controls;
@@ -293,10 +292,11 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     text_tab(a, field + 8, y + 150, fieldw - 12, 13, WHITE, hex, false);
     if (w >= 404) icon(a, x + w - 16, y + 145, 17, ICON_CHECK, WHITE);
     reg(a, field, y + 124, x + w - field, 42, OPEN_PANEL, CUSTOM_COLOR);
-    text(a, x, y + 198, w - 120, 14, WHITE, "Window and text colors", false);
-    pref_link(a, x + w - 109, y + 193, 109, ICON_SETTINGS, "Customize", PREF_ACTION, PR_COLORS);
-    box(a, x, y + 221, w, 1, 0, FAINT);
-    y += 246;
+    pref_switch(a, x, y + 189, w, "Accent color from artwork", p->adaptive, PR_ADAPTIVE);
+    text(a, x, y + 238, w - 120, 14, WHITE, "Window and text colors", false);
+    pref_link(a, x + w - 109, y + 233, 109, ICON_SETTINGS, "Customize", PREF_ACTION, PR_COLORS);
+    box(a, x, y + 261, w, 1, 0, FAINT);
+    y += PREF_GLASS_Y;
     pref_switch(a, x, y, w, "Liquid Ass", a->glass != 0, PR_GLASS);
     if (a->glass) {
         pref_tabs(a, x, y + 42, w, glass_styles, 5, a->glass == 1 ? 0 : a->glass - 2, PR_LOOK + 2);
@@ -585,7 +585,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
     p->maximum = clamp(length + inset - view, p->anchors[PS_COUNT - 1], length);
     if (p->start_glass) {
         // --glass starts at the switch, once the real window size is known.
-        p->scroll = p->anchors[PS_APPEARANCE] + 214;
+        p->scroll = p->anchors[PS_APPEARANCE] + PREF_GLASS_Y - 32;
         p->start_glass = false;
     }
     p->scroll = clamp(p->scroll, 0, p->maximum);

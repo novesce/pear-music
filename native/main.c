@@ -2370,7 +2370,22 @@ static bool check_preferences(struct app *a) {
             preferences_action(a, PR_JUMP + i);
             if (p->scroll != p->anchors[i]) return false;
         }
-        p->scroll = p->anchors[PS_APPEARANCE] + 312;
+        // Check the order and the hit areas, even on a short viewport.
+        p->scroll = p->anchors[PS_APPEARANCE] + 100;
+        compose(a);
+        struct hit swatch = {0}, artwork = {0}, colors = {0};
+        for (int i = 0; i < a->nhits; ++i) {
+            struct hit b = a->hits[i];
+            if (b.action != PREF_ACTION) continue;
+            if (b.data == PR_COLOR) swatch = b;
+            if (b.data == PR_ADAPTIVE) artwork = b;
+            if (b.data == PR_COLORS) colors = b;
+        }
+        if (!swatch.h || !artwork.h || !colors.h ||
+            swatch.y + swatch.h > artwork.y || artwork.y + artwork.h > colors.y)
+            return false;
+        // Bring the four glass sliders into view relative to the switch.
+        p->scroll = p->anchors[PS_APPEARANCE] + PREF_GLASS_Y + 66;
         compose(a);
         if (!check_contents(a)) return false;
         int found = 0;
