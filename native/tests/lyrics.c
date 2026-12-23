@@ -156,6 +156,14 @@ static void word_timing(const char *dir)
     assert(strstr(lyrics_credit(&a), "Written by Ada Pear, Bo Quince"));
     assert(lyrics_ripple(&a, 0, 2) && lyrics_end(&a, 0) == 3.7 && lyrics_time(&a, 1) == 4.5);
     assert(lyrics_words(&a, 0, true, &w) == 2 && w[0].ms == 2900 && w[1].end == 3600);
+    assert(!unlink(ttml));
+    put(ttml, "<tt itunes:timing='Word'><body><div><p begin='3' end='5'>"
+              "<span begin='2.9'>One</span> <span begin='4.1'>more</span>"
+              "</p></div></body></tt>");
+    assert(lyrics_load(&a, ttml));
+    pump(LRC_READ);
+    assert(lyrics_words(&a, 0, false, &w) == 2);
+    assert(lyrics_time(&a, 0) == 2.9 && w[0].end == 4100 && w[1].end == 5000);
     assert(lyrics_load(&a, lrc));
     pump(LRC_READ);
     assert(lyrics_count(&a) == 2 && !strcmp(lyrics_text(&a, 0), "Soft blue hum"));
@@ -192,12 +200,19 @@ static void word_timing(const char *dir)
                "<span begin=\"46.016\" end=\"46.036\">may)</span></p></div></body></tt>");
     assert(lyrics_load(&a, bttml));
     pump(LRC_READ);
+    assert(!*lyrics_background(&a, 0) && lyrics_words(&a, 0, false, &w) == 7);
+    a.controls = &controls;
+    controls.view.cider_parens_bg = true;
+    assert(lyrics_load(&a, bttml));
+    pump(LRC_READ);
     assert(lyrics_count(&a) == 1);
     assert(!strcmp(lyrics_text(&a, 0), "I'll stay weekday"));
     assert(!strcmp(lyrics_background(&a, 0), "Come what may"));
     assert(lyrics_words(&a, 0, false, &w) == 4 && !w[3].space);
     assert(lyrics_words(&a, 0, true, &w) == 3 && w[0].ms == 45475 && w[0].at == 0 && w[0].len == 4 &&
            w[2].at == 10 && w[2].len == 3);
+    controls.view.cider_parens_bg = false;
+    a.controls = NULL;
     assert(!unlink(bttml));
 
     // A parenthesis without word timing belongs to the original line.

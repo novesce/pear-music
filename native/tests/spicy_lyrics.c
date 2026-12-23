@@ -107,6 +107,11 @@ static void test_clock_sync(void) {
     double pp = sl_clock_progress(&c, 1, 60000.0, 5000.0, 180000.0, -250.0, 1.0, false, false);
     assert(approx(pp, 60250.0, 1e-6));
 
+    // A duplicate on the next poll keeps its local timestamp.
+    sl_clock_sample(&c, 1, 60000, 5010, NAN, false);
+    sl_clock_sample(&c, 1, 60000, 5026, NAN, true);
+    assert(c.sync_at_ms == 5010);
+    sl_clock_sample(&c, 1, 60000, 5040, NAN, false);
     // The first resumed report can repeat the paused position after a long silence.
     sl_clock_sample(&c, 1, 60000, 35000, NAN, true);
     double resumed = sl_clock_progress(&c, 1, 60000, 35000, 180000, 0, 1, true, false);
@@ -363,7 +368,41 @@ static void test_bloom_and_scroll(void) {
     assert(ds.group_opacity < 0.1);
 }
 
+static void test_vocal_boundaries(void) {
+    struct sl_motion m = {0};
+    assert(sl_motion_sample(&m, false, 100, 160, 160, 130, .008).fill == .5);
+    assert(sl_motion_sample(&m, false, 100, 160, 160, 160, .008).fill == 1);
+    assert(fabs(sl_motion_sample(NULL, true, 100, 160, 500, 130, 0).fill - sqrt(.5)) < 1e-9);
+    struct sl_scroll_line v[] = {{.start_ms = 10, .end_ms = 80}, {.start_ms = 30, .end_ms = 50}};
+    assert(sl_blur_focus(v, 2, 40, -1) == 1);
+    assert(sl_blur_focus(v, 2, 60, -1) == 0);
+    assert(sl_blur_focus(v, 2, 90, -1) == -1);
+    assert(sl_background_open(SL_SUNG, SL_ACTIVE, false, true));
+    assert(sl_background_open(SL_SUNG, SL_SUNG, true, false));
+    assert(!sl_background_open(SL_SUNG, SL_SUNG, true, true));
+}
+
+static void test_static_scroll(void) {
+    struct sl_scroll_controller sc;
+    sl_scroll_reset(&sc);
+    assert(sl_static_scroll(&sc, 300, 600, 200, 1200, 0, true) == 300);
+    sl_scroll_user_wheel(&sc, 700, 10);
+    assert(sl_static_scroll(&sc, 300, 600, 200, 1210, 10, true) == 600);
+    assert(sc.scroll_to_active_dir == -1);
+    sl_scroll_user_wheel(&sc, -50, 20);
+    assert(sl_static_scroll(&sc, 300, 600, 200, 1220, 20, true) == 550);
+    assert(sl_static_scroll(&sc, 300, 600, 200, 1220, 2000, true) == 550);
+    sl_scroll_resume(&sc, 2000);
+    assert(sl_static_scroll(&sc, 300, 600, 200, 1220, 2010, true) < 550);
+    assert(sl_static_scroll(&sc, 100, 600, 200, 7000, 2020, true) == 100);
+    sl_scroll_user_wheel(&sc, 200, 2040);
+    assert(sl_static_scroll(&sc, 0, 600, 200, 7000, 2040, false) == 300);
+    assert(sl_static_scroll(&sc, 0, 600, 200, 7000, 5000, false) == 300);
+}
+
 int main(void) {
+    test_vocal_boundaries();
+    test_static_scroll();
     test_spring();
     test_splines_and_bezier();
     test_clock_sync();

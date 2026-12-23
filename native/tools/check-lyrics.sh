@@ -23,13 +23,13 @@ if [[ -z $file ]]; then
 XML
 fi
 # Independent XML reader. Only numeric timings go to the reference.
-python3 - "$file" "${3:-0}" > "$out/times" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$file" "${3:-0}" > "$out/times" <<'PY'
 import json, sys, xml.etree.ElementTree as ET
 def seconds(value):
     total = 0
     for part in value.removesuffix('s').split(':'):
         total = total * 60 + float(part)
-    return round(total, 3)
+    return total
 root = ET.parse(sys.argv[1])
 lines = []
 for p in root.findall('.//{*}body//{*}p'):
@@ -42,7 +42,13 @@ if not 1 <= len(lines) <= 512:
 duration = int(sys.argv[2]) or round(lines[-1]['EndTime'] * 1000) + 1000
 if not round(lines[-1]['EndTime'] * 1000) <= duration <= 900000:
     sys.exit("Provide a duration in ms covering the last line, up to 15 minutes")
-print(json.dumps(dict(lines=lines, duration=duration)))
+import os
+trace = []
+if os.getenv("PEAR_LYRICS_MPV") == "1":
+    from tools.lyrics_clock import capture
+    trace = capture(duration)
+    print(f"Captured {len(trace)} mpv positions with pause, resume and two seeks", file=sys.stderr)
+print(json.dumps(dict(lines=lines, duration=duration, trace=trace)))
 PY
 cc -O3 -std=c11 -I. -c spicy_lyrics.c -o "$out/clock.o"
 nvcc -O3 -arch=native -I. tools/lyrics_compare.cu "$out/clock.o" -o "$out/compare"

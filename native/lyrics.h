@@ -37,8 +37,11 @@ const char *lyrics_romanized(const struct app *, int index, bool background);
 int lyrics_romanized_words(const struct app *, int index, bool background, const struct lyric_word **);
 const char *lyrics_translation(const struct app *, int index);
 enum lyric_mode lyrics_mode(const struct app *);
+double lyrics_render_ms(const struct app *, int ms); // preserve clock-form TTML rounding
 double lyrics_end(const struct app *, int index);              // seconds, -1 if unknown
 bool lyrics_opposite(const struct app *, int index);           // sung by the second voice of a duet
+const char *lyrics_provider(const struct app *);
+const char *lyrics_writers(const struct app *);
 const char *lyrics_credit(const struct app *);                 // source and songwriters, or ""
 int lyrics_count(const struct app *);
 // Changes whenever the displayed lines are rebuilt. Zero if none belong to the current song.

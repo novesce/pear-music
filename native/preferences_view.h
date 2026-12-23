@@ -47,14 +47,22 @@ static void pref_slider(struct app *a, int x, int y, int width, const char *titl
                 (id >= PR_OPT_REFRACT && id <= PR_OPT_ANGLE);
     int start = x + (wide ? 139 : 113), len = width - (start - x) - 61;
     int min = id == PR_OPACITY ? 55 : id == PR_SCROLL_SPEED ? SCROLL_MIN : 0;
-    int pos = (amount - min) * len / (100 - min);
+    int max = 100;
+    if (id == PR_TEXT_PERCENT) min = 60, max = 200;
+    if (id == PR_LEAD_TIME) max = 800;
+    if (id == PR_FRAME_LIMIT) min = 15, max = 240;
+    int pos = (clamp(amount, min, max) - min) * len / (max - min);
     char label[16];
-    if (id == PR_OPT_ANGLE)
+    if (id == PR_LEAD_TIME)
+        snprintf(label, sizeof label, "%d ms", amount);
+    else if (id == PR_FRAME_LIMIT)
+        snprintf(label, sizeof label, "%d", amount);
+    else if (id == PR_OPT_ANGLE)
         snprintf(label, sizeof label, "%d°", (amount * 36 + 5) / 10);
     else
         snprintf(label, sizeof label, "%d%%", amount);
     text(a, x, y + 5, start - x - 9, 14, WHITE, title, false);
-    text_tab(a, x + width - 39, y + 5, 42, 13, GRAY, label, false);
+    text_tab(a, x + width - 49, y + 5, 52, 13, GRAY, label, false);
     box(a, start, y - 1, len, 2, 0, RULE_STRONG);
     box(a, start, y - 1, pos, 2, 0, LIME);
     box(a, start + pos - 3, y - 7, 6, 14, 1, a->glass ? 0xffffffffu : LIME);
@@ -154,7 +162,7 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     snprintf(shown, sizeof shown, "%d of 8 shown", on);
     pref_link(a, x + w - cw, y + 360, cw - 6, ICON_LIST, shown, OPEN_PANEL, SIDEBAR_ITEMS);
 }
-enum { LYRICS_CARD = 1104, ACCESS_CARD = 262 };
+enum { LYRICS_CARD = 1384, ACCESS_CARD = 262 };
 static void pref_song_offset(struct app *a, int x, int y, int width) {
     int ms = song_offset_ms(a), end = x + width;
     char value[32] = "Same as global";
@@ -176,7 +184,7 @@ static void pref_song_offset(struct app *a, int x, int y, int width) {
 }
 static void pref_lyrics(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
-    static const char *const sizes[] = {"Small", "Default", "Large", "Largest"};
+    static const char *const pins[] = {"Off", "Source", "All"};
     static const char *const styles[] = {"Spring", "Bloom"};
     static const char *const romans[] = {"Off", "Under line", "Replace"};
     x += 21;
@@ -186,12 +194,12 @@ static void pref_lyrics(struct app *a, int x, int y, int w) {
     pref_song_offset(a, x, y + 150, w);
     pref_choice(a, x, y + 190, w, "Style", styles, 2, clamp(p->lyric_style, 0, 1), PR_STYLE);
     pref_choice(a, x, y + 230, w, "Romanization", romans, 3, clamp(p->roman_display, 0, 2), PR_ROMAN);
-    pref_choice(a, x, y + 270, w, "Text size", sizes, 4, p->lyric_size, PR_LYRIC_SIZE);
+    pref_slider(a, x, y + 270, w, "Text size", p->lyric_percent, PR_TEXT_PERCENT);
     pref_switch(a, x, y + 310, w, "Find lyrics online, Apple Music first", !p->no_auto_lyrics, PR_AUTO_LYRICS);
     pref_switch(a, x, y + 350, w, "Soften lines away from the singer", !p->sharp_lyrics, PR_SOFT_LYRICS);
     pref_switch(a, x, y + 390, w, "Fade away previous lines", p->drop_sung, PR_SUNG);
     pref_switch(a, x, y + 430, w, "Keep overlapping lines visible", p->keep_overlap, PR_KEEP_OVERLAP);
-    pref_switch(a, x, y + 470, w, "Background vocal pop-out", !p->no_bg_pop, PR_BG_POP);
+    pref_switch(a, x, y + 470, w, "Background vocal pop-out in Bloom", !p->no_bg_pop, PR_BG_POP);
     pref_switch(a, x, y + 510, w, "Show line times on hover", !p->no_times, PR_TIMES);
     pref_switch(a, x, y + 550, w, "Highlight on hover", !p->no_hover_box, PR_HOVER_BOX);
     pref_switch(a, x, y + 590, w, "Hide lyrics when a song has none", p->hide_empty, PR_HIDE_EMPTY);
@@ -200,25 +208,23 @@ static void pref_lyrics(struct app *a, int x, int y, int w) {
     pref_slider(a, x, y + 710, w, "Word lift", p->lyric_lift, PR_LYRIC_LIFT);
     // Spicy Lyrics' own options, with its defaults.
     static const char *const joins[] = {"Off", "All", "Even", "Held"};
-    static const char *const early[] = {"Off", "0.25 s", "0.5 s", "1 s"};
-    static const char *const rates[] = {"Off", "30", "60", "120"};
     pref_choice(a, x, y + 750, w, "Join split words", joins, 4, clamp(p->join_words, 0, 3), PR_JOIN);
     pref_switch(a, x, y + 790, w, "Keep syllable pace", p->syllable_pace, PR_SYLLABLE_PACE);
     pref_switch(a, x, y + 830, w, "Duet lines lean apart", !p->no_duet_inset, PR_DUET_INSET);
     pref_switch(a, x, y + 870, w, "Smooth scrolling", p->smooth_scroll, PR_SMOOTH_SCROLL);
-    int lead = 0;
-    for (int i = 1; i < 4; i++)
-        if (p->early_scroll && p->early_ms == early_choices[i]) lead = i;
-    if (p->early_scroll && !lead) lead = 1;
-    pref_choice(a, x, y + 910, w, "Early scroll", early, 4, lead, PR_EARLY_MS);
-    pref_switch(a, x, y + 950, w, "Seek a little early on a line click", !p->no_seek_fade, PR_SEEK_FADE);
-    int rate = 0;
-    for (int i = 1; i < 4; i++)
-        if (p->fps_cap == fps_choices[i]) rate = i;
-    pref_choice(a, x, y + 990, w, "Limit frame rate", rates, 4, rate, PR_FPS_CAP);
+    pref_switch(a, x, y + 910, w, "Early scroll", p->early_scroll, PR_EARLY_SCROLL);
+    pref_slider(a, x, y + 950, w, "Scroll lead", p->early_ms, PR_LEAD_TIME);
+    pref_switch(a, x, y + 990, w, "Seek a little early on a line click", !p->no_seek_fade, PR_SEEK_FADE);
+    pref_switch(a, x, y + 1030, w, "Show return to active line", !p->hide_return, PR_ACTIVE_BUTTON);
+    pref_switch(a, x, y + 1070, w, "Auto-scroll untimed lyrics at an even pace", p->static_scroll, PR_STATIC_SCROLL);
+    pref_switch(a, x, y + 1110, w, "Align credits with the last singer", p->follow_credit, PR_FOLLOW_CREDIT);
+    pref_choice(a, x, y + 1150, w, "Pin credits", pins, 3, p->pin_credit, PR_PIN_CREDIT);
+    pref_switch(a, x, y + 1190, w, "Limit frame rate", p->fps_cap != 0, PR_FRAME_TOGGLE);
+    pref_slider(a, x, y + 1230, w, "FPS cap", p->fps_limit, PR_FRAME_LIMIT);
+    pref_switch(a, x, y + 1270, w, "Wider line spacing in Spring", !p->tight_spring, PR_SPRING_SPACING);
     int half = (w - 12) / 2;
-    pref_link(a, x + 6, y + 1040, half - 12, ICON_RELOAD, "Reload lyrics", PREF_ACTION, PR_RELOAD_LYRICS);
-    pref_link(a, x + half + 18, y + 1040, half - 12, ICON_CLOSE, "Clear cached lyrics", PREF_ACTION, PR_FORGET_LYRICS);
+    pref_link(a, x + 6, y + 1320, half - 12, ICON_RELOAD, "Reload lyrics", PREF_ACTION, PR_RELOAD_LYRICS);
+    pref_link(a, x + half + 18, y + 1320, half - 12, ICON_CLOSE, "Clear cached lyrics", PREF_ACTION, PR_FORGET_LYRICS);
 }
 static void pref_access(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;

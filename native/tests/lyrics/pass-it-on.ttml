@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="en">
+  <head><metadata>
+    <ttm:title>Pass It On (The Printer Song)</ttm:title>
+    <ttm:agent xml:id="v1" type="person"/>
+    <ttm:agent xml:id="v2" type="person"/>
+    <iTunesMetadata><songwriters><songwriter>Pear Music</songwriter></songwriters></iTunesMetadata>
+  </metadata></head>
+  <body><div>
+    <p begin="00:04.000" end="00:07.000" itunes:key="L1" ttm:agent="v1"><span begin="4" end="4.250">Rich</span><span begin="4.25" end="4.5">ard</span> <span begin="4.5" end="4.78">Stall</span><span begin="4.78" end="5.1">man</span> <span begin="5.1" end="5.5">climbs</span> <span begin="5.5" end="5.75">the</span> <span begin="5.75" end="7">stairs</span></p>
+    <p begin="00:07.000" end="00:10.000" itunes:key="L2" ttm:agent="v1"><span begin="7" end="7.35">Red</span> <span begin="7.35">light</span> <span begin="7.8" end="8">on</span> <span begin="8" end="8.36">the</span> <span begin="8.36" end="8.91">print</span><span begin="8.91" end="9.08">er</span> <span begin="9.08" end="10">there</span></p>
+    <p begin="10.1" end="13" itunes:key="L3" ttm:agent="v2"><span begin="10.1" end="10.45">One</span> <span begin="10.45" end="11.12">sheet</span> <span begin="11.12" end="11.5">caught</span> <span begin="11.5" end="11.67">in</span> <span begin="11.67" end="11.9">the</span> <span begin="11.9" end="13">teeth</span></p>
+    <p begin="12.5" end="16" itunes:key="L4" ttm:agent="v1"><span begin="12.5" end="12.86">Who</span> <span begin="12.86" end="13.12">can</span> <span begin="13.12" end="13.5">read</span> <span begin="13.5" end="13.75">the</span> <span begin="13.75" end="14.3">code</span> <span begin="14.3" end="14.95">be</span><span begin="14.95" end="16">neath?</span><span ttm:role="x-bg"><span begin="12.35" end="12.94">(Who</span> <span begin="12.94" end="13.4">can</span> <span begin="13.4" end="16.4">read?)</span></span></p>
+    <p begin="17" end="20" itunes:key="L5" ttm:agent="v2"><span begin="17" end="17.24">Tick,</span> <span begin="17.24" end="17.49">tick,</span> <span begin="17.49" end="17.55">a</span> <span begin="17.55" end="18.2">key</span> <span begin="18.2" end="18.54">turns</span> <span begin="18.54" end="20">slow</span></p>
+    <p begin="26" end="29" itunes:key="L6" ttm:agent="v1"><span begin="26" end="26.35">Run</span> <span begin="26.35" end="26.5">it,</span> <span begin="26.5" end="26.77">read</span> <span begin="26.77" end="27">it,</span> <span begin="27" end="27.4">change</span> <span begin="27.4" end="27.59">it,</span> <span begin="27.59" end="28.51">pass</span> <span begin="28.51" end="28.79">it</span> <span begin="28.79" end="29">on</span></p>
+    <p begin="29.1" end="33" itunes:key="L7" ttm:agent="v1"><span begin="29.1" end="29.3">A</span> <span begin="29.3" end="29.7">lit</span><span begin="29.7" end="30">tle</span> <span begin="30" end="30.6">patch</span> <span begin="30.6" end="31">can</span> <span begin="31" end="31.3">be</span> <span begin="31.3" end="31.42">a</span> <span begin="31.42" end="33">song</span><span ttm:role="x-bg"><span begin="31" end="31.75">(Pass</span> <span begin="31.75" end="32">it</span> <span begin="32" end="33">on)</span></span></p>
+    <p begin="33" end="36.5" itunes:key="L8" ttm:agent="v2"><span begin="33" end="33.8">Free</span><span begin="33.8" end="35">dom</span> <span begin="35" end="35.3">in</span> <span begin="35.3" end="35.45">a</span> <span begin="35.45" end="36.5">file</span></p>
+    <p begin="36" end="42" itunes:key="L9" ttm:agent="v1"><span begin="36" end="36.25">The</span> <span begin="36.25" end="36.75">hall</span> <span begin="36.75" end="37.12">fills</span> <span begin="37.12" end="37.53">up</span> <span begin="37.53" end="37.87">with</span> <span begin="37.87" end="38.5">pa</span><span begin="38.5" end="38.86">per</span> <span begin="38.86" end="42">snow</span></p>
+    <p begin="42" end="46.5" itunes:key="L10" ttm:agent="v2"><span begin="42" end="42.8">Pass</span> <span begin="42.8" end="43">it</span> <span begin="43" end="44.8">on</span> <span begin="44.8" end="45.2">(pass</span> <span begin="45.2" end="45.5">it</span> <span begin="45.5" end="46.5">on)</span></p>
+  </div></body>
+</tt>

@@ -1,28 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Replay the original TypeScript from a pinned checkout without a browser,
 // a Spotify session, npm packages or network requests. Input is numeric only.
-import {execFileSync} from "node:child_process";
+import {part, source} from "./spicy_source.mjs";
 import {readFileSync} from "node:fs";
 import {stripTypeScriptTypes} from "node:module";
 import {runInNewContext} from "node:vm";
 
 const [repo, style] = process.argv.slice(2);
-const rev = "710ce3fdce6954acb14423b613cbd900e567ecf8";
-function source(file) {
-    return execFileSync("git", ["--no-replace-objects", "-C", repo, "show", rev + ":src/utils/" + file + ".ts"],
-                        {encoding: "utf8"});
-}
-function part(src, from, until) {
-    const i = src.indexOf(from), j = src.indexOf(until, i + from.length);
-    if (i < 0 || j < 0) throw Error("Missing upstream block " + from);
-    return src.slice(i, j);
-}
 const clock = source("Gets/GetProgress");
 const anim = source("Lyrics/Animator/Lyrics/LyricsAnimator");
 const apply = source("Lyrics/Applyer/Synced/Line");
 const target = source("Scrolling/ScrollTarget");
 const blocks = [
     part(clock, "interface SyncedPosition", "export const requestPositionSync"),
+    "function poll(startedAt, position) {",
+    "const SpotifyPlatform = { PlayerAPI: { _contextPlayer: {getPositionState: () => Promise.resolve({position})} } };",
+    part(clock, "const getLocalPosition = () =>", "const getNonLocalPosition = () =>"),
+    "return getLocalPosition(); }",
     part(clock, "export default function GetProgress", "export function _DEPRECATED"),
     part(source("Lyrics/Animator/Shared"), "const timeOffset", "const DurationTimeOffset"),
     part(anim, "function getElementState", "let lastAnimateFrameTime"),
@@ -36,7 +30,7 @@ const blocks = [
     part(anim, "const ProcessedPosition = position +", "const refreshedSimple"),
     "return ProcessedPosition; }",
     "({lineEnd, ConvertTime, getLyricsBetweenShow, getElementState, getProgressPercentage, processTime,",
-    "PickScrollLineIndex, GetProgress, anchor(p) {syncedPosition = p;}})"
+    "PickScrollLineIndex, GetProgress, poll, anchor(p) {syncedPosition = p;}})"
 ];
 let now, playing, id, offset;
 const input = JSON.parse(readFileSync(0, "utf8"));
@@ -62,11 +56,11 @@ input.lines.forEach((line, index, arr) => {
 console.log(duration, lines.length);
 for (const line of lines) console.log(line.StartTime, line.EndTime, +!!line.DotLine);
 let batch = "";
-function frame(t, sampled, pos, running, delay) {
+function frame(t, sampled, pos, running, delay, anchorTime = sampled) {
     now = t;
     playing = running;
     offset = delay;
-    ref.anchor({StartedSyncAt: sampled, Position: pos, TrackUri: id});
+    ref.anchor({StartedSyncAt: anchorTime, Position: pos, TrackUri: id});
     const ms = ref.GetProgress(), processed = ref.processTime(ms);
     const active = lines.findIndex(l => ref.getElementState(processed, l.StartTime, l.EndTime) === "Active");
     const line = lines[active];
@@ -97,6 +91,18 @@ for (let i = 0; i < 600; ++i) {
     const pause = i >= 120 && i < 250;
     const pos = i >= 450 ? 800 + (i-450)*10 : i >= 350 ? duration-1200+(i-350)*10 :
         i >= 120 ? 1200+Math.max(0,i-250)*10 : i*10 + (i%4)*3;
-    frame(t,t,pos,!pause,i < 100 ? 250 : i < 300 ? 0 : -150);
+    now = t;
+    playing = !pause;
+    const held = await ref.poll(t, pos);
+    frame(t, t, pos, playing, i < 100 ? 250 : i < 300 ? 0 : -150, held.StartedSyncAt);
+}
+id = 302;
+for (const [at, position, running] of input.trace ?? []) {
+    // Real players report the same position over several polls. Let the
+    // original local-source logic decide when to keep the old anchor.
+    now = at;
+    playing = running;
+    const held = await ref.poll(at, position);
+    for (const dt of [0, 8]) frame(at + dt, at, position, running, 0, held.StartedSyncAt);
 }
 process.stdout.write(batch);

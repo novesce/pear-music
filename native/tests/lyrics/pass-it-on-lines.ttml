@@ -1,0 +1,14 @@
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line" xml:lang="en">
+  <body><div>
+    <p begin="4.000" end="7.000">Richard Stallman climbs the stairs</p>
+    <p begin="7.000" end="10.000">Red light on the printer there</p>
+    <p begin="10.100" end="12.500">One sheet caught in the teeth</p>
+    <p begin="12.500" end="16.000">Who can read the code beneath?</p>
+    <p begin="17.000" end="20.000">Tick, tick, a key turns slow</p>
+    <p begin="26.000" end="29.000">Run it, read it, change it, pass it on</p>
+    <p begin="29.100" end="33.000">A little patch can be a song</p>
+    <p begin="33.000" end="36.000">Freedom in a file</p>
+    <p begin="36.000" end="42.000">The hall fills up with paper snow</p>
+    <p begin="42.000" end="46.500">Pass it on (pass it on)</p>
+  </div></body>
+</tt>

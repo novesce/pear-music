@@ -177,8 +177,11 @@ void preferences_defaults(struct app *a) {
     p->saved_look = 2;
     p->can_blend = true;
     p->player_round = 74;
-    p->lyric_glow = p->lyric_lift = 50;
+    p->lyric_glow = p->lyric_lift = 100;
     p->lyric_size = 1;
+    p->lyric_percent = 100;
+    p->keep_overlap = true;
+    p->fps_limit = 60;
     p->lyric_style = SL_STYLE_SPRING;
     p->backdrop = 50;
     p->remember = true;
@@ -283,15 +286,32 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->hidden_places = (unsigned)number(j, "hiddenSidebarItems", 0, 255, 0);
     p->hidden_widgets = (unsigned)number(j, "hiddenWidgets", 0, 15, 0);
     p->sidebar_collapsed = (unsigned)number(j, "collapsedSidebarSections", 0, 7, 0);
-    p->lyric_glow = number(j, "lyricGlow", 0, 100, 50);
-    p->lyric_lift = number(j, "lyricLift", 0, 100, 50);
+    // Old versions used 50 for the unscaled motion. Preserve that strength
+    // when reading a saved theme, including the explicit zero setting.
+    bool legacy_motion = !json_is_true(json_object_get(j, "lyricMotionPercent"));
+    p->lyric_glow = number(j, "lyricGlow", 0, 100, 100);
+    p->lyric_lift = number(j, "lyricLift", 0, 100, 100);
+    if (legacy_motion) {
+        p->lyric_glow = clamp(p->lyric_glow * 2, 0, 100);
+        p->lyric_lift = clamp(p->lyric_lift * 2, 0, 100);
+    }
     p->player_round = number(j, "playerRoundness", 0, 100, 74);
     p->small_titles = json_is_false(json_object_get(j, "largeTitles"));
     p->header_right = json_is_true(json_object_get(j, "headerActionsRight"));
     p->plain_menus = json_is_false(json_object_get(j, "menuIcons"));
     p->adaptive = json_is_true(json_object_get(j, "adaptiveAccent"));
     p->lyric_size = number(j, "lyricSize", 0, 3, 1);
-    p->drop_sung = json_is_false(json_object_get(j, "keepSungLyrics"));
+    static const int legacy_size[] = {85, 100, 118, 136};
+    p->lyric_percent = number(j, "lyricsSize", 60, 200, legacy_size[p->lyric_size]);
+    p->drop_sung = json_object_get(j, "keepSungLyrics") ? json_is_false(json_object_get(j, "keepSungLyrics")) :
+                   json_is_true(json_object_get(j, "minimalLyricsMode"));
+    p->tight_spring = json_is_false(json_object_get(j, "springLineSpacing"));
+    p->hide_return = json_is_false(json_object_get(j, "showScrollToActive"));
+    p->follow_credit = json_is_true(json_object_get(j, "creditsFollowLastLine"));
+    const char *pin = json_string_value(json_object_get(j, "pinnedCredits"));
+    p->pin_credit = !pin ? 0 : !strcmp(pin, "full") ? 2 : !strcmp(pin, "noWriters");
+    const char *pace = json_string_value(json_object_get(j, "staticAutoScroll"));
+    p->static_scroll = pace && (!strcmp(pace, "basic") || !strcmp(pace, "advanced"));
     p->no_times = json_is_false(json_object_get(j, "lyricTimes"));
     p->hide_empty = json_is_true(json_object_get(j, "hideEmptyLyrics"));
     p->backdrop = number(j, "immersiveBrightness", 0, 100, 50);
@@ -302,11 +322,12 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->no_hover_box = json_is_false(json_object_get(j, "lineHoverBackground"));
     p->smooth_scroll = json_is_true(json_object_get(j, "smoothScrolling"));
     p->early_scroll = json_is_true(json_object_get(j, "scrollLeadEnabled"));
-    p->early_ms = number(j, "scrollLeadMs", 50, 1000, 250);
+    p->early_ms = number(j, "scrollLeadMs", 0, 1000, 250);
     p->no_seek_fade = json_is_false(json_object_get(j, "seekFadeCompensation"));
     p->no_duet_inset = json_is_false(json_object_get(j, "duetLinePadding"));
     p->syllable_pace = json_is_true(json_object_get(j, "syllablePace"));
-    p->fps_cap = json_is_true(json_object_get(j, "animationFpsCapEnabled")) ? number(j, "animationFpsCap", 15, 240, 60) : 0;
+    p->fps_limit = number(j, "animationFpsCap", 15, 240, 60);
+    p->fps_cap = json_is_true(json_object_get(j, "animationFpsCapEnabled")) ? p->fps_limit : 0;
     p->join_words = JOIN_OFF;
     for (int i = 0; i < JOIN_COUNT; i++)
         if (json_is_string(json_object_get(j, "syllableMerge")) &&
@@ -322,7 +343,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
         else if (!strcmp(json_string_value(rm), "replace")) p->roman_display = SL_ROMAN_REPLACE;
     }
     p->no_bg_pop = json_is_false(json_object_get(j, "bgVocalPop"));
-    p->keep_overlap = json_is_true(json_object_get(j, "keepOverlappingLines"));
+    p->keep_overlap = !json_is_false(json_object_get(j, "keepOverlappingLines"));
     if (json_object_get(j, "reduceMotion"))
         p->reduce_motion = json_is_true(json_object_get(j, "reduceMotion"));
     firefox_motion_covers(a->ff, p->motion_covers && !p->reduce_motion);
@@ -409,6 +430,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("hiddenSidebarItems", (int)p->hidden_places);
     NUM("hiddenWidgets", (int)p->hidden_widgets);
     NUM("collapsedSidebarSections", (int)p->sidebar_collapsed);
+    FLAG("lyricMotionPercent", true);
     NUM("lyricGlow", p->lyric_glow);
     NUM("lyricLift", p->lyric_lift);
     NUM("playerRoundness", p->player_round);
@@ -417,6 +439,12 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("menuIcons", !p->plain_menus);
     FLAG("adaptiveAccent", p->adaptive);
     NUM("lyricSize", p->lyric_size);
+    NUM("lyricsSize", p->lyric_percent);
+    FLAG("springLineSpacing", !p->tight_spring);
+    FLAG("showScrollToActive", !p->hide_return);
+    FLAG("creditsFollowLastLine", p->follow_credit);
+    json_object_set_new(j, "pinnedCredits", json_string((const char *[]){"off","noWriters","full"}[clamp(p->pin_credit,0,2)]));
+    json_object_set_new(j, "staticAutoScroll", json_string(p->static_scroll ? "basic" : "off"));
     FLAG("keepSungLyrics", !p->drop_sung);
     FLAG("lyricTimes", !p->no_times);
     FLAG("hideEmptyLyrics", p->hide_empty);
@@ -432,7 +460,7 @@ static void snapshot(struct app *a, json_t *j) {
     FLAG("duetLinePadding", !p->no_duet_inset);
     FLAG("syllablePace", p->syllable_pace);
     FLAG("animationFpsCapEnabled", p->fps_cap > 0);
-    NUM("animationFpsCap", p->fps_cap > 0 ? p->fps_cap : 60);
+    NUM("animationFpsCap", p->fps_limit);
     json_object_set_new(j, "syllableMerge", json_string((const char *[]){"off", "full", "steady", "held"}[clamp(p->join_words, 0, JOIN_COUNT - 1)]));
     json_object_set_new(j, "rendererStyle", json_string(p->lyric_style == SL_STYLE_BLOOM ? "bloom" : "spring"));
     json_object_set_new(j, "romanizationDisplay", json_string((const char *[]){"off", "underLine", "replace"}[clamp(p->roman_display, 0, 2)]));
@@ -682,6 +710,16 @@ void preferences_adjust(struct app *a, const struct hit *h, int x, int y) {
     case PR_PLAYER_ROUND:
         p->player_round = n;
         break;
+    case PR_TEXT_PERCENT:
+        p->lyric_percent = 60 + 5 * ((28 * value + span / 2) / span);
+        break;
+    case PR_LEAD_TIME:
+        p->early_ms = 10 * ((80 * value + span / 2) / span);
+        break;
+    case PR_FRAME_LIMIT:
+        p->fps_limit = 15 + 5 * ((45 * value + span / 2) / span);
+        if (p->fps_cap) p->fps_cap = p->fps_limit;
+        break;
     case PR_LYRIC_GLOW:
         p->lyric_glow = n;
         break;
@@ -764,21 +802,11 @@ int start_page(const struct app *a) {
     return p->start_page > 0 && p->start_page < (int)LEN(pages) ? pages[p->start_page] : -1;
 }
 const char *const join_names[JOIN_COUNT] = {"Off", "All words", "Evenly sung words", "Long held words"};
-const int fps_choices[4] = {0, 30, 60, 120}, early_choices[4] = {0, 250, 500, 1000};
 // Spicy Lyrics' options.
 static void spicy_action(struct app *a, int id) {
     struct controls *c = a->controls;
     struct preferences *p = &c->view;
     c->changed = true;
-    if (id >= PR_FPS_CAP && id < PR_FPS_CAP + 4) {
-        p->fps_cap = fps_choices[id - PR_FPS_CAP];
-        return;
-    }
-    if (id >= PR_EARLY_MS && id < PR_EARLY_MS + 4) {
-        p->early_scroll = id > PR_EARLY_MS;
-        if (p->early_scroll) p->early_ms = early_choices[id - PR_EARLY_MS];
-        return;
-    }
     if (id >= PR_JOIN && id < PR_JOIN + JOIN_COUNT) {
         p->join_words = id - PR_JOIN;
         return;
@@ -792,6 +820,14 @@ static void spicy_action(struct app *a, int id) {
         return;
     }
     switch (id) {
+    case PR_SPRING_SPACING: p->tight_spring = !p->tight_spring; break;
+    case PR_STATIC_SCROLL: p->static_scroll = !p->static_scroll; break;
+    case PR_FRAME_TOGGLE: p->fps_cap = p->fps_cap ? 0 : p->fps_limit; break;
+    case PR_ACTIVE_BUTTON: p->hide_return = !p->hide_return; break;
+    case PR_FOLLOW_CREDIT: p->follow_credit = !p->follow_credit; break;
+    case PR_PIN_CREDIT:
+    case PR_PIN_CREDIT + 1:
+    case PR_PIN_CREDIT + 2: p->pin_credit = id - PR_PIN_CREDIT; break;
     case PR_BG_POP:
         p->no_bg_pop = !p->no_bg_pop;
         break;
@@ -1095,6 +1131,7 @@ void preferences_action(struct app *a, int id) {
         case PR_LYRIC_SIZE + 2:
         case PR_LYRIC_SIZE + 3:
             p->lyric_size = id - PR_LYRIC_SIZE;
+            p->lyric_percent = (int[]){85,100,118,136}[p->lyric_size];
             break;
         case PR_SUNG:
             p->drop_sung = !p->drop_sung;

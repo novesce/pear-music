@@ -2808,8 +2808,15 @@ static bool offscreen(struct view *v, bool picture) {
         a->position = atof(at);
         a->controls->view.lyrics = true;
         const char *style = getenv("PEAR_SNAPSHOT_LYRIC_TIMES");
-        if (a->offline && style)
-            a->controls->view.lyric_style = !strcmp(style, "bloom") ? SL_STYLE_BLOOM : SL_STYLE_SPRING;
+        if (a->offline && style) {
+            struct preferences *pv = &a->controls->view;
+            pv->lyric_style = !strcmp(style, "bloom") ? SL_STYLE_BLOOM : SL_STYLE_SPRING;
+            const char *join = getenv("PEAR_SNAPSHOT_JOIN");
+            pv->join_words = join && !strcmp(join, "full") ? JOIN_FULL : join && !strcmp(join, "steady") ?
+                             JOIN_STEADY : join && !strcmp(join, "held") ? JOIN_HELD : JOIN_OFF;
+            pv->syllable_pace = getenv("PEAR_SNAPSHOT_PACE") != NULL;
+            pv->drop_sung = getenv("PEAR_SNAPSHOT_MINIMAL") != NULL;
+        }
         // PEAR_SNAPSHOT_CODEC=mp3 draws the quality label for a local file.
         const char *codec = getenv("PEAR_SNAPSHOT_CODEC");
         if (codec && strlen(codec) < sizeof a->local.codec) {

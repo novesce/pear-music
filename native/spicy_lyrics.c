@@ -283,9 +283,10 @@ void sl_clock_sample(struct sl_clock *c, uint64_t track_key, double position_ms,
         c->run_changes = 0;
     }
 
-    // The first report after resume can have the exact paused position.
-    // Time spent paused must never be extrapolated into the new sample.
-    bool resumed = is_playing && !c->sync_playing;
+    // Hold repeated local samples across normal polls, including the first
+    // frame of a resume. Pear can suspend polling during a long pause.
+    bool resumed = is_playing && !c->sync_playing &&
+                   sampled_wall_ms - c->sync_at_ms > SL_LOCAL_SOURCE_STALL_TIMEOUT_MS;
     c->sync_playing = is_playing;
     if (c->using_fallback && is_playing && isfinite(fallback_pos_ms)) {
         c->has_sync = true;
@@ -734,6 +735,51 @@ const struct sl_spring_curves *sl_get_spring_curves(void) {
     return &sc;
 }
 
+// The envelope follows the authored interval. The spring itself supplies
+// the tail, including for very short final syllables.
+static double follow(struct sl_spring *s, const struct sl_spline *curve, double hz, double damping,
+                     double cap, double start, double end, double ms, double dt) {
+    if (!s) return sl_spring_eval_follow(curve, hz, damping, cap, start, end, ms);
+    if (!s->f) {
+        double rest = sl_spline_at(curve, ms >= end ? 1 : 0);
+        sl_spring_init(s, rest, hz, damping, rest);
+    }
+    double goal = fmin(cap, sl_spline_at(curve, sl_line_fraction(ms, start, end)));
+    sl_spring_set_goal(s, goal, false);
+    return sl_spring_step(s, dt);
+}
+
+struct sl_pose sl_motion_sample(struct sl_motion *m, bool letter, double start, double end,
+                                double word_end, double ms, double dt) {
+    const struct sl_spring_curves *c = sl_get_spring_curves();
+    double fraction = sl_line_fraction(ms, start, end);
+    double scale = follow(m ? &m->scale : NULL, letter ? &c->letter_scale : &c->word_scale,
+                          .88, letter ? .80 : .64, INFINITY, start, end, ms, dt);
+    double y = follow(m ? &m->y : NULL, letter ? &c->letter_y : &c->word_y,
+                      1.45, letter ? .75 : .52, INFINITY, start, end, ms, dt);
+    double glow = follow(m ? &m->glow : NULL, &c->word_glow, 1.18, .56, letter ? 1 : INFINITY,
+                         start, letter ? word_end : end, ms, dt);
+    return (struct sl_pose){scale, letter ? 2 * y : y, fmax(0, glow),
+                            letter ? sin(fraction * (M_PI / 2)) : fraction};
+}
+
+bool sl_motion_awake(const struct sl_motion *m) {
+    return !sl_spring_can_sleep(&m->scale) || !sl_spring_can_sleep(&m->y) || !sl_spring_can_sleep(&m->glow);
+}
+
+bool sl_background_open(int lead, int backing, bool was_open, bool moving) {
+    return lead == SL_ACTIVE || backing == SL_ACTIVE ||
+           (was_open && !moving && lead == SL_SUNG && backing == SL_SUNG);
+}
+
+// The scroll anchor can be pinned to the first singer while the focus for
+// optical falloff follows the last active row. Both singers stay sharp.
+int sl_blur_focus(const struct sl_scroll_line *lines, int count, double ms, int fallback) {
+    for (int i = count - 1; i >= 0; i--)
+        if (sl_state_at(ms, lines[i].start_ms, lines[i].end_ms) == SL_ACTIVE) return i;
+    return fallback;
+}
+
 double sl_spring_eval_follow(const struct sl_spline *sp, double freq, double damp, double cap_goal,
                              double start_ms, double end_ms, double now_ms) {
     double g0 = sl_spline_at(sp, 0.0);
@@ -920,7 +966,7 @@ void sl_bloom_flame(int n, const double *widths_em, double start_ms, double end_
         return;
     }
     double last_at = elapsed - (double)(n - 1) * stagger;
-    if (last_at >= hold_ms + phase && sl_bloom_lift(last_at) >= 1.0) {
+    if (last_at >= hold_ms + phase && sl_bloom_lift(last_at) == 1.0) {
         out->rest = 1;
         out->count = n;
         for (int i = 0; i < n; i++) {
@@ -1195,6 +1241,35 @@ void sl_scroll_resume(struct sl_scroll_controller *sc, double now_ms) {
     sc->last_user_scroll_ms = 0.0;
     sc->user_offset_px = 0.0;
     sc->scroll_to_active_dir = 0;
+}
+
+// Untimed pages use a top offset, not a cue index. Consume wheel deltas
+// once so reversing direction at either end responds immediately.
+double sl_static_scroll(struct sl_scroll_controller *sc, double target, double limit,
+                        double height, double position_ms, double now_ms, bool automatic) {
+    double pos = sc->smooth_spring.p;
+    double dt = sl_clamp(now_ms - sc->last_step_ms, 0, 100);
+    bool snap = !sc->spring_ready || sc->snap_next ||
+                fabs(position_ms - sc->last_position_ms) > SL_DRASTIC_POSITION_MS;
+    sc->spring_ready = true;
+    sc->snap_next = false;
+    sc->last_step_ms = now_ms;
+    sc->last_position_ms = position_ms;
+    target = sl_clamp(target, 0, limit);
+    if (sc->user_scrolling) {
+        pos = sl_clamp(pos + sc->user_offset_px, 0, limit);
+        sc->user_offset_px = 0;
+        bool far = fabs(target - pos) > height * .5;
+        sc->scroll_to_active_dir = automatic && far ? (target < pos ? -1 : 1) : 0;
+        if (automatic && !far && now_ms - sc->last_user_scroll_ms > SL_USER_SCROLL_COOLDOWN_MS)
+            sl_scroll_resume(sc, now_ms);
+    }
+    if (automatic && !sc->user_scrolling) {
+        if (snap || fabs(target - pos) < .1) pos = target;
+        else pos += (target - pos) * -expm1(-dt / 200);
+    }
+    sc->smooth_spring.p = sl_clamp(pos, 0, limit);
+    return sc->smooth_spring.p;
 }
 
 void sl_scroll_cascade_trigger(struct sl_scroll_controller *sc, int anchor_row, int row_count,

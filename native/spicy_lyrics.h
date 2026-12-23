@@ -306,6 +306,15 @@ struct sl_spring_curves {
 };
 
 const struct sl_spring_curves *sl_get_spring_curves(void);
+// Live state is per glyph. A null state evaluates a still frame independently.
+struct sl_motion { struct sl_spring scale, y, glow; };
+struct sl_pose { double scale, lift, glow, fill; };
+struct sl_pose sl_motion_sample(struct sl_motion *motion, bool letter, double start, double end,
+                                double word_end, double ms, double dt);
+bool sl_motion_awake(const struct sl_motion *motion);
+bool sl_background_open(int lead, int backing, bool was_open, bool moving);
+struct sl_scroll_line;
+int sl_blur_focus(const struct sl_scroll_line *lines, int count, double ms, int fallback);
 double sl_spring_eval_follow(const struct sl_spline *sp, double freq, double damp, double cap_goal,
                              double start_ms, double end_ms, double now_ms);
 double sl_spring_line_opacity(enum sl_line_state state, double ms, double start_ms, double end_ms);
@@ -427,6 +436,8 @@ struct sl_scroll_controller {
 
 void sl_scroll_reset(struct sl_scroll_controller *sc);
 void sl_scroll_user_wheel(struct sl_scroll_controller *sc, double delta_px, double now_ms);
+double sl_static_scroll(struct sl_scroll_controller *sc, double target, double limit,
+                        double height, double position_ms, double now_ms, bool automatic);
 void sl_scroll_resume(struct sl_scroll_controller *sc, double now_ms);
 // Trigger a Bloom cascade ripple when base scroll jumps from from_y to to_y.
 void sl_scroll_cascade_trigger(struct sl_scroll_controller *sc, int anchor_row, int row_count,

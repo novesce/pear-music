@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "lyrics.h"
+#include "controls.h"
 #include "romanize.h"
 #include "firefox.h"
 #include "lyric_language.h"
@@ -50,7 +51,7 @@ struct cue {
     bool opposite;
 };
 static const char join[] = "  ·  ";
-struct sheet {
+struct lyric_sheet {
     struct cue lines[MAX_CUES];
     unsigned used, marked;
     int n;
@@ -59,10 +60,15 @@ struct sheet {
     char credit[200];
     char words[MAX_BYTES + 1];
     struct lyric_word marks[MAX_MARKS];
+    // Sparse exceptions to integer milliseconds. Clock-form TTML sums
+    // seconds and minutes before converting to ms. A round trip through
+    // integer ms can flip the comparison on the exact transition frame.
+    unsigned precise_count;
+    double precise[MAX_MARKS];
 };
 struct lyrics {
     struct area arena;
-    struct sheet *sheet, *temp;
+    struct lyric_sheet *sheet, *temp;
     char key[PATH_MAX + 16], next[PATH_MAX], cache[PATH_MAX];
     char input[MAX_BYTES + 1], output[MAX_BYTES + 1];
     bool reading, stale, manual, writing, pending, edited;
@@ -97,7 +103,7 @@ static bool ensure(struct app *a) {
     // Reserve for the largest legal translation group. Only pages used by
     // the loaded song are touched. No allocation on a clock update.
     struct area space =
-        area_new(sizeof(struct lyrics) + 2 * sizeof(struct sheet) + JOIN_BYTES + 256, true);
+        area_new(sizeof(struct lyrics) + 2 * sizeof(struct lyric_sheet) + JOIN_BYTES + 256, true);
     struct lyrics *l = take(&space, sizeof *l);
     if (!l) return false;
     l->sheet = take(&space, sizeof *l->sheet);
@@ -154,9 +160,9 @@ static int clock_at(const char **cursor, char open, char close) {
     return ms;
 }
 static int stamp(const char **cursor) { return clock_at(cursor, '[', ']'); }
-static bool store_words(struct sheet *d, const char *text);
-static void clear(struct sheet *d) {
-    d->n = d->used = d->marked = 0;
+static bool store_words(struct lyric_sheet *d, const char *text);
+static void clear(struct lyric_sheet *d) {
+    d->n = d->used = d->marked = d->precise_count = 0;
     d->untimed = false;
     d->mode = LYRIC_STATIC;
     d->credit[0] = 0;
@@ -173,7 +179,7 @@ static bool close_mark(struct lyric_word *w, const char *text, size_t n) {
     w->len = (unsigned short)(end - at);
     return true;
 }
-static bool keep_marks(struct sheet *d, const struct lyric_word *w, unsigned n, unsigned *first, unsigned *count) {
+static bool keep_marks(struct lyric_sheet *d, const struct lyric_word *w, unsigned n, unsigned *first, unsigned *count) {
     if (n > MAX_MARKS - d->marked) return false;
     memcpy(d->marks + d->marked, w, n * sizeof *w);
     *first = d->marked;
@@ -183,7 +189,7 @@ static bool keep_marks(struct sheet *d, const struct lyric_word *w, unsigned n, 
 }
 // Enhanced LRC times each word or syllable with <mm:ss.xx> before it, and
 // may close the line with a last stamp.
-static bool store_marked(struct sheet *d, struct cue *c, const char *text) {
+static bool store_marked(struct lyric_sheet *d, struct cue *c, const char *text) {
     char clean[LINE_BYTES];
     struct lyric_word w[MAX_WORDS];
     size_t n = 0;
@@ -233,15 +239,15 @@ static bool adjust(const char *s, int *offset) {
     *offset = sign * n;
     return true;
 }
-static bool store_words(struct sheet *d, const char *text) {
+static bool store_words(struct lyric_sheet *d, const char *text) {
     size_t size = strlen(text) + 1;
     if (size > sizeof d->words - d->used || !valid_words(text)) return false;
     memcpy(d->words + d->used, text, size);
     d->used += (unsigned)size;
     return true;
 }
-static void auto_romanize_sheet(struct sheet *d);
-static bool parse(struct sheet *d, char *in, size_t bytes) {
+static void auto_romanize_sheet(struct lyric_sheet *d);
+static bool parse(struct lyric_sheet *d, char *in, size_t bytes) {
     if (!bytes || bytes > MAX_BYTES || !utf8(in, bytes)) return false;
     in[bytes] = 0;
     if (bytes >= 3 && !memcmp(in, "\xef\xbb\xbf", 3)) in += 3;
@@ -283,7 +289,7 @@ static bool parse(struct sheet *d, char *in, size_t bytes) {
     auto_romanize_sheet(d);
     return true;
 }
-static void auto_romanize_sheet(struct sheet *d) {
+static void auto_romanize_sheet(struct lyric_sheet *d) {
     char buf[LINE_BYTES];
     struct lyric_word rw[MAX_WORDS];
     for (int i = 0; i < d->n; i++) {
@@ -315,7 +321,7 @@ static void auto_romanize_sheet(struct sheet *d) {
     }
 }
 // Static lyrics: plain lines without times, shown as they are.
-static bool parse_plain(struct sheet *d, char *in, size_t bytes) {
+static bool parse_plain(struct lyric_sheet *d, char *in, size_t bytes) {
     if (!bytes || bytes > MAX_BYTES || !utf8(in, bytes)) return false;
     in[bytes] = 0;
     clear(d);
@@ -373,10 +379,32 @@ static int ttml_time(const char *v, size_t n) {
     total += part;
     return n && total * 1000 < MAX_TIME ? (int)lround(total * 1000) : -1;
 }
-static int tag_time(const char *tag, const char *end, const char *name) {
+static int tag_time(struct lyric_sheet *d, const char *tag, const char *end, const char *name) {
     const char *v;
     size_t n = attribute(tag, end, name, &v);
-    return n ? ttml_time(v, n) : -1;
+    int ms = n ? ttml_time(v, n) : -1;
+    if (ms >= 60000 && memchr(v, ':', n) && d->precise_count < MAX_MARKS) {
+        double seconds = ms % 60000 / 1000.0 + (ms / 60000 % 60) * 60 + (ms / 3600000) * 3600;
+        if (seconds != ms / 1000.0) d->precise[d->precise_count++] = seconds;
+    }
+    return ms;
+}
+static int time_order(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+double lyrics_render_ms(const struct app *a, int ms) {
+    const struct lyric_sheet *d = a->lyrics->sheet;
+    unsigned lo = 0, hi = d->precise_count;
+    while (lo < hi) {
+        unsigned i = lo + (hi - lo) / 2;
+        double exact = d->precise[i] * 1000.0;
+        long tick = lround(exact);
+        if (tick == ms) return exact;
+        if (tick < ms) lo = i + 1;
+        else hi = i;
+    }
+    return (ms / 1000.0) * 1000.0;
 }
 // Appends decoded XML text with whitespace folded to single spaces.
 static void append_text(char *dst, size_t *n, const char *s, const char *end) {
@@ -545,7 +573,7 @@ static void split_trailing_bg(struct voice *lead, struct voice *bg) {
     strip_bg_parens(bg);
     if (bg->n && bg->text[0] >= 'a' && bg->text[0] <= 'z') bg->text[0] = (char)(bg->text[0] - 'a' + 'A');
 }
-static bool finish_voice(struct sheet *d, struct voice *v, unsigned *offset, unsigned *first, unsigned *count) {
+static bool finish_voice(struct lyric_sheet *d, struct voice *v, unsigned *offset, unsigned *first, unsigned *count) {
     while (v->n && v->text[v->n - 1] == ' ') v->n--;
     v->text[v->n] = 0;
     if (!v->n) return false;
@@ -554,7 +582,7 @@ static bool finish_voice(struct sheet *d, struct voice *v, unsigned *offset, uns
     if (v->count) keep_marks(d, v->w, v->count, first, count);
     return true;
 }
-static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
+static bool parse_ttml(const struct app *a, struct lyric_sheet *d, char *in, size_t bytes) {
     if (!bytes || bytes > MAX_BYTES || !utf8(in, bytes)) return false;
     in[bytes] = 0;
     clear(d);
@@ -686,10 +714,21 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
             } else if (in_p && is_tag(tag, "p")) {
                 in_p = false;
                 struct cue c = {.ms = p_begin};
+                // An open word runs to the next syllable in its own voice.
+                // Resolve it before folding or separating backing vocals.
+                for (int k = 0; k < 4; k++) {
+                    struct voice *v = k < 2 ? &voice[k] : &roman_v[k - 2];
+                    for (unsigned i = 0; i < v->count; ++i) {
+                        struct lyric_word *word = &v->w[i];
+                        int until = i + 1 < v->count ? v->w[i + 1].ms : p_end;
+                        if (word->end < 0) word->end = until >= 0 ? until : word->ms + 300;
+                        if (word->end < word->ms) word->end = word->ms;
+                    }
+                }
                 strip_bg_parens(&voice[1]);
                 // In a line-synced document parentheses are part of the line.
                 // Only separate an implicit backing voice when it has timing.
-                if (voice[0].count && strcasecmp(timing_attr, "Line"))
+                if (a->controls && a->controls->view.cider_parens_bg && voice[0].count && strcasecmp(timing_attr, "Line"))
                     split_trailing_bg(&voice[0], &voice[1]);
                 if (!finish_voice(d, &voice[0], &c.offset, &c.first, &c.count)) {
                     // A line of only background vocals takes the lead.
@@ -706,6 +745,16 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                 COPY(c.key, p_key);
                 if (c.ms < 0 && c.count) c.ms = d->marks[c.first].ms;
                 c.end = p_end > 0 ? p_end : c.count ? d->marks[c.first + c.count - 1].end : 0;
+                // Widen the cue before indexing or inserting rests. A backing
+                // voice may begin before the lead or finish after it.
+                for (int side = 0; side < 2; ++side) {
+                    unsigned first = side ? c.bg_first : c.first, count = side ? c.bg_count : c.count;
+                    for (unsigned j = 0; j < count; j++) {
+                        const struct lyric_word *word = &d->marks[first + j];
+                        if (c.ms < 0 || word->ms < c.ms) c.ms = word->ms;
+                        if (word->end > c.end) c.end = word->end;
+                    }
+                }
                 c.opposite = opposite;
                 if (c.ms < 0) timed_doc = false;
                 if (d->n < MAX_CUES) d->lines[d->n++] = c;
@@ -740,7 +789,7 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
             if (rn == 4 && !strncmp(role, "x-bg", 4)) {
                 head_bg = true;
             } else if (!head_bg && !head_entries[cur_head].is_trans) {
-                int begin = tag_time(tag, e, "begin"), end = tag_time(tag, e, "end");
+                int begin = tag_time(d, tag, e, "begin"), end = tag_time(d, tag, e, "end");
                 struct head_entry *he = &head_entries[cur_head];
                 if (begin >= 0 && he->count < 64) {
                     head_mark = (int)he->count;
@@ -766,8 +815,8 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
             voice[0].n = voice[0].count = voice[1].n = voice[1].count = 0;
             roman_v[0].n = roman_v[0].count = roman_v[1].n = roman_v[1].count = 0;
             trans_v.n = trans_v.count = 0;
-            p_begin = tag_time(tag, e, "begin");
-            p_end = tag_time(tag, e, "end");
+            p_begin = tag_time(d, tag, e, "begin");
+            p_end = tag_time(d, tag, e, "end");
             const char *kv;
             size_t kn = attribute(tag, e, "itunes:key", &kv);
             if (kn && kn < sizeof p_key)
@@ -805,20 +854,20 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
                 r = ROLE_TRANS;
             else if (n == 4 && !strncmp(role, "x-bg", 4))
                 r = ROLE_BG;
-            int begin = tag_time(tag, e, "begin"), end = tag_time(tag, e, "end");
+            int begin = tag_time(d, tag, e, "begin"), end = tag_time(d, tag, e, "end");
             int mark = -1;
             if (r == ROLE_ROMAN) {
                 struct voice *v = &roman_v[bg];
                 if (begin >= 0 && v->count < MAX_WORDS) {
                     mark = (int)v->count;
-                    v->w[mark] = (struct lyric_word){begin, end > begin ? end : begin + 300,
+                    v->w[mark] = (struct lyric_word){begin, end,
                                                       (unsigned short)v->n, 0, false};
                 }
             } else if (r != ROLE_TRANS) {
                 struct voice *v = &voice[bg];
                 if (begin >= 0 && v->count < MAX_WORDS) {
                     mark = (int)v->count;
-                    v->w[mark] = (struct lyric_word){begin, end > begin ? end : begin + 300,
+                    v->w[mark] = (struct lyric_word){begin, end,
                                                       (unsigned short)v->n, 0, false};
                 }
             }
@@ -867,6 +916,7 @@ static bool parse_ttml(struct sheet *d, char *in, size_t bytes) {
     } else {
         d->mode = LYRIC_LINE;
     }
+    qsort(d->precise, d->precise_count, sizeof *d->precise, time_order);
     if (*writers) snprintf(d->credit, sizeof d->credit, "Written by %s", writers);
     auto_romanize_sheet(d);
     return true;
@@ -880,7 +930,7 @@ static void index_lines(struct lyrics *l) {
     // Automatic upgrades and replacement files can also change every line
     // without changing the edit revision or even the number of lines.
     ++l->generation;
-    struct sheet *d = l->sheet;
+    struct lyric_sheet *d = l->sheet;
     qsort(d->lines, d->n, sizeof *d->lines, compare);
     l->groups = 0;
     char *out = l->joined;
@@ -939,7 +989,7 @@ const char *lyrics_translation(const struct app *a, int index) {
 }
 enum lyric_mode lyrics_mode(const struct app *a) {
     if (!a->lyrics || !a->lyrics->groups) return LYRIC_STATIC;
-    const struct sheet *s = a->lyrics->sheet;
+    const struct lyric_sheet *s = a->lyrics->sheet;
     if (s->untimed) return LYRIC_STATIC;
     if (s->mode != LYRIC_STATIC) return s->mode;
     return s->marked ? LYRIC_SYLLABLE : LYRIC_LINE;
@@ -951,6 +1001,12 @@ double lyrics_end(const struct app *a, int index) {
 bool lyrics_opposite(const struct app *a, int index) {
     const struct cue *c = line_cue(a, index);
     return c && c->opposite;
+}
+const char *lyrics_provider(const struct app *a) {
+    return a->lyrics && a->lyrics->groups ? a->lyrics->source : "";
+}
+const char *lyrics_writers(const struct app *a) {
+    return a->lyrics && a->lyrics->groups ? a->lyrics->sheet->credit : "";
 }
 const char *lyrics_credit(const struct app *a) {
     static char credit[256];
@@ -977,10 +1033,10 @@ static bool lrc_path(const char *path) {
     return n > 5 && n < PATH_MAX && (!strcasecmp(path + n - 4, ".lrc") || !strcasecmp(path + n - 5, ".ttml"));
 }
 // TTML starts with markup; LRC with a time or a tag in brackets.
-static bool read_any(struct sheet *d, char *in, size_t bytes) {
+static bool read_any(const struct app *a, struct lyric_sheet *d, char *in, size_t bytes) {
     size_t i = bytes >= 3 && !memcmp(in, "\xef\xbb\xbf", 3) ? 3 : 0;
     while (i < bytes && isspace((unsigned char)in[i])) i++;
-    return i < bytes && in[i] == '<' ? parse_ttml(d, in + i, bytes - i) : parse(d, in, bytes);
+    return i < bytes && in[i] == '<' ? parse_ttml(a, d, in + i, bytes - i) : parse(d, in, bytes);
 }
 static bool schedule(struct app *a, const char *path, bool manual) {
     struct lyrics *l = a->lyrics;
@@ -1189,7 +1245,7 @@ bool lyrics_add(struct app *a, const char *line) {
     if (!*l->key || !isfinite(a->position) || a->position < 0 || a->position * 1000 > MAX_TIME - 1)
         return note(a, "Choose a song and a valid playback position.");
     if (l->reading || l->pending) return note(a, "Wait for lyrics to load first.");
-    struct sheet *d = l->sheet;
+    struct lyric_sheet *d = l->sheet;
     if (d->untimed && d->n) return note(a, "These lyrics have no times. Load timed lyrics to add cues.");
     d->untimed = false;
     unsigned offset = d->used;
@@ -1268,8 +1324,8 @@ void lyrics_event(struct app *a, uint64_t tag, int result) {
             // LyricsPlus words were once kept as Apple's, unchecked: such a
             // copy is dropped and Apple asked again.
             unlink(l->copy);
-        } else if (result > 0 && read_any(l->temp, l->input, (size_t)result)) {
-            struct sheet *old = l->sheet;
+        } else if (result > 0 && read_any(a, l->temp, l->input, (size_t)result)) {
+            struct lyric_sheet *old = l->sheet;
             l->sheet = l->temp;
             l->temp = old;
             index_lines(l);
@@ -1337,8 +1393,8 @@ static void apple_done(void *opaque, json_t *page) {
     size_t n = json_string_length(value);
     if (n && n <= MAX_BYTES) {
         memcpy(l->input, json_string_value(value), n);
-        if (parse_ttml(l->temp, l->input, n)) {
-            struct sheet *old = l->sheet;
+        if (parse_ttml(a, l->temp, l->input, n)) {
+            struct lyric_sheet *old = l->sheet;
             l->sheet = l->temp;
             l->temp = old;
             index_lines(l);
@@ -1470,7 +1526,7 @@ static size_t fold(char *out, size_t cap, const char *s, size_t n) {
     }
     return k;
 }
-static bool agrees(const struct sheet *lines, const struct sheet *words) {
+static bool agrees(const struct lyric_sheet *lines, const struct lyric_sheet *words) {
     char *text = malloc(FOLD_BYTES);
     int *ms = malloc(FOLD_BYTES * sizeof *ms);
     bool ok = false;
@@ -1543,7 +1599,7 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
         bool ok = false;
         if (valid) {
             memcpy(l->input, json_string_value(ttml), bytes);
-            ok = parse_ttml(l->temp, l->input, bytes);
+            ok = parse_ttml(a, l->temp, l->input, bytes);
         }
         bool accept = ok && l->temp->n > 0 &&
                       (!l->sheet->n ||
@@ -1557,7 +1613,7 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
             }
         }
         if (accept) {
-            struct sheet *old = l->sheet;
+            struct lyric_sheet *old = l->sheet;
             l->sheet = l->temp;
             l->temp = old;
             index_lines(l);
@@ -1614,7 +1670,7 @@ void lyrics_received(struct app *a, unsigned version, const unsigned char *data,
         say(a, !len ? "LRCLIB unavailable or no matching song." : "No exact timed lyrics on LRCLIB.");
         return;
     }
-    struct sheet *old = l->sheet;
+    struct lyric_sheet *old = l->sheet;
     l->sheet = l->temp;
     l->temp = old;
     index_lines(l);
@@ -1673,7 +1729,7 @@ bool lyrics_shift(struct app *a, int milliseconds) {
     return changed(a);
 }
 // Moves a cue, its end and its words, sung and romanized, by delta ms.
-static void move_cue(struct sheet *d, struct cue *c, int delta) {
+static void move_cue(struct lyric_sheet *d, struct cue *c, int delta) {
     c->ms += delta;
     if (c->end) c->end += delta;
     const unsigned first[] = {c->first, c->bg_first, c->roman_first, c->roman_bg_first};
@@ -1719,7 +1775,7 @@ bool lyrics_spread(struct app *a, double start, double end) {
     if (!ensure(a)) return false;
     lyrics_track(a);
     struct lyrics *l = a->lyrics;
-    struct sheet *d = l->sheet;
+    struct lyric_sheet *d = l->sheet;
     if (!d->n) return note(a, "Load lyrics first.");
     if (!d->untimed) return note(a, "These lyrics are timed already.");
     if (l->reading || l->pending) return note(a, "Wait for lyrics to load first.");
@@ -1736,7 +1792,7 @@ bool lyrics_spread(struct app *a, double start, double end) {
 }
 
 // Copies text kept at offset + 1 in one sheet into another, 0 for none.
-static unsigned moved_text(struct sheet *dst, const struct sheet *src, unsigned kept) {
+static unsigned moved_text(struct lyric_sheet *dst, const struct lyric_sheet *src, unsigned kept) {
     unsigned at = dst->used;
     return kept && store_words(dst, src->words + kept - 1) ? at + 1 : 0;
 }
@@ -1747,7 +1803,7 @@ static int by_words(const void *left, const void *right) {
 bool lyrics_edit(struct app *a, int index, const char *line) {
     if (!editable(a, index)) return false;
     struct lyrics *l = a->lyrics;
-    struct sheet *src = l->sheet, *dst = l->temp;
+    struct lyric_sheet *src = l->sheet, *dst = l->temp;
     int ms = l->times[index];
     if (!line || !*line || strlen(line) > MAX_BYTES || !utf8(line, strlen(line)))
         return note(a, "Enter valid lyric text.");
@@ -1914,7 +1970,7 @@ int lyrics_lrclib_build_publish_payload(const struct app *a, char *out, size_t c
     if (!s->name[0] || !s->artist[0]) return -1;
     double dur = a->duration > 0 ? a->duration : (double)s->duration;
     if (dur < 1.0 || dur > 86400.0) return -1;
-    const struct sheet *sh = a->lyrics->sheet;
+    const struct lyric_sheet *sh = a->lyrics->sheet;
     char *synced = malloc(MAX_BYTES + 1);
     char *plain = malloc(MAX_BYTES + 1);
     if (!synced || !plain) {
@@ -2218,7 +2274,7 @@ bool lyrics_variation_create(struct app *a, const char *name, const char *langua
         json_decref(root);
         return false;
     }
-    const struct sheet *sh = a->lyrics->sheet;
+    const struct lyric_sheet *sh = a->lyrics->sheet;
     for (int i = 0; i < sh->n; i++) {
         const struct cue *c = &sh->lines[i];
         const char *txt = sh->words + c->offset;
@@ -2284,7 +2340,7 @@ bool lyrics_variation_apply(struct app *a, const char *variation_id) {
         return false;
     }
     struct lyrics *l = a->lyrics;
-    struct sheet *dst = l->temp;
+    struct lyric_sheet *dst = l->temp;
     clear(dst);
     dst->untimed = json_is_true(json_object_get(var, "untimed"));
     dst->mode = dst->untimed ? LYRIC_STATIC : LYRIC_LINE;
@@ -2318,7 +2374,7 @@ bool lyrics_variation_apply(struct app *a, const char *variation_id) {
     }
     json_decref(root);
     if (!dst->n) return false;
-    struct sheet *old = l->sheet;
+    struct lyric_sheet *old = l->sheet;
     l->sheet = dst;
     l->temp = old;
     index_lines(l);
@@ -2635,13 +2691,13 @@ bool lyrics_bundle_import(struct app *a, const char *src_path, char out_variatio
 
     // 2. Otherwise parse as TTML or LRC into temp sheet and snapshot as a variation.
     struct lyrics *l = a->lyrics;
-    struct sheet *tmp = l->temp;
+    struct lyric_sheet *tmp = l->temp;
     bool parsed = false;
-    if (strstr(buf, "<tt")) parsed = parse_ttml(tmp, buf, n);
+    if (strstr(buf, "<tt")) parsed = parse_ttml(a, tmp, buf, n);
     else parsed = parse(tmp, buf, n);
     free(buf);
     if (!parsed || !tmp->n) return false;
-    struct sheet *prev = l->sheet;
+    struct lyric_sheet *prev = l->sheet;
     l->sheet = tmp;
     l->temp = prev;
     bool ok = lyrics_variation_create(a, "Imported file", "und", "override", "import",

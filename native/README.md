@@ -798,6 +798,46 @@ Only numeric timings reach the reference code. This measures agreement
 on the same cues. The original vocal timing and audio device latency
 require a separate listening check.
 
+For live position reports, set `PEAR_LYRICS_MPV=1`. The test launches its
+own mpv with silent audio and null output, then samples playback, pause,
+resume and seeks over a private socket. It never connects to a running player.
+
+### Comparing word timing and motion
+
+[Pass It On](tests/lyrics/pass-it-on.ttml) is an original, synthetic Richard
+Stallman song that exercises split syllables, held notes, a missing end time,
+duet lines, backing vocals, short notes, instrumental gaps and credits.
+The [line](tests/lyrics/pass-it-on-lines.ttml) and
+[untimed](tests/lyrics/pass-it-on-static.ttml) versions exercise simpler
+inputs. There is no recording. These fixtures are safe to publish.
+
+From `native/`, use a local checkout of the same pinned revision as the
+line test. Install the three reference dependencies in its parent directory
+once. For example, with the checkout at `build/sync/upstream`, run
+
+```sh
+npm install --prefix build/sync --ignore-scripts --no-audit --no-fund --no-package-lock \
+    fast-xml-parser@5.11.0 cubic-spline@3.0.3 d3-ease@3.0.1
+tools/check-lyrics-motion.sh build/sync/upstream
+PEAR_LYRICS_MPV=1 tools/check-lyrics.sh build/sync/upstream tests/lyrics/pass-it-on-lines.ttml
+```
+
+The motion script accepts additional local word-timed TTML paths. The Node
+adapter runs the pinned TypeScript parser and selected animator functions
+offline. Only numeric records cross into the C11 comparator. The native
+binary exports its actual layout after wrapping in both views. The suite
+checks 32 combinations per song, then tests overlap, focus, scroll targets
+and background visibility at 120 Hz and around transitions in each default
+style. Untimed TTML is checked for row count and absence of timing. The
+[C tests](tests/spicy_lyrics.c) also cover manual untimed scrolling.
+
+The C driver advances stateful springs in order. CUDA compares the numerical
+output in batches. Set `PEAR_CPU_ONLY=1` on the motion script to compare on
+the CPU. Neither CUDA nor Node is required to display lyrics in Pear.
+See [settings coverage](tools/lyrics-options.md) for host differences,
+including Spotify-only controls. No reference source or private track files
+are bundled.
+
 ### Checking the glass
 
 After building Pear, run `tools/check-glass.sh` from `native/` on a

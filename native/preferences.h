@@ -36,7 +36,7 @@ struct preferences {
     unsigned hidden_places;    // sidebar items turned off, one bit per place
     unsigned hidden_widgets;
     unsigned sidebar_collapsed; // collapsible Cider sidebar sections (bit 0=Apple Music, 1=Library, 2=Playlists)
-    int lyric_glow, lyric_lift; // percent; 50 is the default strength
+    int lyric_glow, lyric_lift; // 100% follows the reference curves
     int anchors[PS_COUNT];     // scroll positions below the pinned contents
     bool drop_sung, no_times, hide_empty, bold, contrast, sharp_lyrics;
     int player_round, lyric_offset, lyric_size, backdrop; // offset in ms, size 0-3
@@ -45,9 +45,11 @@ struct preferences {
     // Spicy Lyrics' options, with its defaults when the file is empty.
     bool no_hover_box, smooth_scroll, early_scroll, no_seek_fade, no_duet_inset, syllable_pace;
     int early_ms, fps_cap, join_words; // ms; 0 for no cap; JOIN_*
-    int lyric_style;   // 0 = Bloom (default), 1 = Spring
+    int lyric_style;   // 0 = Spring (default), 1 = Bloom
     int roman_display; // 0 = Off, 1 = Under each line, 2 = Replace line
     bool no_bg_pop;    // Background vocal pop-out (default on)
+    bool static_scroll, hide_return, follow_credit, tight_spring;
+    int pin_credit, lyric_percent, fps_limit;
     bool keep_overlap; // Keep overlapping lines visible in MinimalLyricsMode
     json_t *song_offsets; // { "<song_key>": offset_ms }
     // Cider parity integrations (PR_CIDER = 970..1099).
@@ -178,24 +180,24 @@ enum {
     PR_SYLLABLE_PACE,
     PR_FORGET_LYRICS,
     PR_RELOAD_LYRICS,
-    PR_FPS_CAP,                       // four choices follow
-    PR_EARLY_MS = PR_FPS_CAP + 4,     // four choices follow, the first Off
-    PR_JOIN = PR_EARLY_MS + 4,        // JOIN_COUNT follow
-    PR_STYLE = PR_JOIN + 4,           // 920: Bloom, Spring (2 choices)
+    PR_SPRING_SPACING,
+    PR_JOIN = 916,                    // JOIN_COUNT follow
+    PR_STYLE = PR_JOIN + 4,           // 920: Spring, Bloom (2 choices)
     PR_ROMAN = PR_STYLE + 2,          // 922: Off, Under line, Replace (3 choices)
     PR_BG_POP = PR_ROMAN + 3,         // 925
     PR_KEEP_OVERLAP,                  // 926
     PR_SONG_EARLIER,                  // 927
     PR_SONG_LATER,                    // 928
     PR_SONG_ON_TIME,                  // 929
-    PR_SPICY_END                      // 930 (must stay <= 940)
+    PR_TEXT_PERCENT, PR_LEAD_TIME, PR_FRAME_LIMIT, PR_FRAME_TOGGLE,
+    PR_STATIC_SCROLL, PR_ACTIVE_BUTTON, PR_FOLLOW_CREDIT, PR_PIN_CREDIT,
+    PR_SPICY_END = PR_PIN_CREDIT + 3
 };
 _Static_assert(PR_SPICY_END <= 940, "Spicy preferences overlap reserved range >= 940");
 int song_offset_ms(const struct app *);
 void song_offset_set(struct app *, int ms);
 enum { JOIN_OFF, JOIN_FULL, JOIN_STEADY, JOIN_HELD, JOIN_COUNT };
 extern const char *const join_names[JOIN_COUNT];
-extern const int fps_choices[4], early_choices[4];
 // Pages Pear can open at startup, in the order Preferences lists them.
 enum { START_DISCOVER, START_TOP, START_LIBRARY, START_FAVORITES, START_HISTORY, START_FILES, START_LAST,
        START_COUNT };
