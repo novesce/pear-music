@@ -408,6 +408,8 @@ void player_resume(struct app *, const struct song *, unsigned seconds);
 void player_action(struct app *, enum action, double);
 double player_gain(const struct app *, double volume);
 void ui_flatten(struct app *, uint32_t *dst, bool bgr, const int32_t *damage);
+// Persistent Wayland XRGB buffers only. Call ui_resize on replacement.
+void ui_flatten_retained(struct app *, uint32_t *dst, const int32_t *damage);
 bool ui_menu_damage(const struct app *, int32_t damage[4]);
 bool auto_lyrics(const struct app *); // Preferences allow automatic LRCLIB lookups // background and overlay into one opaque frame // the slider through the volume curve
 void catalog_prepare_autoplay(struct app *);

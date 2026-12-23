@@ -611,6 +611,7 @@ static void preferences_page(struct app *a, int x, int end, int h) {
         else sections[i].draw(a, x, top, body);
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
+    a->ui->nav = a->ui->nops;
     pref_contents(a, x + width - nav, nav_y, nav, step, cols, active);
     if (!p->maximum) return;
     int thumb = clamp(view * view / (view + p->maximum), 28, view);

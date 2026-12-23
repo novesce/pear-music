@@ -26,13 +26,14 @@ struct pane {
 };
 struct tile {
     uint32_t mask, next;
+    uint64_t revision;
 };
 struct software_glass {
     struct area memory;
     struct image level[LEVELS];
     struct tile *tiles;
     float *light[3];
-    uint64_t generation;
+    uint64_t generation, revision;
     struct glass_material m;
     struct glass_optics o;
     struct pane panes[MAX_PANES];
@@ -384,7 +385,12 @@ static void light_tiles(void *ctx, int first, int last) {
             uint32_t old = t->mask;
             t->mask = t->next;
             t->next = 0;
-            if (!t->mask || (old == t->mask && !(old & job->changed))) continue;
+            if (old == t->mask && !(old & job->changed)) continue;
+            // A tile vacated by the lens also needs its plain backdrop restored.
+            if (!t->mask) {
+                t->revision = g->revision;
+                continue;
+            }
             int x0 = bx * TW, end = min_i(x0 + TW, bg->w), bottom = min_i((by + 1) * TH, bg->h);
             if (!(t->mask & (t->mask - 1))) {
                 unsigned k = __builtin_ctz(t->mask);
@@ -394,10 +400,12 @@ static void light_tiles(void *ctx, int first, int last) {
                 float hx = p->lens.hw - p->inset, hy = p->lens.hh - p->inset;
                 if (x0 >= p->lens.cx - hx && end <= p->lens.cx + hx && by * TH >= p->lens.cy - hy &&
                     bottom <= p->lens.cy + hy) {
+                    t->revision = g->revision;
                     interior(g, p, x0, by * TH, end, bottom);
                     continue;
                 }
             }
+            t->revision = g->revision;
             for (int y = by * TH; y < bottom; y++)
                 for (int x = x0; x < end; x++) {
                     int i = y * bg->w + x;
@@ -408,6 +416,27 @@ static void light_tiles(void *ctx, int first, int last) {
                         g->light[c][i] = sat(under[c]);
                 }
         }
+}
+
+uint64_t glass_revision(const struct software_glass *g) {
+    return g ? g->revision : 0;
+}
+
+void glass_damage(const struct software_glass *g, uint64_t since, glass_damage_fn *mark, void *ctx) {
+    const struct image *bg = g->level;
+    for (int y = 0; y < bg->rows; y++) {
+        const struct tile *tiles = g->tiles + y * bg->cols;
+        int x = 0;
+        while (x < bg->cols) {
+            if (tiles[x].revision <= since) {
+                ++x;
+                continue;
+            }
+            int left = x++;
+            while (x < bg->cols && tiles[x].revision > since) ++x;
+            mark(ctx, left * TW, y * TH, min_i(x * TW, bg->w), min_i((y + 1) * TH, bg->h));
+        }
+    }
 }
 
 void glass_free(struct software_glass *g) {
@@ -466,6 +495,7 @@ struct software_glass *glass_prepare(struct software_glass **cache, const uint32
             if (i >= g->count || memcmp(&g->panes[i].lens, lenses + i, sizeof *lenses)) changed |= 1u << i;
         if (!changed && count == g->count) return g;
     }
+    g->revision++;
     bg->pixels = (uint32_t *)background;
     g->generation = generation;
     g->count = count;
@@ -510,9 +540,9 @@ struct software_glass *glass_prepare(struct software_glass **cache, const uint32
         struct image *im = g->level + n;
         if (!memchr(im->tiles, NEEDED, (size_t)im->cols * im->rows)) continue;
         struct blur_pass job = {im - 1, im, m->spread, n > 3};
-        raster_rows(filter_tiles, &job, im->rows, (size_t)im->w * TH * 4);
+        raster_compute(filter_tiles, &job, im->rows, (size_t)im->w * TH * 4);
     }
-    raster_rows(light_tiles, &job, bg->rows, (size_t)w * TH * 4);
+    raster_compute(light_tiles, &job, bg->rows, (size_t)w * TH * 4);
     return g;
 }
 

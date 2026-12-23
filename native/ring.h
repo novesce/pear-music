@@ -13,6 +13,7 @@ struct ring *ring_open(bool sqpoll);
 void ring_close(struct ring *);
 int ring_pin_ui(struct ring *);
 int ring_pin_worker(struct ring *);
+unsigned ring_worker_cores(const struct ring *);
 int ring_ui_cpu(const struct ring *);
 int ring_sq_cpu(const struct ring *);
 

@@ -8,6 +8,14 @@
 enum { W = 577, H = 349, N = W * H };
 static uint32_t bg[N], overlay[N], fresh[N], cached[N];
 static struct software_glass *live;
+static uint32_t retained[N];
+static bool check_damage;
+static void repaint(void *ctx, int left, int top, int right, int bottom) {
+    int width = *(int *)ctx;
+    assert(left >= 0 && top >= 0 && left < right && right <= width && top < bottom && bottom <= H);
+    for (int y = top; y < bottom; y++)
+        glass_span(live, retained, overlay, bg, (size_t)y * width + left, right - left, true);
+}
 static struct lens lenses[] = {{160, 144, 129, 123, 16, 17, .85f, 1},
                                {320, 85, 105, 38, 28, 12, .97f, .94f},
                                {522, 198, 64, 64, 64, 18, .7f, 1}};
@@ -29,10 +37,18 @@ static void compare(int w, int h, int generation, int count, struct glass_materi
     assert(glass_prepare(&cold, bg, w, h, generation, &m, &optics, lenses, count));
     glass_span(cold, fresh, overlay, bg, 0, w * h, false);
     glass_free(cold);
+    uint64_t before = glass_revision(live);
     assert(glass_prepare(&live, bg, w, h, generation, &m, &optics, lenses, count));
     // Split in the middle of a tile as happens with partial repaints.
     glass_span(live, cached, overlay, bg, 0, 73, true);
     glass_span(live, cached, overlay, bg, 73, w * h - 73, true);
+    // The first pair changes the foreground independently. Thereafter
+    // only lighting changes until the artwork or dimensions change.
+    if (check_damage) {
+        glass_damage(live, before, repaint, &w);
+        assert(!memcmp(retained, cached, (size_t)w * h * sizeof *cached));
+    }
+    memcpy(retained, cached, (size_t)w * h * sizeof *cached);
     int changed = 0;
     for (int i = 0; i < w * h; ++i) {
         uint32_t p = fresh[i];
@@ -54,6 +70,7 @@ int main(void) {
     compare(W, H, 1, 2, m);
     memset(overlay, 0, sizeof overlay);
     compare(W, H, 1, 2, m);
+    check_damage = true;
     lenses[0].cy += 18;
     compare(W, H, 1, 2, m);
     compare(W, H, 1, 3, m);
@@ -62,6 +79,7 @@ int main(void) {
     compare(W, H, 1, 1, m);
     optics.magnify = .12f;
     compare(W, H, 1, 3, m);
+    check_damage = false;
     for (int i = 0; i < N; ++i)
         bg[i] ^= 0xffffff;
     compare(W, H, 2, 3, m);

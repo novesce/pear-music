@@ -85,7 +85,10 @@ threads request a utilization floor of 512/1024. When the UI thread draws
 alone it requests 768/1024. Both respect the existing utilization ceiling
 and restore the previous floor at rest. This hint can increase
 power use during motion. Raster threads park on a private futex between
-batches. Pear starts up to two helpers based on the worker CPU mask.
+batches. Pear counts physical cores in its allowed worker mask. Up to
+two helpers share normal frames. For software glass lighting, blur and
+refraction, a second futex wakes extra helpers, up to six helpers in total.
+A single physical core runs the same drawing code on the UI thread.
 Use `PEAR_RASTER_THREADS` to override that count, or `PEAR_NO_BOOST=1` to
 skip the priority and utilization requests. Pear leaves the system power profile alone.
 
@@ -760,8 +763,11 @@ includes intentional skips if you set a lower frame cap.
 To exercise single-core rendering, use `taskset` with one CPU from your
 allowed set and add `--legacy` to the smoke command. On a machine with
 more cores, `PEAR_RASTER_THREADS=0` disables just the raster helpers.
-With no helpers the software renderer combines drawing and background
-blending in one pass per band. The final raster work then falls under
+In Preferences, Pear compares drawing commands and recomposes changed
+tiles. Each Wayland software buffer accumulates its own outstanding
+updates. Changes to lighting or the backdrop require a fresh composite.
+With or without helpers, software rendering combines drawing and background
+blending in one pass per band. The final raster work falls under
 **upload and submit** in frame stats. Compare displayed intervals or
 total frame cost across modes.
 

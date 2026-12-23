@@ -67,6 +67,7 @@ static bool attributes(struct ring *ring, unsigned cpu, const char *const names[
 bool topology_probe(struct ring *ring, struct topology *topo)
 {
     topo->render_cpu = topo->peer_cpu = -1;
+    topo->worker_cores = 0;
     long rc = pear_syscall6(SYS_sched_getaffinity, 0, sizeof(topo->original),
                             (long)&topo->original, 0, 0, 0);
     // No affinity change if the kernel mask is inaccessible or too large.
@@ -81,18 +82,25 @@ bool topology_probe(struct ring *ring, struct topology *topo)
         return true;
     }
 
-    // Rank all allowed CPUs, but fetch CPU lists only for the selected
-    // render core and its peer. No topology is cached across affinity changes.
+    // Select one representative per physical core within the allowed
+    // mask. A restricted cpuset need not include the first SMT sibling.
+    struct cpus representatives = {{0}}, counted = {{0}};
     static const char *const scores[] = {
-        "cache/index3/size", "cpu_capacity", "cpufreq/amd_pstate_prefcore_ranking"
+        "cache/index3/size", "cpu_capacity", "cpufreq/amd_pstate_prefcore_ranking",
+        "topology/thread_siblings_list"
     };
     static const char *const lists[] = {
         "topology/thread_siblings_list", "cache/index3/shared_cpu_list"
     };
     unsigned best_cache = 0, best_capacity = 0, best_rank = 0;
-    char values[3][FIELD_BYTES];
+    char values[4][FIELD_BYTES];
     for (unsigned i = 0; i < total; ++i) {
-        if (!attributes(ring, allowed[i], scores, 3, values)) return false;
+        if (!attributes(ring, allowed[i], scores, 4, values)) return false;
+        if (!has(&counted, allowed[i])) {
+            add(&representatives, allowed[i]);
+            struct cpus siblings = cpulist(values[3]);
+            for (unsigned j = 0; j < CPU_LIMIT / 64; ++j) counted.bits[j] |= siblings.bits[j];
+        }
         const char *size = values[0], *rating = values[1];
         unsigned kib = number(&size), cap = number(&rating);
         if (*size == 'M') kib *= 1024;
@@ -139,5 +147,7 @@ bool topology_probe(struct ring *ring, struct topology *topo)
         }
         if (others) topo->workers = spare;
     }
+    for (unsigned i = 0; i < CPU_LIMIT / 64; ++i)
+        topo->worker_cores += __builtin_popcountll(representatives.bits[i] & topo->workers.bits[i]);
     return true;
 }

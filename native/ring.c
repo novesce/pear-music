@@ -197,6 +197,7 @@ int ring_pin_worker(struct ring *r)
     return topology_set(&r->topo.workers);
 }
 
+unsigned ring_worker_cores(const struct ring *r) { return r->topo.worker_cores; }
 int ring_ui_cpu(const struct ring *r) { return r->pinned ? r->topo.render_cpu : -1; }
 int ring_sq_cpu(const struct ring *r) { return r->sqpoll ? r->topo.peer_cpu : -1; }
 

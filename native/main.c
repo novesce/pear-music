@@ -6,7 +6,6 @@
 #include "motion.h"
 #include "frame_clock.h"
 #include "raster.h"
-#include <sched.h>
 #include <spawn.h>
 #include "frame_stats.h"
 #include "scroll.h"
@@ -153,7 +152,7 @@ struct view {
     int x, y, sync_file;
     unsigned w, h, scale, round, frames, old_w, old_h;
     unsigned probe_frames;
-    bool scroll_probe, screen_probe, bench, fling_bench, boost, solo;
+    bool scroll_probe, screen_probe, bench, fling_bench, boost;
     struct frame_stats *stats;
     bool mini;
     bool direct, configured, resize, waiting, retry, uploaded, maximized;
@@ -1620,20 +1619,6 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     wl_surface_commit(v->surface);
     v->resize = true;
 }
-// Count only CPUs in the worker mask. Two helpers leave time for KWin
-// on a high-resolution 120 Hz display without bursting on every core.
-// Keep a single helper on smaller machines and under narrow cpusets.
-static unsigned raster_helpers(void) {
-    const char *forced = getenv("PEAR_RASTER_THREADS");
-    if (forced) {
-        int n = atoi(forced);
-        return n < 0 ? 0 : n > 8 ? 8 : (unsigned)n;
-    }
-    cpu_set_t set;
-    if (sched_getaffinity(0, sizeof set, &set)) return 0;
-    int cpus = CPU_COUNT(&set);
-    return cpus >= 8 ? 2 : cpus >= 2;
-}
 static bool present(struct view *v) {
     struct app *a = v->a;
     // The compositor throttles animation via wl_surface_frame. A visual-only
@@ -1668,7 +1653,7 @@ static bool present(struct view *v) {
     if (a->dirty && !ring_flush(a->ring)) return false;
     if (!v->renderer_ready) {
         if (v->direct) gpu_direct(true);
-        ring_pin_worker(a->ring);
+        bool workers = ring_pin_worker(a->ring) == 0;
         // Legacy mode, or no usable Vulkan: the CPU draws whole frames.
         a->legacy |= a->controls->view.legacy;
         if (!a->legacy) v->gpu = gpu_open(v->display, v->surface, v->device);
@@ -1685,7 +1670,11 @@ static bool present(struct view *v) {
         // audio still come first, and children start again at nice 0.
         v->boost = !getenv("PEAR_NO_BOOST");
         if (v->boost) raster_priority(-10);
-        v->solo = !raster_start(raster_helpers());
+        const char *forced = getenv("PEAR_RASTER_THREADS");
+        int count = forced ? atoi(forced) : 0;
+        unsigned helpers = forced ? raster_start(count > 0 ? (unsigned)count : 0)
+                                  : raster_start_auto(workers ? ring_worker_cores(a->ring) : 0);
+        if (v->stats) fprintf(stderr, "Raster helpers: %u%s\n", helpers, forced ? " (override)" : "");
         ring_pin_ui(a->ring);
         if (!v->gpu && !v->soft && !v->x11) return false;
         v->renderer_ready = true;
@@ -1754,9 +1743,9 @@ static bool present(struct view *v) {
         if (v->boost && animate) raster_motion(true);
         motion_begin(a->motion, animation_time(v), a->page, a->controls->sheet,
                      a->controls->view.reduce_motion, !v->uploaded);
-        // One core can paint and composite each band in one cache pass.
+        // Each core paints and composites its band in one cache pass.
         // ui_flatten below finishes the recorded work before presentation.
-        if (v->solo && a->legacy) ui_record_frame(a);
+        if (a->legacy) ui_record_frame(a);
         else compose(a);
         hover(v);
         update_pointer(v);
@@ -1791,7 +1780,7 @@ static bool present(struct view *v) {
     } else if (v->soft) {
         prefs->can_blend = false;
         const int32_t *repaint = soft_repaint(v->soft, region);
-        ui_flatten(a, software, true, repaint);
+        ui_flatten_retained(a, software, repaint);
         soft_present(v->soft, v->surface);
         fd = -1;
     } else {
@@ -2972,6 +2961,10 @@ static bool offscreen(struct view *v, bool picture) {
             }
             if (n == PREFS_PAGE && !check_scroll(a)) {
                 fprintf(stderr, "Scroll handling failed\n");
+                return false;
+            }
+            if (n == PREFS_PAGE && !check_preference_frames(a)) {
+                fprintf(stderr, "Retained Preferences pixels differ from a fresh render\n");
                 return false;
             }
             if (n == PREFS_PAGE && !check_preferences(a)) {

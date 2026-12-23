@@ -29,12 +29,15 @@ static void paint_band(void *ctx, int first, int end) {
 
 int main(void) {
     alarm(15);
-    for (unsigned n = 1; n <= 3; n++) {
-        assert(raster_start(n));
+    assert(!raster_start_auto(0));
+    for (unsigned n = 1; n <= 4; n++) {
+        if (n == 4) assert(raster_start_auto(n));
+        else assert(raster_start(n));
         struct batch b = {0}, bands = {0};
         for (int pass = 1; pass <= 2000; pass++) {
             b.iteration = pass;
-            raster_rows(paint, &b, ROWS, 4096);
+            if (pass % 3) raster_rows(paint, &b, ROWS, 4096);
+            else raster_compute(paint, &b, ROWS, 4096);
             for (int i = 0; i < ROWS; i++) assert(b.visits[i] == (unsigned)pass);
             bands.iteration = pass;
             raster_rows(paint_band, &bands, BANDS, 32 * 1240 * 4);

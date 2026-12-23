@@ -204,6 +204,7 @@ static void nested_ring(int cpu)
     if (cpu < 0 || CPU_COUNT(&before) != 1) return;
     struct ring *nested = ring_open(false);
     assert(nested && ring_ui_cpu(nested) == cpu && ring_sq_cpu(nested) == -1);
+    assert(ring_worker_cores(nested) == 0);
     assert(!ring_pin_worker(nested));
     assert(!sched_getaffinity(0, sizeof after, &after) && CPU_EQUAL(&before, &after));
     assert(ring_defer(nested, 0) && event(nested, 0, false) == 0);

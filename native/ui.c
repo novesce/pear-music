@@ -55,6 +55,7 @@ struct glyph {
     uint32_t offset;
 };
 struct glyph_cache {
+    uint64_t generation;
     unsigned used;
     size_t bytes;
     struct glyph slots[GLYPH_SLOTS];
@@ -84,20 +85,21 @@ struct menu_plate {
     int count, head;
     bool refresh;
 };
-// A menu can be mostly untouched glass between runs of text. Each word
+// Text-heavy screens leave large areas of glass untouched. Each word
 // describes eight physical scanlines, with at most 64 tiles across a row.
 // The mask is conservative: drawing outside the known glyph/box cases
 // invalidates the whole width of the affected rows.
 enum { INK_HEIGHT = 8 };
-struct menu_ink {
+struct draw_ink {
     uint64_t row[8192 / INK_HEIGHT];
 };
-struct painted_menu {
+struct painted_buffer {
     uint32_t *dst;
-    struct menu_ink ink;
+    bool page;
+    struct draw_ink ink;
 };
 static int ink_shift(int w) { return w <= 2048 ? 5 : w <= 4096 ? 6 : 7; }
-static void ink_mark(struct menu_ink *ink, const struct menu_plate *m, int x, int y, int end, int bottom) {
+static void ink_mark(struct draw_ink *ink, const struct menu_plate *m, int x, int y, int end, int bottom) {
     x = x < m->x ? 0 : x - m->x;
     y = y < m->y ? 0 : y - m->y;
     end = end > m->x + m->w ? m->w : end - m->x;
@@ -166,10 +168,16 @@ struct graphics {
     struct software_glass *software;
     uint64_t background_generation;
     struct menu_plate menu;
-    struct menu_ink ink[2];
-    struct painted_menu painted[2];
+    struct draw_ink ink[2];
+    struct painted_buffer painted[2];
     unsigned ink_index;
-    bool marking;
+    bool marking, pref_frame;
+    struct op *previous;
+    int previous_count, previous_nav, nav, retained;
+    struct draw_ink changed;
+    uint64_t glyph_generation;
+    const uint32_t *pref_overlay;
+    uint64_t painted_generation, painted_glass;
     uint64_t batch; // ops_flush calls so far
     bool scaled_failed, full_glass, menu_reused;
     int font;
@@ -232,6 +240,7 @@ void ui_close(struct app *a) {
     free(a->ui->glyphs);
     a->ui->glyphs = NULL;
     free(a->ui->ops);
+    free(a->ui->previous);
     a->ui->ops = NULL;
     // art_stop has joined the renderer before either buffer is released.
     for (int i = 0; i < 2; ++i) area_free(&a->ui->backdrop[i].buffer);
@@ -458,6 +467,10 @@ static void aurora(struct app *a, bool vivid) {
 }
 bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     if (!scale || scale > 4 || !w || !h || w > 8192 || h > 8192 || (size_t)w * h > 33554432) return false;
+    // Wayland may allocate new buffers at the same addresses even when
+    // the surface size is unchanged.
+    a->ui->pref_overlay = NULL;
+    for (unsigned i = 0; i < LEN(a->ui->painted); ++i) a->ui->painted[i].dst = NULL;
     size_t n = (size_t)w * h * 4;
     if (w == a->width && h == a->height && scale == a->scale) return true;
     struct area area = area_new(n, false);
@@ -497,22 +510,56 @@ static inline uint32_t mean(uint32_t x, uint32_t y) { return (x & y) + (((x ^ y)
 // it. Bands run across raster helpers. Anything that reads the overlay or
 // frees what jobs point at flushes first.
 enum { BAND_ROWS = 32, OP_CTX = 96 };
+_Static_assert(BAND_ROWS % INK_HEIGHT == 0, "damage tiles must fit in a raster band");
 struct op {
     raster_fn *fn;
     int base, rows; // job row 0 is overlay row base
+    uint64_t columns;
+    size_t size;
     _Alignas(16) unsigned char ctx[OP_CTX];
 };
 static struct op *ops_new(void) { return calloc(MAX_OPS, sizeof(struct op)); }
 struct replay {
     const struct op *ops;
     int count, lo, hi;
+    const struct draw_ink *changed;
+    uint32_t *overlay;
+    int width, retained;
 };
+// Jobs may touch several tiles. Grow the erase set to include every
+// overlapping job in this band, so a translucent shape is never drawn
+// twice over a retained pixel. This only expands the work in the overlay,
+// not the set of pixels that need to be sent to the compositor.
+static uint64_t redraw_band(const struct replay *r, int lo, int hi) {
+    uint64_t cols = 0;
+    for (int y = lo; y < hi; y += INK_HEIGHT) cols |= r->changed->row[y / INK_HEIGHT];
+    if (!cols) return 0;
+    uint64_t before;
+    do {
+        before = cols;
+        for (int i = 1; i < r->retained; i++) {
+            const struct op *o = r->ops + i;
+            if ((o->columns & cols) && o->base < hi && o->base + o->rows > lo) cols |= o->columns;
+        }
+    } while (cols != before);
+    uint64_t bits = cols;
+    int left, right;
+    while (ink_span(&bits, r->width, &left, &right))
+        for (int y = lo; y < hi; y++)
+            memset(r->overlay + (size_t)y * r->width + left, 0, (right - left) * sizeof(uint32_t));
+    return cols;
+}
 static void replay_bands(void *ctx, int first, int end) {
     const struct replay *r = ctx;
     for (int b = first; b < end; b++) {
         int lo = r->lo + b * BAND_ROWS, hi = lo + BAND_ROWS < r->hi ? lo + BAND_ROWS : r->hi;
-        for (int i = 0; i < r->count; i++) {
+        uint64_t cols = r->retained ? redraw_band(r, lo, hi) : 0;
+        // Job zero is the full clear, replaced above. A final composite
+        // job still runs when this particular output missed older frames.
+        int begin = cols ? 1 : r->retained;
+        for (int i = begin; i < r->count; i++) {
             const struct op *o = r->ops + i;
+            if (i < r->retained && !(o->columns & cols)) continue;
             int from = lo - o->base, to = hi - o->base;
             if (from < 0) from = 0;
             if (to > o->rows) to = o->rows;
@@ -523,7 +570,8 @@ static void replay_bands(void *ctx, int first, int end) {
 static void ops_flush(struct app *a) {
     struct graphics *g = a->ui;
     if (!g->nops) return;
-    struct replay r = {g->ops, g->nops, g->ops_lo, g->ops_hi};
+    struct replay r = {g->ops, g->nops, g->ops_lo, g->ops_hi, &g->changed, a->overlay, a->width, g->retained};
+    g->retained = 0;
     int bands = (r.hi - r.lo + BAND_ROWS - 1) / BAND_ROWS;
     raster_rows(replay_bands, &r, bands, (size_t)BAND_ROWS * a->width * sizeof *a->overlay);
     g->nops = 0;
@@ -540,6 +588,16 @@ static void record_rect(struct app *a, raster_fn *fn, const void *ctx, size_t si
     if (!g->nops || lo < g->ops_lo) g->ops_lo = lo;
     if (!g->nops || hi > g->ops_hi) g->ops_hi = hi;
     struct op *o = &g->ops[g->nops++];
+    if (g->pref_frame) {
+        int shift = ink_shift(a->width);
+        int x = clamp(left, 0, (int)a->width), end = clamp(right, 0, (int)a->width);
+        if (x >= end) {
+            x = 0;
+            end = a->width;
+        }
+        o->columns = (UINT64_MAX << (x >> shift)) & (UINT64_MAX >> (63 - ((end - 1) >> shift)));
+        o->size = size;
+    }
     o->fn = fn;
     o->base = base;
     o->rows = rows;
@@ -569,7 +627,7 @@ static void set_rows(void *ctx, int from, int to) {
 static void fill_rect(struct app *a, int x0, int y0, int x1, int y1, uint32_t value) {
     if (x0 >= x1 || y0 >= y1) return;
     struct set_job s = {a->overlay, a->width, x0, x1, y0, value};
-    record(a, set_rows, &s, sizeof s, y0, y1 - y0);
+    record_rect(a, set_rows, &s, sizeof s, y0, y1 - y0, x0, x1);
 }
 // Blend an 8-bit coverage mask, a cached glyph or icon, in one colour.
 struct mask_job {
@@ -804,7 +862,7 @@ static void glint(struct app *a, int x, int y, int w, int h, int r, int brightne
     float line = fmaxf(.7f, .0065f * a->scale * zoom(a));
     struct glint_job g = {a->overlay + (ptrdiff_t)top * a->width + left, a->width, w, h, start,
                           radius, line, fmaxf(radius - line, 0), brightness * a->intensity * .01f};
-    record(a, glint_rows, &g, sizeof g, top + start, end - start);
+    record_rect(a, glint_rows, &g, sizeof g, top + start, end - start, left, left + w);
 }
 bool ui_rim_at(const struct app *a, int x, int y) {
     if (!a->ui) return false;
@@ -869,6 +927,7 @@ static struct glyph *glyph_slot(struct glyph_cache *c, uint64_t key) {
     return &c->slots[i];
 }
 static void glyph_reset(struct glyph_cache *c) {
+    c->generation++;
     memset(c->slots, 0, sizeof c->slots);
     c->used = 0;
     c->bytes = 0;
@@ -1489,7 +1548,7 @@ static void glass_refract_overlay(struct app *a, int x, int y, int w, int h, int
         .sample_scale = half ? 0.5f : 1.0f,
         .ice = ice, .fast = !g->full_glass,
     };
-    raster_rows(refract_rows, &rj, y1 - y0, (size_t)(x1 - x0) * sizeof(uint32_t) * 8);
+    raster_compute(refract_rows, &rj, y1 - y0, (size_t)(x1 - x0) * sizeof(uint32_t) * 8);
 }
 static void icon(struct app *a, int x, int y, int size, enum icon_id id, uint32_t color);
 static bool draw_cover(struct app *a, const struct song *song, int x, int y, int size, int r) {
@@ -1667,6 +1726,7 @@ bool compose_progress(struct app *a, int32_t region[4]) {
             return false;
         int hits = a->nhits;
         unsigned count = a->count;
+        a->ui->pref_overlay = NULL;
         fill_rect(a, region[0], region[1], region[2], region[3], 0);
         mojave_lcd(a, b.x, b.y, b.w);
         ops_flush(a);
@@ -1680,6 +1740,7 @@ bool compose_progress(struct app *a, int32_t region[4]) {
     pear_expand(region, box_px, 2 * sc);
     uint32_t fill = 0;
     over(&fill, panel_fill(a, PLAYER_FILL), 255);
+    a->ui->pref_overlay = NULL;
     fill_rect(a, region[0], region[1], region[2], region[3], fill);
     timeline(a, x, y);
     ops_flush(a);
@@ -5890,7 +5951,7 @@ static uint32_t cover_accent(const struct art *, bool);
 #include "player_screen_draw.h"
 struct restore_job {
     const struct menu_plate *plate;
-    const struct menu_ink *old;
+    const struct draw_ink *old;
 };
 static void restore_plate(void *ctx, int from, int to) {
     const struct restore_job *job = ctx;
@@ -7453,6 +7514,63 @@ static void editorial_hub_view(struct app *a, int x, int end, int h, int hub_id)
         thumb_bar(a, end + 18, top, view_h, thumb, shown, maximum, 3, GRAY);
     }
 }
+// Compare immutable drawing commands, never the addresses of mutable
+// artwork. Glyph masks remain valid until the glyph arena is reset.
+static bool same_op(const struct op *a, const struct op *b) {
+    if (a->fn == tile_rows) {
+        const struct tile_job *t = (const void *)a->ctx;
+        if (t->img) return false;
+    } else if (a->fn != mask_rows && a->fn != ring_rows && a->fn != glint_rows && a->fn != set_rows)
+        return false;
+    return a->fn == b->fn && a->base == b->base && a->rows == b->rows &&
+           a->size == b->size && !memcmp(a->ctx, b->ctx, a->size);
+}
+static void mark_op(struct draw_ink *ink, const struct op *o, int height) {
+    int top = clamp(o->base, 0, height), end = clamp(o->base + o->rows, 0, height);
+    for (int i = top / INK_HEIGHT; i * INK_HEIGHT < end; ++i) ink->row[i] |= o->columns;
+}
+static void compare_ops(struct graphics *g, int height, int i, int end, int j, int last) {
+    while (i < end || j < last) {
+        if (i >= end || j >= last || !same_op(g->ops + i, g->previous + j)) {
+            if (i < end) mark_op(&g->changed, g->ops + i, height);
+            if (j < last) mark_op(&g->changed, g->previous + j, height);
+        }
+        ++i;
+        ++j;
+    }
+}
+static void retain_preferences(struct app *a, uint64_t batch) {
+    struct graphics *g = a->ui;
+    // Intermediate flushes (e.g. refraction or glyph eviction) already
+    // consumed the full clear. Leave these frames on the normal path.
+    if (!g->pref_frame || g->batch != batch || !g->nav || g->ops[0].fn != set_rows) {
+        g->pref_overlay = NULL;
+        return;
+    }
+    if (!g->previous) g->previous = ops_new();
+    if (!g->previous) return;
+    if (g->pref_overlay == a->overlay && g->glyph_generation == g->glyphs->generation) {
+        memset(&g->changed, 0, sizeof g->changed);
+        // The number of visible controls changes as they scroll past.
+        // Align the pinned contents separately from the scrolling text.
+        compare_ops(g, a->height, 1, g->nav, 1, g->previous_nav);
+        compare_ops(g, a->height, g->nav, g->nops, g->previous_nav, g->previous_count);
+        g->retained = g->nops;
+        for (unsigned i = 0; i < LEN(g->painted); i++) {
+            struct painted_buffer *b = &g->painted[i];
+            if (!b->dst || !b->page) continue;
+            for (unsigned k = 0; k * INK_HEIGHT < a->height; ++k)
+                b->ink.row[k] |= g->changed.row[k];
+        }
+    } else {
+        for (unsigned i = 0; i < LEN(g->painted); i++) g->painted[i].dst = NULL;
+    }
+    memcpy(g->previous, g->ops, g->nops * sizeof *g->ops);
+    g->previous_nav = g->nav;
+    g->previous_count = g->nops;
+    g->glyph_generation = g->glyphs->generation;
+    g->pref_overlay = a->overlay;
+}
 // Reuse the public chart spotlight in place. Album arrivals and player status messages
 // should not resample millions of pixels while an Apple request is pending.
 static void clear_overlay(struct app *a) {
@@ -7488,7 +7606,7 @@ struct flatten_job {
     uint32_t *dst;
     unsigned width, left, right, top;
     bool bgr;
-    const struct menu_ink *now, *old;
+    const struct draw_ink *now, *old;
     const struct software_glass *glass;
 };
 static void flatten_rows(void *ctx, int from, int to) {
@@ -7513,7 +7631,17 @@ static void flatten_rows(void *ctx, int from, int to) {
     for (int y = from; y < to; ++y, offset += j->width)
         glass_span(j->glass, j->dst, j->overlay, j->background, offset, n, j->bgr);
 }
-void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
+// Moving the Contents pane changes its rim and shadow even where no
+// foreground paint changed. Keep this out of the overlay erase mask.
+static void mark_lighting(void *ctx, int x, int y, int end, int bottom) {
+    struct app *a = ctx;
+    const struct menu_plate frame = {.w = a->width, .h = a->height};
+    for (unsigned i = 0; i < LEN(a->ui->painted); ++i) {
+        struct painted_buffer *b = &a->ui->painted[i];
+        if (b->dst && b->page) ink_mark(&b->ink, &frame, x, y, end, bottom);
+    }
+}
+static void flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage, bool retained) {
     int top = damage ? damage[1] : 0, bottom = damage ? damage[3] : (int)a->height;
     struct flatten_job j = {a->background, a->overlay, dst, a->width, damage ? damage[0] : 0,
                             damage ? (unsigned)damage[2] : a->width, top, bgr, NULL, NULL, NULL};
@@ -7530,16 +7658,27 @@ void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
         j.glass = glass_prepare(&g->software, a->background, a->width, a->height,
                                 g->background_generation, &m, &o, a->lenses, a->count);
     }
-    struct painted_menu *out = NULL;
+    struct painted_buffer *out = NULL;
     int32_t rect[4];
     // Track what was drawn into this exact shared buffer. A release can
     // skip any number of frames. New buffers and larger invalidations get
     // the complete requested rectangle before becoming eligible.
-    if (bgr && damage && ui_menu_damage(a, rect) && !memcmp(damage, rect, sizeof rect)) {
+    bool page = retained && !damage && g->pref_overlay == a->overlay;
+    uint64_t revision = glass_revision(j.glass);
+    if (g->painted_generation != g->background_generation || g->painted_glass != revision) {
+        if (page && g->painted_generation == g->background_generation &&
+            g->painted_glass && g->painted_glass < revision)
+            glass_damage(j.glass, g->painted_glass, mark_lighting, a);
+        else
+            for (unsigned i = 0; i < LEN(g->painted); ++i) g->painted[i].dst = NULL;
+        g->painted_generation = g->background_generation;
+        g->painted_glass = revision;
+    }
+    if (page || (bgr && damage && ui_menu_damage(a, rect) && !memcmp(damage, rect, sizeof rect))) {
         out = &g->painted[0];
         if (out->dst && out->dst != dst) out = &g->painted[1];
-        j.now = &g->ink[g->ink_index];
-        if (out->dst == dst) j.old = &out->ink;
+        j.now = page ? &g->changed : &g->ink[g->ink_index];
+        if (out->dst == dst && out->page == page) j.old = &out->ink;
     } else {
         for (unsigned i = 0; i < LEN(g->painted); ++i)
             if (g->painted[i].dst == dst) g->painted[i].dst = NULL;
@@ -7548,8 +7687,16 @@ void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
     ops_flush(a);
     if (out) {
         out->dst = dst;
-        out->ink = *j.now;
+        out->page = page;
+        if (page) memset(&out->ink, 0, sizeof out->ink);
+        else out->ink = *j.now;
     }
+}
+void ui_flatten(struct app *a, uint32_t *dst, bool bgr, const int32_t *damage) {
+    flatten(a, dst, bgr, damage, false);
+}
+void ui_flatten_retained(struct app *a, uint32_t *dst, const int32_t *damage) {
+    flatten(a, dst, true, damage, true);
 }
 bool ui_menu_damage(const struct app *a, int32_t damage[4]) {
     if (!a->ui->menu_reused) return false;
@@ -7634,6 +7781,9 @@ void ui_record_frame(struct app *a) {
     // A signed-in hub may arrive while the public spotlight is cached.
     if (a->editorial && a->editorial->hubs[HUB_HOME].n_shelves)
         a->ui->spot.height = 0;
+    uint64_t batch = a->ui->batch;
+    a->ui->nav = 0;
+    a->ui->pref_frame = a->page == PREFS_PAGE && a->controls->sheet == HIDDEN && !a->ui->nops;
     clear_overlay(a);
     a->count = 0;
     a->nhits = 0;
@@ -7739,6 +7889,8 @@ void ui_record_frame(struct app *a) {
     // frames: draw it afresh while one shows and once it goes.
     if (c->sheet != HIDDEN || (a->motion && a->motion->shade) || tipped || a->tip_drawn) a->ui->spot.height = 0;
     a->tip_drawn = tipped;
+    retain_preferences(a, batch);
+    g->pref_frame = false;
 }
 
 // Optional offscreen benchmark. Compare the exact same catalog data with

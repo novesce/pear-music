@@ -1,6 +1,50 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "panels.h"
 
+// Build full serial reference frames, then visit the same offsets with
+// the threaded renderer and two buffers released in a non-alternating
+// order. Include the pin transition, reverse motion and optical changes.
+static bool check_preference_frames(struct app *a) {
+    struct preferences *p = &a->controls->view;
+    int scroll = p->scroll, glass = a->glass, zoom = p->zoom;
+    static const int offsets[] = {0, 32, 106, 134, 245, 213, 213, 675, 721, 740, 2400, 0};
+    size_t n = (size_t)a->width * a->height;
+    uint32_t *frames = malloc((LEN(offsets) + 2) * n * sizeof *frames);
+    if (!frames) return false;
+    bool same = true;
+    for (int pass = 0; pass < 2 && same; pass++) {
+        if (pass) raster_start_auto(4);
+        for (unsigned i = 0; i < LEN(offsets); i++) {
+            if (!pass || !i) ui_resize(a, a->width, a->height, a->scale);
+            a->glass = i == 7 ? 3 : i == 10 ? 0 : 2;
+            p->zoom = i < 9 ? 100 : 85;
+            p->scroll = offsets[i];
+            uint32_t *ref = frames + i * n;
+            if (!pass) {
+                compose(a);
+                ui_flatten(a, ref, true, NULL);
+                continue;
+            }
+            uint32_t *dst = frames + (LEN(offsets) + (i % 3 == 1)) * n;
+            if (i & 1) ui_record_frame(a);
+            else compose(a);
+            ui_flatten_retained(a, dst, NULL);
+            if (memcmp(ref, dst, n * sizeof *ref)) {
+                fprintf(stderr, "Preferences mismatch at scroll offset %d\n", offsets[i]);
+                same = false;
+                break;
+            }
+        }
+        if (pass) raster_stop();
+    }
+    ui_resize(a, a->width, a->height, a->scale);
+    p->scroll = scroll;
+    p->zoom = zoom;
+    a->glass = glass;
+    free(frames);
+    return same;
+}
+
 // Exercise both views using --test's private app and real renderer.
 static bool check_views(struct app *a, uint32_t *pixels) {
     struct controls *c = a->controls;

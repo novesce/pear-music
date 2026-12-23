@@ -10,6 +10,7 @@ struct cpus { uint64_t bits[16]; };
 struct topology {
     struct cpus original, workers, ui;
     int render_cpu, peer_cpu;
+    unsigned worker_cores;
 };
 
 bool topology_probe(struct ring *, struct topology *);
