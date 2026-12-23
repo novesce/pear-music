@@ -164,7 +164,7 @@ $(BUILD)/blend-test: tests/blend.c blend.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
 $(BUILD)/level-test: tests/level.c level.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
-$(BUILD)/scroll-test: tests/scroll.c scroll.h motion.h seekbar.h scanout.h frame_stats.h controls.h app.h preferences.h | $(BUILD)
+$(BUILD)/scroll-test: tests/scroll.c scroll.h responsive.h motion.h seekbar.h scanout.h frame_stats.h controls.h app.h preferences.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -lm
 $(BUILD)/raster-test: tests/raster.c $(BUILD)/raster.o
 $(BUILD)/raster-test: LDLIBS += -pthread

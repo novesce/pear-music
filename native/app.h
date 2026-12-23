@@ -347,6 +347,7 @@ static inline bool apple_favorite(const struct app *a, const char *id) {
     return false;
 }
 int ui_coord(const struct app *, int);
+bool ui_top_player(const struct app *);
 struct area area_new(size_t bytes, bool private_data);
 void *take(struct area *, size_t bytes);
 void area_free(struct area *);

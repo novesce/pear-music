@@ -13,6 +13,7 @@ struct glass_optics;
 enum { SCROLL_MIN = 10, SCROLL_DEFAULT = 50 };
 struct preferences {
     int scroll, maximum, scroll_speed, sidebar, opacity, zoom, saved_look, selected;
+    bool auto_scale;
     bool fine, glass_pro, cider_glass, translucent, can_blend, compact, hide_hero, reduce_motion, lyrics;
     // Full Liquid Glass optics (0..100; recipe 0=Apple 26, 1=Liquid, 2=Glass, 3=Clear Ice, 4=Prism, 5=Cider, -1=Custom).
     int glass_recipe;
@@ -138,6 +139,7 @@ enum preference_id {
     PR_LOOK = 100,
     PR_COLOR = 110,
     PR_SCALE = 120,
+    PR_SCALE_AUTO = 129,
     PR_KEY = 200,
     PR_KEY_DEFAULT = 300,
     PR_PROFILE = 400,

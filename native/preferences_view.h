@@ -374,7 +374,8 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
     }
     box(a, x, y + 74, w, 1, 0, FAINT);
     char scale[12];
-    snprintf(scale, sizeof scale, "%d%%", p->zoom);
+    if (p->auto_scale) snprintf(scale, sizeof scale, "Auto %d%%", zoom(a));
+    else snprintf(scale, sizeof scale, "%d%%", p->zoom);
     text(a, x, y + 105, w - 130, 15, WHITE, "Interface scale", false);
     highlight(a, x + w - 122, y + 83, 122, 34, 2, PAINT(TEXT_INK, 14));
     ring(a, x + w - 122, y + 83, 122, 34, 2, 1, RULE_SOFT);

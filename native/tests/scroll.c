@@ -443,7 +443,40 @@ static void sheets(void) {
     assert(r.shade == 1 && !r.next);
 }
 
+static void responsive(void) {
+    controls.view.zoom = 100;
+    controls.view.auto_scale = true;
+    app.width = 2560;
+    app.height = 1340;
+    app.scale = 1;
+    assert(zoom(&app) == 125);
+    scroll_view(&app, &pan);
+    assert(pan.px == 1.25);
+    app.scale = 2;
+    assert(zoom(&app) == 100);
+    app.width = 3840;
+    app.height = 2160;
+    assert(zoom(&app) == 110);
+    controls.view.auto_scale = false;
+    assert(zoom(&app) == 100);
+    app.width = 680;
+    app.height = 476;
+    app.scale = 1;
+    assert(zoom(&app) == 85);
+    for (int w = 360; w <= 8192; w++) {
+        struct tile_grid grid = tile_grid(w, 16, 178, 224, 0);
+        assert(grid.columns > 0 && grid.size > 0 && grid.size <= 224);
+        assert(tile_left(grid, 0) == 0 && tile_left(grid, grid.columns - 1) + grid.size == w);
+        for (int i = 1; i < grid.columns; i++)
+            assert(tile_left(grid, i) >= tile_left(grid, i - 1) + grid.size + 16);
+        grid = tile_grid(w, 16, 310, 600, 3);
+        assert(grid.columns <= 3 && tile_left(grid, grid.columns - 1) + grid.size <= w);
+    }
+    app.width = app.height = app.scale = controls.view.zoom = 0;
+}
+
 int main(void) {
+    responsive();
     assert(lists_init(&app));
     scanout();
     springs();

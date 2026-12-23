@@ -26,8 +26,12 @@ up on navigation, search, panels, sidebar and player as you drag.
 controls. Start with `--glass` to jump straight to these controls.
 
 Window translucency is separate from glass. It needs a compositor that
-supports transparency. Text and artwork stay opaque. The scale control
-limits enlargement to keep the controls reachable on small windows.
+supports transparency. Text and artwork stay opaque. **Interface scale → Automatic**
+sizes controls from the logical window dimensions after desktop scaling.
+It adds room for larger controls on wide, tall windows and more covers per
+row as space permits. You can still select a fixed percentage. Small windows
+limit enlargement to keep controls reachable. The top player moves to the
+bottom if opening a drawer leaves too little room for playback controls.
 Drag the title, blank background or empty sidebar space to move the window.
 
 **Scroll speed** defaults to 50%. It controls wheel and touchpad sensitivity

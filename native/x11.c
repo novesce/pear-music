@@ -31,7 +31,7 @@ void x11_close(struct x11 *x) {
 }
 
 void x11_size(struct x11 *x, unsigned w, unsigned h, bool mini) {
-    XSizeHints hints = {.flags=PMinSize, .min_width=820, .min_height=mini ? 210 : 632};
+    XSizeHints hints = {.flags=PMinSize, .min_width=mini ? 820 : 680, .min_height=mini ? 210 : 476};
     if (mini) {
         hints.flags |= PMaxSize;
         hints.max_width = 820;

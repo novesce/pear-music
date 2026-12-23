@@ -72,7 +72,7 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
         cache->albums = browser_albums(l, songs, cache->count, albums);
     }
     bool artists = !strcmp(a->library_route, "artists");
-    int bottom = top_lcd_mode(a) ? h - 12 : h - foot_reserve(a) - 20;
+    int bottom = ui_top_player(a) ? h - 12 : h - foot_reserve(a) - 20;
     int pane = clamp((end - x) * 27 / 100, 178, 246);
     b->list_end = x + pane;
     bool narrow = b->narrow = end - x < 530;

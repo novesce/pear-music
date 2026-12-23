@@ -171,6 +171,7 @@ void preferences_defaults(struct app *a) {
     struct preferences *p = &a->controls->view;
     p->opacity = 84;
     p->zoom = 100;
+    p->auto_scale = true;
     p->scroll_speed = SCROLL_DEFAULT;
     p->sidebar = 50;
     p->saved_look = 2;
@@ -323,6 +324,7 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
     p->opacity = number(j, "windowOpacity", 55, 100, 84);
     p->zoom = number(j, "scalePercent", 85, 125, 100);
     if (p->zoom % 5) p->zoom = 100;
+    p->auto_scale = p->zoom == 100 && !json_is_false(json_object_get(j, "autoScale"));
     a->hide_side = json_is_true(json_object_get(j, "hideSide"));
     a->glass = number(j, "glass", 0, 6, 2);
     p->saved_look = a->glass >= 2 ? a->glass : number(j, "savedLook", 2, 6, 2);
@@ -381,6 +383,7 @@ static void snapshot(struct app *a, json_t *j) {
     NUM("accent", a->controls->theme.original[0]);
     json_object_set_new(j, "colors", theme_save(a));
     NUM("scalePercent", p->zoom);
+    FLAG("autoScale", p->auto_scale);
     NUM("windowOpacity", p->opacity);
     NUM("sidebarOpacity", p->sidebar);
     FLAG("showHero", !p->hide_hero);
@@ -562,11 +565,12 @@ void preferences_dialog(struct app *a, int id) {
         break;
     case PREF_SCALE:
         COPY(c->title, "Interface scale");
-        COPY(c->hint, "Pear limits the scale in small windows to keep controls in reach.");
+        COPY(c->hint, "Automatic fits this window and follows your desktop scale.");
+        option(a, ICON_SETTINGS, "Automatic", p->auto_scale ? "Selected" : "", APPLY_PREF, PR_SCALE_AUTO);
         for (int i = 85; i <= 125; i += 5) {
             char value[12];
             snprintf(value, sizeof value, "%d%%", i);
-            option(a, ICON_SETTINGS, value, p->zoom == i ? "Selected" : "", APPLY_PREF,
+            option(a, ICON_SETTINGS, value, !p->auto_scale && p->zoom == i ? "Selected" : "", APPLY_PREF,
                    PR_SCALE + (i - 85) / 5);
         }
     }
@@ -1006,9 +1010,10 @@ void preferences_action(struct app *a, int id) {
         p->shortcut_here = true;
         open_menu(a, KEY_CAPTURE);
         return;
-    } else if (id >= PR_SCALE)
-        p->zoom = 85 + 5 * (id - PR_SCALE);
-    else if (id >= PR_COLOR) {
+    } else if (id >= PR_SCALE) {
+        p->auto_scale = id == PR_SCALE_AUTO;
+        p->zoom = p->auto_scale ? 100 : 85 + 5 * (id - PR_SCALE);
+    } else if (id >= PR_COLOR) {
         c->theme.original[0] = swatches[id - PR_COLOR];
         theme_apply(a);
     } else if (id >= PR_LOOK)

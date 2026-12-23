@@ -12,7 +12,7 @@ static bool touch_swipeable(const struct view *v, struct hit h, int x, int y) {
     if (a->controls->sheet != HIDDEN) return false;
     if (h.action == COMMAND && h.data == CMD_DETAILS) return true;
     // The player bar along the foot, unless Preferences put it in the toolbar.
-    bool top = a->controls->view.cider_player_layout == 1 && !a->mini;
+    bool top = ui_top_player(a);
     return !top && y >= height - 106;
 }
 static void touch_at(struct view *v, wl_fixed_t x, wl_fixed_t y) {

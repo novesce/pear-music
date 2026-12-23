@@ -171,3 +171,46 @@ static bool check_queue_drag(struct app *a) {
     }
     return true;
 }
+
+// Use a full shelf so both the last cover and the pager can be hit-tested
+// after live resizes. Exercise the top-player preference with the queue open.
+static bool check_responsive_home(struct app *a) {
+    struct preferences *p = &a->controls->view;
+    a->page = DISCOVER;
+    a->hide_side = a->mini = p->compact_side = p->lyrics = false;
+    a->motion = NULL;
+    a->scroller = NULL;
+    p->auto_scale = true;
+    p->zoom = 100;
+    p->cider_player_layout = 1;
+    open_menu(a, HIDDEN);
+    if (!a->editorial && !(a->editorial = editorial_open())) return false;
+    struct editorial_hub *home = &a->editorial->hubs[HUB_HOME];
+    home->n_shelves = 1;
+    struct editorial_shelf *shelf = &home->shelves[0];
+    shelf->kind = SHELF_CARDS;
+    shelf->n = EDITORIAL_MAX_ITEMS;
+    a->tabs[DISCOVER].first = 0;
+    static const int sizes[][4] = {
+        {680, 476, 1, 0}, {820, 632, 2, 0}, {980, 720, 1, 1}, {1240, 860, 1, 0},
+        {1080, 1920, 1, 0}, {2560, 1340, 1, 0}, {1920, 1080, 2, 0}, {3440, 1440, 1, 1},
+    };
+    for (unsigned i = 0; i < LEN(sizes); i++) {
+        int w = sizes[i][0], h = sizes[i][1], scale = sizes[i][2];
+        p->cider_queue_drawer = sizes[i][3];
+        if (!ui_resize(a, w * scale, h * scale, scale)) return false;
+        shelf->scroll_off = shelf->n - 1;
+        compose(a);
+        struct hit play = page_hit(a, PLAY, 0), next = page_hit(a, EDITORIAL_NEXT, 0);
+        struct hit last = page_hit(a, EDITORIAL_ITEM, shelf->n - 1);
+        if (!play.w || !next.w || !last.w || last.x + last.w != next.x + next.w ||
+            last.x + last.w > ui_coord(a, w) || (w == 2560 && shelf->n - shelf->scroll_off < 8))
+            return false;
+        struct view pointer = {.a = a, .w = w, .h = h,
+                               .x = (last.x + last.w / 2) * zoom(a) / 100,
+                               .y = (last.y + last.h / 2) * zoom(a) / 100};
+        struct hit found = hit_at(&pointer);
+        if (found.action != last.action || found.data != last.data) return false;
+    }
+    return true;
+}

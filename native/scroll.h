@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "controls.h"
+#include "responsive.h"
 #include "motion.h"
 #include "pages.h"
 #include <time.h>
@@ -200,10 +201,10 @@ static inline void scroll_halt(struct scroll_motion *s, double now) {
 // Device pixels per pixel and the height of the view, for the settle rule
 // and the resistance past an end. Short pages that fit do not stretch.
 static inline void scroll_view(const struct app *a, struct scroll_motion *s) {
-    double zoom = a->controls->view.zoom > 0 ? a->controls->view.zoom * .01 : 1;
+    double factor = zoom(a) * .01;
     double scale = a->scale > 0 ? a->scale : 1;
-    s->px = scale * zoom;
-    s->edge = fmax(240, a->height / scale / zoom - 218);
+    s->px = scale * factor;
+    s->edge = fmax(240, a->height / s->px - 218);
     s->elastic = s->limit > 0;
 }
 static inline bool scroll_moving(const struct scroll_motion *s) {
@@ -419,7 +420,7 @@ static inline int sheet_offset(struct app *a, int count, int shown, int row) {
         s->target = target;
         s->model = c->top = target / row;
     }
-    s->px = a->scale > 0 ? a->scale * (c->view.zoom > 0 ? c->view.zoom * .01 : 1) : 1;
+    s->px = a->scale > 0 ? a->scale * zoom(a) * .01 : 1;
     if (a->controls->view.reduce_motion) {
         s->phase = SCROLL_GLIDE;
         s->position = s->target;

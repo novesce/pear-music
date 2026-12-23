@@ -1588,7 +1588,7 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
         zxdg_toplevel_decoration_v1_add_listener(v->decoration, &decoration_events, v);
         zxdg_toplevel_decoration_v1_set_mode(v->decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
     }
-    xdg_toplevel_set_min_size(v->top, 820, 632);
+    xdg_toplevel_set_min_size(v->top, 680, 476);
     wl_surface_commit(v->surface);
     v->resize = true;
 }
@@ -1676,14 +1676,15 @@ static bool present(struct view *v) {
         }
         if (v->x11) x11_size(v->x11, v->w, v->h, v->mini);
         else {
-            xdg_toplevel_set_min_size(v->top, 820, v->mini ? 210 : 632);
+            xdg_toplevel_set_min_size(v->top, v->mini ? 820 : 680, v->mini ? 210 : 476);
             xdg_toplevel_set_max_size(v->top, v->mini ? 820 : 0, v->mini ? 210 : 0);
         }
         v->resize = true;
     }
     if (v->resize) {
-        unsigned sc = v->scale;
-        if (!v->h || !v->w || v->h > 8192 || v->w > 8192) return false;
+        // Keep the preferred scale so a smaller window can return to it.
+        unsigned sc = player_scale(v->w, v->h, v->scale);
+        if (!sc) return false;
         if (!ui_resize(a, v->w * sc, v->h * sc, sc) ||
             (v->gpu && !gpu_resize(v->gpu, a->width, a->height)) ||
             (v->soft && !soft_resize(v->soft, a->width, a->height)))
@@ -2938,6 +2939,10 @@ static bool offscreen(struct view *v, bool picture) {
     }
     if (!check_queue_drag(a)) {
         fprintf(stderr, "Queue drag did not match the rendered drop target\n");
+        return false;
+    }
+    if (!check_responsive_home(a)) {
+        fprintf(stderr, "Responsive Home controls or shelf geometry failed\n");
         return false;
     }
     fprintf(stderr, "Native checks passed. CPU packing, catalog validation, native views and command "
