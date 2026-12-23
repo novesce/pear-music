@@ -142,6 +142,7 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     }
     bool listed = !narrow && !b->collapsed;
     int pane = clamp((end - x) / 4, 196, 264);
+    b->list_start = x;
     b->list_end = listed ? x + pane : 0;
     if (listed) {
         browser_index(a, x, b->list_end, bottom, artists);

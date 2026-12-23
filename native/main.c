@@ -961,6 +961,7 @@ static void axis_frame(void *d, struct wl_pointer *p) {
                 lyrics_ui_wheel((double)by);
                 a->dirty = true;
             } else if (!menu && browser_page(a) && !a->browser.collapsed &&
+                       ui_coord(a, v->x) >= a->browser.list_start &&
                        ui_coord(a, v->x) < a->browser.list_end && ui_coord(a, v->y) >= 78) {
                 int offset = a->browser.offset + by;
                 a->browser.offset = offset < 0 ? 0 : offset > a->browser.limit ? a->browser.limit : offset;
@@ -2968,6 +2969,10 @@ static bool offscreen(struct view *v, bool picture) {
         fprintf(stderr, "Responsive Home controls or shelf geometry failed\n");
         return false;
     }
+    if (!check_transports(a)) {
+        fprintf(stderr, "Repeat controls or persistent navigation failed\n");
+        return false;
+    }
     if (!check_music_index(a)) {
         fprintf(stderr, "Music index routes or hit regions failed\n");
         return false;
@@ -3000,7 +3005,6 @@ int main(int argc, char **argv) {
     if (!a || !lists_init(a)) { area_free(&storage); return 1; }
     a->storage = storage;
     local_init(a);
-    a->volume = .7;
     a->glass = 2;
     a->page = DISCOVER;
     COPY(a->market, "us");
@@ -3167,7 +3171,10 @@ int main(int argc, char **argv) {
         firefox_idle_policy(a->ff, a->controls->early_player);
         firefox_spatial(a->ff, !a->controls->view.no_atmos);
     }
-    if (a->ff) firefox_control(a->ff, "speed", a->speed);
+    if (a->ff) {
+        firefox_control(a->ff, "volume", player_gain(a, a->volume));
+        firefox_control(a->ff, "speed", a->speed);
+    }
     // The page chosen in Preferences, unless the command line chose one.
     int first = a->guest || startup >= 0 || a->page != DISCOVER ? -1 : start_page(a);
     if (first >= 0) {

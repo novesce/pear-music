@@ -422,6 +422,16 @@ int main(void) {
     assert(queue_step(&a, -1, false) == 6);
     action(REPEAT, 0);
     assert(queue_step(&a, 1, true) == 0 && queue_step(&a, 1, false) == 1);
+    // Repeat-one wins over shuffle at track end. Manual skips still work.
+    start(QUEUE, 3);
+    for (int i = 0; i < 3; ++i) {
+        int next = queue_step(&a, 1, true);
+        assert(a.repeat == REPEAT_ONE && next == 3);
+        start(QUEUE, next);
+    }
+    assert(queue_step(&a, 1, false) == 4 && queue_step(&a, -1, false) == 2);
+    action(REPEAT, 0);
+    assert(a.repeat == REPEAT_OFF && queue_step(&a, 1, true) == 4);
 
     reset(2);
     COPY(a.tabs[TOP].songs[0].id, "ra.123");

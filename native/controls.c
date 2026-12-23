@@ -247,7 +247,6 @@ void command(struct app *a, int id) {
         player_action(a, VOLUME, a->volume + (id == CMD_UP ? 1 : -1) * c->view.volume_step / 100.0);
         break;
     case CMD_MUTE:
-        if (a->volume > 0) c->resume_volume = a->volume;
         player_action(a, VOLUME, a->volume > 0 ? 0 : c->resume_volume);
         break;
     case CMD_SHUFFLE:
@@ -2146,7 +2145,7 @@ void controls_event(struct app *a, uint64_t tag, int res) {
 bool controls_open(struct app *a) {
     struct controls *c = a->controls = take(&a->storage, sizeof *c);
     if (!c) return false;
-    c->resume_volume = .7;
+    a->volume = c->resume_volume = 1.0;
     c->mark = c->until = -1;
     preferences_defaults(a);
     a->roundness = 50;
@@ -2222,7 +2221,7 @@ static int save_settings(struct app *a, const char *path, bool export) {
 }
 void controls_close(struct app *a) {
     struct controls *c = a->controls;
-    if (!c || (!c->changed && !c->view.remember) || a->guest) return;
+    if (!c || !c->changed || a->guest) return;
     char path[PATH_MAX + 48];
     snprintf(path, sizeof path, "%s/native-settings.json", a->root);
     save_settings(a, path, false);
@@ -2271,7 +2270,7 @@ static bool settings_check(void) {
     char root[] = "/tmp/pear-settings-XXXXXX";
     if (!mkdtemp(root)) return false;
     bool ok = true;
-    for (int pass = 0; pass < 2 && ok; pass++) {
+    for (int pass = 0; pass < 4 && ok; pass++) {
         struct area mem = area_new(sizeof(struct app) + 2 * MIB, false);
         struct app *a = take(&mem, sizeof *a);
         if (!a) {
@@ -2291,7 +2290,7 @@ static bool settings_check(void) {
             if (!pass) {
                 command(a, CMD_MIX);
                 choose(a, 1);
-                ok = c->draft.enabled && !a->local.automix.enabled;
+                ok = c->draft.enabled && !a->local.automix.enabled && c->view.remember && a->volume == 1;
                 menu_key(a, XKB_KEY_Escape, 0, NULL);
                 command(a, CMD_MIX);
                 ok &= !c->draft.enabled;
@@ -2334,6 +2333,7 @@ static bool settings_check(void) {
                 COPY(a->market, "us");
                 c->view.compact_side = true;
                 ok &= c->first_run;
+                player_action(a, VOLUME, .03);
                 char file[96];
                 snprintf(file, sizeof file, "%s/export.json", root);
                 controls_export(a, file);
@@ -2341,10 +2341,10 @@ static bool settings_check(void) {
                 controls_export(a, file); // never replaces a file
                 ok &= !strncmp(a->status, "That file exists", 16);
                 controls_close(a);
-            } else {
+            } else if (pass == 1) {
                 char file[96];
                 snprintf(file, sizeof file, "%s/export.json", root);
-                ok = !c->first_run && c->view.compact_side;
+                ok = !c->first_run && c->view.compact_side && c->view.remember && a->volume == .03;
                 c->view.compact_side = false;
                 c->early_player = false;
                 controls_import(a, file);
@@ -2358,6 +2358,17 @@ static bool settings_check(void) {
                      keys_match(&c->keys, XKB_KEY_F12, 5, false) == CMD_STUDIO && a->glass == 6 &&
                      !a->diffusion && c->view.sidebar == 68 && json_array_size(c->view.profiles) == 1 &&
                      c->early_player && !strcmp(c->playback_region, "jp") && !strcmp(a->market, "us");
+                c->changed = false; // A volume-only change must survive a restart.
+                command(a, CMD_MUTE);
+                controls_close(a);
+            } else if (pass == 2) {
+                ok = c->view.remember && a->volume == 0;
+                command(a, CMD_MUTE);
+                ok &= a->volume == .03;
+                preferences_action(a, PR_REMEMBER);
+                controls_close(a);
+            } else {
+                ok = !c->view.remember && a->volume == 1;
             }
         }
         preferences_close(a);
@@ -2388,7 +2399,7 @@ bool controls_check(struct app *a) {
     command(a, CMD_MUTE);
     if (a->volume != 0) return false;
     command(a, CMD_MUTE);
-    if (a->volume != .7) return false;
+    if (a->volume != 1) return false;
     command(a, CMD_REPEAT);
     if (a->repeat != REPEAT_ALL) return false;
     a->repeat = REPEAT_OFF;

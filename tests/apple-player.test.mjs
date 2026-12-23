@@ -54,6 +54,21 @@ test('no transport on account or third-party origins', () => {
     assert.equal(page('https://music.apple.com.example.org').api, undefined);
 });
 
+test('the first read and subsequent tracks use the chosen volume, including mute', () => {
+    for (const volume of [1, .7, .03, 0]) {
+        const { api, Audio, elements } = page();
+        const a = new Audio(180, true);
+        a.volume = .45;
+        elements.set('audio', [a]);
+        api.read(volume, false);
+        assert.equal(a.volume, volume);
+        assert.equal(a.paused, true);
+        const next = new Audio(120, true);
+        next.play();
+        assert.equal(next.volume, volume);
+    }
+});
+
 test('speed follows song changes without starting playback, and is released for live radio', () => {
     const { api, Audio, elements } = page();
     const a = new Audio(300, true);

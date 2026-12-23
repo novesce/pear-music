@@ -1694,7 +1694,7 @@ struct firefox *firefox_new(struct ring *ring, const char *data_root, const char
     f->pidfd = f->log = f->fd = f->runtime = -1;
     strcpy(f->data, data_root);
     strcpy(f->market, country(market) ? market : "us");
-    f->volume = .7;
+    f->volume = 1.0;
     return f;
 }
 

@@ -14,7 +14,10 @@ drawing. If no Wayland display is available, Pear can open a standard
 TrueColor X11 display using libX11. Use `--x11` to select it explicitly.
 The X11 fallback supports mouse, wheel and keyboard input. It omits
 GPU glass, Wayland touch gestures and separate Wayland popovers.
-The initial player volume is 70%. System volume is left alone.
+Pear starts at 100% player volume and leaves system volume alone.
+**Remember volume on startup** is on for new profiles. Pear saves your level
+when you quit, including mute and the level to restore when you unmute.
+Turn it off to start at 100% every time.
 
 Home puts a record from your recommendations beside its artwork. Select
 the sleeve for the album, or choose a track in the index to start there.
@@ -27,11 +30,13 @@ Open **Preferences** with Ctrl+, or start with `--preferences`. In **Layout**,
 choose **Bottom dock**, **Mojave LCD** at the top, or **Stage** with a
 full-width scrubber above the controls. The queue icon toggles **Playing Next**
 when the window has room for a drawer. Closing it leaves your queue intact.
+**Repeat** beside Next cycles through repeat queue, repeat song (marked **1**)
+and off. Ctrl+R cycles through the same modes.
 The Pear logo opens the command palette. **Index** beside the logo opens
 Apple Music, Library and Playlists side by side. On smaller windows, use
 the list icon in the same spot. The arrow keys move between destinations,
-Enter opens one and Escape closes the index. Library pages also show a
-margin index when space permits. **Podcasts** links to Apple Podcasts in
+Enter opens one and Escape closes the index. The margin index is visible by
+default across pages. Press Ctrl+B to hide or restore it. **Podcasts** links to Apple Podcasts in
 your browser. **Home layout** switches between Feature and Shelves.
 
 In **Appearance → Liquid Ass**,

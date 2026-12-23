@@ -231,7 +231,14 @@ void player_action(struct app *a, enum action action, double value) {
         return;
     }
     if (action != VOLUME && action != PLAY && action != SEEK) return;
-    if (action == VOLUME) a->volume = value = fmax(0, fmin(value, 1));
+    if (action == VOLUME) {
+        value = fmax(0, fmin(value, 1));
+        if (a->controls && a->volume != value) {
+            if (value > 0) a->controls->resume_volume = value;
+            if (a->controls->view.remember) a->controls->changed = true;
+        }
+        a->volume = value;
+    }
     if (!a->have_song) {
         if (action == PLAY) {
             if (a->tabs[QUEUE].n)

@@ -41,7 +41,6 @@ struct popover {
     int pointer_x, pointer_y;
     enum popover_hit hovered, dragging;
     double scrub_frac;
-    double saved_volume;
 
     // Cached render state to avoid redundant SHM redraws.
     char last_id[25], last_name[240], last_artist[192];
@@ -631,7 +630,6 @@ struct popover *popover_open(struct app *a) {
     p->a = a;
     p->width = POPOVER_W;
     p->height = POPOVER_H;
-    p->saved_volume = 0.7;
     popover_compute_layout(&p->layout, p->width, p->height);
     p->te = text_open(pear_font, (size_t)((uintptr_t)pear_font_end - (uintptr_t)pear_font));
     return p;
@@ -921,12 +919,7 @@ void popover_pointer_button(struct popover *p, uint32_t button, bool pressed) {
         render_popover(p);
         break;
     case POP_HIT_VOLUME_BTN:
-        if (a->volume > 0.001) {
-            p->saved_volume = a->volume;
-            player_action(a, VOLUME, 0.0);
-        } else {
-            player_action(a, VOLUME, p->saved_volume > 0.05 ? p->saved_volume : 0.7);
-        }
+        player_action(a, VOLUME, a->volume > 0 ? 0 : a->controls->resume_volume);
         render_popover(p);
         break;
     default:

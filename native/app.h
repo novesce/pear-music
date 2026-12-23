@@ -183,7 +183,7 @@ struct library_fetch {
 };
 struct library_browser {
     char selected[192], filter[192];
-    int list_end, offset, limit, gallery_row;
+    int list_start, list_end, offset, limit, gallery_row;
     bool editing, collapsed, songs, narrow;
     char credit_song[96], artist_id[24];
     bool favorite_known, favorite;

@@ -235,7 +235,7 @@ static bool check_responsive_home(struct app *a) {
         struct hit play = page_hit(a, PLAY, 0), seek = page_hit(a, SEEK, 0);
         if (!play.w || !seek.w || (play.y < 78) != (player == 1) ||
             !page_hit(a, HOME_TRACK, 3).w || !page_hit(a, HOME_QUEUE, 0).w ||
-            !page_hit(a, TAB, LIBRARY).w || !page_hit(a, FOCUS, 1).w ||
+            !page_hit(a, SIDE_NAV, CIDER_NAV_SONGS).w || !page_hit(a, FOCUS, 1).w ||
             queue_drawer_at(a, 1330, 220)) return false;
         if (player == 2 && (seek.y >= play.y || seek.w < 1000)) return false;
         struct hit toggle = page_hit(a, PREF_ACTION, PR_CO_QUEUE_DRAWER);
@@ -252,8 +252,6 @@ static bool check_responsive_home(struct app *a) {
     return true;
 }
 
-// Check the real hit map after layout, including compact chrome, a docked
-// queue and auto zoom. Hidden margin rows must stay reachable from Index.
 static bool view_target(struct view *v, enum action op, int data) {
     struct hit h = page_hit(v->a, op, data);
     int z = zoom(v->a);
@@ -264,6 +262,50 @@ static bool view_target(struct view *v, enum action op, int data) {
     struct hit found = hit_at(v);
     return found.action == op && found.data == data;
 }
+// Use the actual transport, including the 1440 logical pixel window with
+// lyrics shown that used to hide Repeat. Check both the hit and the mode.
+static bool check_transports(struct app *a) {
+    struct preferences *p = &a->controls->view;
+    static const int widths[] = {800, 980, 1200, 1440};
+    a->hide_side = a->mini = p->compact_side = p->cider_queue_drawer = false;
+    a->motion = NULL;
+    a->scroller = NULL;
+    a->page = DISCOVER;
+    a->repeat = REPEAT_OFF;
+    a->have_song = true;
+    a->duration = 220;
+    p->sidebar_collapsed = p->hidden_places = 0;
+    p->auto_scale = true;
+    p->zoom = 100;
+    open_menu(a, HIDDEN);
+    for (unsigned i = 0; i < LEN(widths); ++i) {
+        int w = widths[i], h = i == 0 ? 560 : 778, scale = w == 1440 ? 2 : 1;
+        a->decorated = w != 980;
+        p->lyrics = w == 1440;
+        p->hide_empty = false;
+        if (!ui_resize(a, w * scale, h * scale, scale)) return false;
+        struct view v = {.a = a, .w = w, .h = h, .inside = true};
+        for (int player = 0; player < 3; ++player) {
+            p->cider_player_layout = player;
+            for (int click_no = 1; click_no <= 3; ++click_no) {
+                compose(a);
+                if (!view_target(&v, VOLUME, 0) || !view_target(&v, COMMAND, CMD_MUTE) ||
+                    !view_target(&v, NEXT, 0) || !view_target(&v, SEEK, 0) ||
+                    !view_target(&v, REPEAT, 0)) return false;
+                if (w == 1440 && player == 1 && page_hit(a, REPEAT, 0).y >= 78) return false;
+                click(&v, NULL, 1, 1, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+                click(&v, NULL, 2, 2, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+                if ((int)a->repeat != click_no % 3) return false;
+            }
+            for (int id = 0; id < CIDER_NAV_ITEM_COUNT; ++id)
+                if (!view_target(&v, SIDE_NAV, id)) return false;
+        }
+    }
+    return true;
+}
+
+// Check the real hit map after layout, including compact chrome, a docked
+// queue and auto zoom. Hidden margin rows must stay reachable from Index.
 static bool check_music_index(struct app *a) {
     struct controls *c = a->controls;
     struct preferences *p = &c->view;

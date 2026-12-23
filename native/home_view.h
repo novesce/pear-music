@@ -6,7 +6,7 @@ struct home_layout {
 };
 
 static struct home_layout home_layout(int width, int height, bool top) {
-    int rail = width >= 1100 && height >= 540 ? width / 4 : 0;
+    int rail = width >= 1060 && height >= 540 ? width / 4 : 0;
     int index = width < 620 ? 0 : clamp(width / 14, 54, 118);
     int pad = clamp(height / 30, 14, 34);
     int gap = clamp(width / 54, 14, 28);
@@ -216,7 +216,9 @@ static void home_view(struct app *a, int left, int end, int height) {
     int view = bottom - BAR;
     struct home_layout b = home_layout(width, view, ui_top_player(a));
     int x = left + b.index, w = end - x;
-    struct tile_grid grid = tile_grid(w, clamp(width / 74, 12, 24), clamp(view * 2 / 9, 136, 200), 246, EDITORIAL_MAX_ITEMS);
+    // A wide spread still fits eight covers beside the contents column.
+    int target = clamp(view * 2 / 9, 136, w >= 1480 ? 176 : 200);
+    struct tile_grid grid = tile_grid(w, clamp(width / 74, 12, 24), target, 246, EDITORIAL_MAX_ITEMS);
     int feature = a->controls->view.hide_hero || a->controls->view.cider_home_layout ? -1 : editorial_feature(h);
     int start = feature >= 0 ? 2 * b.pad + b.size : b.pad;
     const struct list *history = &a->tabs[HISTORY];

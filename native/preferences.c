@@ -181,6 +181,7 @@ void preferences_defaults(struct app *a) {
     p->lyric_size = 1;
     p->lyric_style = SL_STYLE_SPRING;
     p->backdrop = 50;
+    p->remember = true;
     p->volume_step = 5;
     p->early_ms = 250;
     p->motion_covers = true;
@@ -196,10 +197,15 @@ void preferences_read(struct app *a, json_t *j, bool initial) {
             a->controls->changed = true;
         if (style_upgrade_accents(j)) a->controls->changed = true;
         p->scroll_speed = number(j, "scrollSpeed", SCROLL_MIN, 100, SCROLL_DEFAULT);
-        p->remember = json_is_true(json_object_get(j, "rememberVolume"));
+        p->remember = !json_is_false(json_object_get(j, "rememberVolume"));
         if (p->remember && json_is_number(json_object_get(j, "volume"))) {
             double v = json_number_value(json_object_get(j, "volume"));
-            if (v >= 0 && v <= 1) a->volume = v;
+            if (v >= 0 && v <= 1) {
+                a->volume = v;
+                // Muted profiles also carry the level to restore on unmute.
+                double resume = v > 0 ? v : json_number_value(json_object_get(j, "unmuteVolume"));
+                if (resume > 0 && resume <= 1) a->controls->resume_volume = resume;
+            }
         }
         p->no_history = json_is_false(json_object_get(j, "historyEnabled"));
         p->lyric_offset = sl_offset_snap(number(j, "lyricOffsetMs", -SL_OFFSET_LIMIT_MS, SL_OFFSET_LIMIT_MS, 0));
@@ -470,7 +476,10 @@ void preferences_write(struct app *a, json_t *j) {
     json_object_set_new(j, "roomRelayUrl", json_string(p->room_relay_url));
     json_object_set_new(j, "catalogRegistryUrl", json_string(p->catalog_registry_url));
     json_object_set_new(j, "widgetWebhookUrl", json_string(p->widget_webhook_url));
-    if (p->remember) json_object_set_new(j, "volume", json_real(a->volume));
+    if (p->remember) {
+        json_object_set_new(j, "volume", json_real(a->volume));
+        if (!a->volume) json_object_set_new(j, "unmuteVolume", json_real(a->controls->resume_volume));
+    }
     if (p->profiles) json_object_set(j, "appearanceProfiles", p->profiles);
     if (p->song_offsets) json_object_set(j, "songOffsets", p->song_offsets);
     page_layouts_write(p->page_layouts, j);

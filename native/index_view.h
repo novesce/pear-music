@@ -60,39 +60,48 @@ static void music_index(struct app *a, int w, int h, int dim) {
     }
 }
 
-// The margin follows the same type grid as the content. It can lose the
-// first section on short windows, but never a partial group of destinations.
+// Fit all three sections even at the minimum full-page height. Only
+// extra user playlists below the built-in links depend on spare space.
 static void margin_index(struct app *a, int left, int end, int h) {
     struct preferences *p = &a->controls->view;
-    bool compact = p->compact_side;
-    int width = end - left - (compact ? 34 : 48);
-    int y = BAR + 16, bottom = content_bottom(a, h);
-    int first = bottom - y >= 16 * 27 + 3 * 42 ? 0 : 1;
+    bool compact = end - left == COMPACT_INDEX;
+    int width = end - left - (compact ? 32 : 46);
+    int y = BAR + (h < 650 ? 8 : 16), bottom = h - foot_reserve(a) - 4;
     int rows = 0;
     for (int i = 0; i < CIDER_NAV_ITEM_COUNT; ++i) {
         const struct cider_nav_spec *it = &cider_nav_items[i];
-        if (it->section >= first && !(p->sidebar_collapsed & (1u << it->section)) &&
-            !side_nav_hidden(it, p->hidden_places)) ++rows;
+        if (!(p->sidebar_collapsed & (1u << it->section)) && !side_nav_hidden(it, p->hidden_places)) ++rows;
     }
-    int step = clamp((bottom - y - (3 - first) * 42) / (rows ? rows : 1), 22, 38);
+    int room = bottom - y;
+    int head = clamp((room - rows * 24) / CIDER_NAV_SECTION_COUNT, 24, 52);
+    int step = clamp((room - CIDER_NAV_SECTION_COUNT * head) / (rows ? rows : 1), 16, 39);
+    int font = step < 22 ? 12 : step < 28 ? 13 : step >= 36 ? 16 : 15;
+    int number_size = clamp(head / 2, 14, 26);
+    int indent = head >= 40 ? 38 : 28;
     bool active = false;
-    box(a, end - (compact ? 18 : 25), y, 1, bottom - y, 0, RULE_STRONG);
-    for (int section = first; section < CIDER_NAV_SECTION_COUNT; ++section) {
+    box(a, end - (compact ? 16 : 23), y, 1, bottom - y, 0, RULE_SOFT);
+    for (int section = 0; section < CIDER_NAV_SECTION_COUNT; ++section) {
         bool folded = p->sidebar_collapsed & (1u << section);
         bool playlists = section == 2;
-        rule_h(a, left, y, width, RULE_STRONG);
-        accent_bar(a, left, y, 24);
+        int mid = y + head / 2;
+        rule_h(a, left, y, width, RULE_SOFT);
         if (!compact) {
             char number[4];
             snprintf(number, sizeof number, "%02d", section + 1);
-            text_tab(a, left, y + 28, 32, 21, PAINT(TEXT_INK, 144), number, false);
-            text(a, left + 34, y + 26, width - (playlists ? 90 : 56), 14, WHITE, index_titles[section], true);
-            if (playlists) tool(a, left + width - 39, y + 20, ICON_MORE, GRAY, PLAYLIST_LIST, 0);
+            text_tab(a, left, mid + number_size / 3, indent, number_size,
+                     PAINT(TEXT_INK, CONTRAST ? 220 : 118), number, false);
+            text(a, left + indent, mid + 5, width - indent - (playlists ? 48 : 20),
+                 font, WHITE, index_titles[section], true);
         }
-        icon(a, left + width - (compact ? 18 : 9), y + 20, 12, folded ? ICON_RIGHT : ICON_DOWN, GRAY);
-        reg(a, left, y + 3, width - (!compact && playlists ? 56 : 0), 34, SIDE_SECTION, section);
-        if (!compact && playlists) reg(a, left + width - 22, y + 3, 22, 34, SIDE_SECTION, section);
-        y += 39;
+        icon(a, left + width - (compact ? 18 : 8), mid, 12, folded ? ICON_RIGHT : ICON_DOWN, GRAY);
+        reg(a, left, y, width, head, SIDE_SECTION, section);
+        if (!compact && playlists) {
+            int cx = left + width - 36;
+            feedback(a, PLAYLIST_LIST, 0, cx - 15, y, 30, head, 4);
+            icon(a, cx, mid, 15, ICON_MORE, GRAY);
+            reg(a, cx - 15, y, 30, head, PLAYLIST_LIST, 0);
+        }
+        y += head;
         if (!folded) {
             for (int i = 0; i < CIDER_NAV_ITEM_COUNT; ++i) {
                 const struct cider_nav_spec *it = &cider_nav_items[i];
@@ -104,20 +113,20 @@ static void margin_index(struct app *a, int left, int end, int h) {
                     active = true;
                 }
                 feedback(a, SIDE_NAV, i, left - 4, y, width + 4, step, 3);
-                icon(a, left + (compact ? 18 : 10), y + step / 2, 16, it->icon, selected ? LIME : GRAY);
+                icon(a, left + (compact ? 18 : (indent - 8) / 2), y + step / 2, font + 1, it->icon,
+                     selected ? LIME : CONTRAST ? GRAY : PAINT(TEXT_INK, 164));
                 if (!compact)
-                    text(a, left + 30, y + step / 2 + 5, width - 30, 14, selected ? WHITE : GRAY, it->label, selected);
+                    text(a, left + indent, y + step / 2 + 5, width - indent, font, selected ? WHITE : GRAY, it->label, selected);
                 reg(a, left - 4, y, width + 4, step, SIDE_NAV, i);
                 y += step;
             }
         }
-        y += 3;
     }
     if (!(p->sidebar_collapsed & 4)) {
         for (int i = 0; i < playlist_count(a) && y + step <= bottom; ++i, y += step) {
             bool selected = a->page == PLAYLISTS && playlist_active(a) == i;
-            playlist_mark(a, i, left + (compact ? 18 : 10), y + step / 2, 19, selected);
-            if (!compact) text(a, left + 30, y + step / 2 + 5, width - 30, 14,
+            playlist_mark(a, i, left + (compact ? 18 : (indent - 8) / 2), y + step / 2, 19, selected);
+            if (!compact) text(a, left + indent, y + step / 2 + 5, width - indent, font,
                                selected ? WHITE : GRAY, playlist_name(a, i), selected);
             feedback(a, SHOW_PLAYLIST, i, left, y, width, step, 3);
             reg(a, left, y, width, step, SHOW_PLAYLIST, i);

@@ -17,7 +17,8 @@
         b.click();
         return true;
     };
-    let ended = false, blocked = false, level = 0.7;
+    // The first read must apply Pear's level even if the page has its own saved volume.
+    let ended = false, blocked = false, level = null;
     let opening = false;
     const visible = selector => Array.from(document.querySelectorAll(selector))
         .find(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
@@ -73,7 +74,7 @@
         if (event.target instanceof HTMLAudioElement) {
             ended = blocked = false;
             recentAudio = event.target;
-            recentAudio.volume = level;
+            if (level !== null) recentAudio.volume = level;
             if (speed !== null) applySpeed(recentAudio, speed);
         }
     }, true);
