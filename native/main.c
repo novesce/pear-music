@@ -2,12 +2,12 @@
 #include "app.h"
 #include "controls.h"
 #include "replay_panel.h"
-#define PEAR_CIDER_VIEWS_NAV_TABLE
 #include "cider_views_gen.h"
 #include "motion.h"
 #include "frame_clock.h"
 #include "raster.h"
 #include <sched.h>
+#include <spawn.h>
 #include "frame_stats.h"
 #include "scroll.h"
 #include <time.h>
@@ -282,6 +282,7 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         open_menu(a, h.data);
         break;
     case LOGIN:
+        if (a->controls->sheet == MUSIC_INDEX) open_menu(a, HIDDEN);
         // The sidebar, Home and Preferences use the same setup as the welcome guide.
         preferences_action(a, PR_SIGN_IN);
         break;
@@ -354,24 +355,17 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         }
         break;
     case SIDE_NAV:
-        if (h.data >= 0 && h.data < CIDER_NAV_ITEM_COUNT) {
-            const struct cider_nav_spec *it = &cider_nav_items[h.data];
-            if (it->kind == CIDER_NAV_TAB) {
-                navigate(a, (enum page)it->target);
-            } else if (it->kind == CIDER_NAV_LIBRARY) {
-                catalog_open(a, it->route, it->label);
-            } else if (it->kind == CIDER_NAV_COMMAND) {
-                command(a, it->target);
-            } else if (it->kind == CIDER_NAV_QUERY) {
-                COPY(a->query, it->route);
-                a->cider_view.search_artist_off = 0;
-                a->cider_view.search_album_off = 0;
-                navigate(a, SEARCH);
-                a->typing = false;
-                refresh(a);
-            }
-        }
+        open_destination(a, h.data);
         break;
+    case OPEN_PODCASTS: {
+        pid_t pid;
+        char *argv[] = {"xdg-open", "https://podcasts.apple.com/", NULL};
+        if (posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ))
+            COPY(a->status, "Open podcasts.apple.com in your browser.");
+        else
+            (void)ring_reap(a->ring, pid);
+        break;
+    }
     case CIDER_VIEW_OP:
         switch (h.data) {
         case 0:
@@ -475,9 +469,11 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         if (a->scroller) a->scroller->page = PAGES;
         break;
     case BROWSE_LIST:
-        if (a->browser.narrow) {
+        if (a->browser.narrow || h.data == 1) {
             a->browser.selected[0] = 0;
             a->browser.collapsed = false;
+            a->tabs[LIBRARY].first = a->browser.gallery_row;
+            if (a->scroller) a->scroller->page = PAGES;
         } else a->browser.collapsed = !a->browser.collapsed;
         break;
     case BROWSE_PICK:
@@ -486,6 +482,8 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
         break;
     case BROWSE_SEARCH:
         if (h.data) a->browser.filter[0] = 0;
+        a->browser.offset = a->browser.gallery_row = 0;
+        if (!*a->browser.selected) a->tabs[LIBRARY].first = 0;
         a->browser.editing = true;
         break;
     case BROWSE_PLAY: {
@@ -1127,11 +1125,12 @@ static bool browser_key(struct app *a, unsigned sym, unsigned mods, const char *
             g->filter[n] = 0;
         } else if (!(mods & ~2u) && bytes && (unsigned char)*utf >= 32 && n + bytes < sizeof g->filter)
             memcpy(g->filter + n, utf, bytes + 1);
-        g->offset = 0;
+        g->offset = g->gallery_row = 0;
+        if (!*g->selected) library->first = 0;
         return true;
     }
     if (mods || (!step && sym != XKB_KEY_Return)) return false;
-    if (!g->songs && step) {
+    if ((!*g->selected || !g->songs) && step) {
         int count = browser_indices(a, rows, true);
         int i = 0;
         while (i < count && !browser_matches(a, &a->tabs[LIBRARY].songs[rows[i]])) i++;
@@ -2913,7 +2912,7 @@ static bool offscreen(struct view *v, bool picture) {
         for (int first = 0; first <= 1; first++) {
             discover->first = first;
             compose(a);
-            struct view cursor = {.a = a, .w = 820, .h = 632, .x = 450, .y = 37};
+            struct view cursor = {.a = a, .w = 820, .h = 632, .x = 450, .y = 10};
             if (hit_at(&cursor).action != TITLEBAR ||
                 pointer_shape(&cursor) != WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT)
                 return false;
@@ -2967,6 +2966,10 @@ static bool offscreen(struct view *v, bool picture) {
     }
     if (!check_responsive_home(a)) {
         fprintf(stderr, "Responsive Home controls or shelf geometry failed\n");
+        return false;
+    }
+    if (!check_music_index(a)) {
+        fprintf(stderr, "Music index routes or hit regions failed\n");
         return false;
     }
     fprintf(stderr, "Native checks passed. CPU packing, catalog validation, native views and command "

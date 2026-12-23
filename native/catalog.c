@@ -808,11 +808,7 @@ static void open_library(struct app *a, const char *route, const char *title, bo
         }
         return;
     }
-    if (!strcmp(route, "podcasts")) {
-        COPY(a->status, "Podcasts — use Search or Apple Podcasts links");
-        a->dirty = true;
-        return;
-    }
+    if (!strcmp(route, "podcasts")) return; // The page links out to Apple Podcasts.
     if (!strcmp(route, "recently-added") && (a->offline || a->guest)) {
         const struct list *src = a->tabs[HISTORY].n ? &a->tabs[HISTORY] :
                                  a->tabs[FILES].n ? &a->tabs[FILES] : &a->tabs[TOP];

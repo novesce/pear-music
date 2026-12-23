@@ -27,9 +27,12 @@ Open **Preferences** with Ctrl+, or start with `--preferences`. In **Layout**,
 choose **Bottom dock**, **Mojave LCD** at the top, or **Stage** with a
 full-width scrubber above the controls. The queue icon toggles **Playing Next**
 when the window has room for a drawer. Closing it leaves your queue intact.
-The Pear logo opens the command palette. **Library** opens the sidebar
-with your collections and playlists. **Home layout** switches between
-Editorial and Bento.
+The Pear logo opens the command palette. **Index** beside the logo opens
+Apple Music, Library and Playlists side by side. On smaller windows, use
+the list icon in the same spot. The arrow keys move between destinations,
+Enter opens one and Escape closes the index. Library pages also show a
+margin index when space permits. **Podcasts** links to Apple Podcasts in
+your browser. **Home layout** switches between Feature and Shelves.
 
 In **Appearance → Liquid Ass**,
 choose Regular, Clear, Frosted, Vivid or Crystal. Drag **Intensity**, then
@@ -241,15 +244,18 @@ Use Apple Library's Favorite Songs collection for an online refresh.
 
 ### Artist and album pages
 
-In **Library → Artists** or **Genres**, filter the list on the left, select
-a name and switch between **Albums** and **Songs**. Both views group the
+In **Index → Artists** or **Genres**, filter the gallery, choose a cover
+and switch between **Albums** and **Songs**. A single album opens beside
+its track list when space permits. Use the back arrow above the list to
+return to the gallery. Both views group the
 tracks as Apple returns each page. Keep the view open while it loads.
 Pear stops on a missing or invalid next offset, or after six consecutive
 pages without new matches. Use Refresh to resume an interrupted load.
-Play, shuffle and queue actions use the selection loaded when you click. At narrow widths, use the list button to return to the index.
+Play, shuffle and queue actions use the selection loaded when you click.
 
 Click an artist’s name in the player or search results, or the chevron by
-their library heading, to open their catalog profile. It includes Top Songs,
+their library heading, to open their catalog profile. On wider windows,
+choose **Artist page** beside the name. It includes Top Songs,
 Latest Release, albums, singles and videos where available. Apple Music can
 also supply portraits, playlists, similar artists and a biography. The star
 appears when Apple reports the artist’s favorite state.

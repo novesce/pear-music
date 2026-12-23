@@ -120,7 +120,7 @@ static void pref_layout(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     static const char *const places[] = {"Below title", "Top right"};
     static const char *const playouts[] = {"Bottom dock", "Mojave LCD", "Stage"};
-    static const char *const hlayouts[] = {"Editorial", "Bento"};
+    static const char *const hlayouts[] = {"Feature", "Shelves"};
     pref_card(a, x, y, w, layout_height(a), "03 · Layout");
     x += 21;
     w -= 42;
@@ -316,7 +316,7 @@ static void pref_appearance(struct app *a, int x, int y, int w) {
             reg(a, left, bar, len, 40, PREF_ACTION, PR_LOOK + i + 2);
         }
         pref_slider(a, x, y + 86, w, "Intensity", a->intensity, PR_AMOUNT);
-        pref_switch(a, x, y + 128, w, "Less Liquid Glass (Cider)", p->cider_glass, PR_GLASS_CIDER);
+        pref_switch(a, x, y + 128, w, "Reduce glass on controls", p->cider_glass, PR_GLASS_CIDER);
         text(a, x, y + 170, 90, 14, WHITE, p->fine ? "Show less" : "Fine tune", true);
         icon(a, x + 83, y + 165, 15, p->fine ? ICON_UP : ICON_DOWN, GRAY);
         reg(a, x, y + 148, 103, 34, PREF_ACTION, PR_FINE);

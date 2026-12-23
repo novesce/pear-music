@@ -9,7 +9,7 @@
 
 static inline bool song_table_shown(const struct app *a) {
     if (a->page == LIBRARY) return !*a->library_route || !strcmp(a->library_route, "songs");
-    return a->page == FAVORITES && a->controls && a->controls->view.cider_player_layout == 2 && !a->mini;
+    return a->page == FAVORITES && !a->mini;
 }
 
 // first is a display row. selected, hit data, and song identities are source indices.

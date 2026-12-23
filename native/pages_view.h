@@ -107,7 +107,7 @@ static void page_cards_draw(struct app *a, enum page_section section, int x, int
         int idx = i + a->pages->shelf[section];
         const struct song *s = &cards->items[idx];
         int data = section << 8 | idx;
-        art_rounded(a, s, left, top, size, section == SEC_SIMILAR ? size / 2 : 9, i);
+        art_rounded(a, s, left, top, size, 3, i);
         if (section == SEC_VIDEOS) {
             int cx = left + 23, cy = top + size - 23;
             box(a, cx - 15, cy - 15, 30, 30, 15, RGBA(0, 0, 0, 160));
@@ -115,7 +115,7 @@ static void page_cards_draw(struct app *a, enum page_section section, int x, int
         }
         text(a, left, top + size + 22, size, 14, WHITE, s->name, true);
         text(a, left, top + size + 41, size, 12, GRAY, s->artist, false);
-        feedback(a, PAGE_ITEM, data, left - 4, top - 4, size + 8, size + 52, 10);
+        feedback(a, PAGE_ITEM, data, left - 4, top - 4, size + 8, size + 52, 3);
         reg(a, left, top, size, size + 48, PAGE_ITEM, data);
     }
 }
@@ -225,7 +225,7 @@ static void profile_song(struct app *a, int x, int end, int y, int stride, int i
 
 // Both passes use identical dimensions. Only visible cards and song rows
 // submit artwork requests or register hits.
-static int page_section_view(struct app *a, enum page_section s, int x, int end, int top, bool draw) {
+static int page_section_view(struct app *a, enum page_section s, int x, int end, int top, bool draw, int number) {
     struct pages *p = a->pages;
     const struct page_layout *l = pages_layout(a);
     bool expanded = p->expanded & (1u << s), more = false;
@@ -274,8 +274,11 @@ static int page_section_view(struct app *a, enum page_section s, int x, int end,
         height = page_paragraph(a, s, x, y, w, draw, &more);
     }
     if (draw) {
-        rule_h(a, x, top, w, RULE_SOFT);
-        text(a, x, top + 32, w - (more ? 166 : 0), 20, WHITE, page_section_title(s), true);
+        rule_h(a, x, top, w, RULE_STRONG);
+        accent_bar(a, x, top, 32);
+        int gutter = w >= 480 ? 54 : 0;
+        home_index(a, x, top + 11, gutter, number);
+        text(a, x + gutter, top + 33, w - gutter - (more ? 166 : 0), 22, WHITE, page_section_title(s), true);
         if (more) {
             int data = PAGE_OP(PA_MORE, s);
             feedback(a, PAGE_ACTION, data, end - 93, top + 7, 93, 34, 6);
@@ -286,77 +289,50 @@ static int page_section_view(struct app *a, enum page_section s, int x, int end,
     return height + 68;
 }
 
-// Pull a restrained base colour from a small sample grid. Only the banner
-// uses this dark tint, so white type stays readable in light themes too.
-static uint32_t artist_tint(const uint32_t *image, int edge) {
-    int r = 0, g = 0, b = 0;
-    if (image)
-        for (int j = 1; j < 16; j += 2)
-            for (int i = 1; i < 16; i += 2) {
-                uint32_t pixel = image[(j * edge / 16) * edge + i * edge / 16];
-                r += pixel & 255;
-                g += (pixel >> 8) & 255;
-                b += (pixel >> 16) & 255;
-            }
-    return RGBA(19 + r / 168, 19 + g / 168, 23 + b / 168, 255);
-}
-static void profile_button(struct app *a, int x, int y, int w, enum icon_id id, const char *label,
-                           enum action op, int data, bool primary) {
-    uint32_t ink = primary ? on_accent(LIME) : 0xffffffff;
-    box(a, x, y, w, 36, 18, primary ? LIME : RGBA(255,255,255,39));
-    feedback(a, op, data, x, y, w, 36, 18);
-    icon(a, x + 21, y + 18, 15, id, ink);
-    text(a, x + 36, y + 23, w - 42, 13, ink, label, true);
-    reg(a, x, y, w, 36, op, data);
-}
+// Artwork keeps its original aspect. Reserve space for long names and
+// for the station, favorite and layout actions before sizing the portrait.
 static void artist_header(struct app *a, int x, int end, int y, int height) {
     struct pages *p = a->pages;
     const struct list *l = &a->tabs[CATALOG];
-    const struct song *s = *p->portrait.art ? &p->portrait : l->n ? l->songs : &p->latest;
-    int edge = 0, w = end - x;
-    const uint32_t *im = *s->art ? panorama(a, s, &edge) : NULL;
-    int left = pixels(a, x), top = pixels(a, y), h = pixels(a, height);
-    int first = clamp(pixels(a, BAR) - top, 0, h);
-    int last = clamp(pixels(a, a->ui->clip_bottom) - top, 0, h);
-    struct hero_job job = {a, im, edge, left, top, clamp(pixels(a,w), 0, (int)a->width-left),
-                           h, pixels(a, 14), first, 1, 0, 0, artist_tint(im, edge)};
-    if (last > first) record(a, hero_rows, &job, sizeof job, top + first, last - first);
-    int margin = clamp(w / 32, 16, 34), tx = x + margin, by = y + height - margin - 36;
-    int size = a->controls->view.small_titles ? 32 : clamp(w / 17, 30, 56);
-    int room = w * 64 / 100 - margin;
-    const char *title = a->catalog_title;
-    int tw = measure(a, title, title + strlen(title), size);
-    if (tw > room) size = clamp(size * room / tw, 23, size);
+    const struct song *art = *p->portrait.art ? &p->portrait : l->n ? l->songs : &p->latest;
+    int w = end - x;
+    int inset = w >= 780 ? clamp(w / 14, 54, 116) : 0;
+    int side = *art->art && w >= 540 ? clamp(w / 3, 140, height) : 0;
+    int right = end - (side ? side + 26 : 0);
+    int left = x + inset, width = right - left;
+    if (side) home_cover(a, end - side, y + (height - side) / 2, side, art);
+    home_index(a, x, y, inset, 1);
+    accent_bar(a, left, y + 10, 31);
+    home_label(a, left + 43, y + 15, width - 150, "ARTIST", 11);
+    home_link(a, right - 86, y + 12, 86, "Edit page", PAGE_ACTION, PAGE_OP(PA_EDIT, 0));
+    if (a->catalog_albums_n && width >= 318)
+        home_link(a, right - 182, y + 12, 83, "Albums", OPEN_PANEL, ARTIST_ALBUMS);
+
+    int by = y + height - 40;
     char detail[240];
-    snprintf(detail, sizeof detail, "%s%s%s", p->genre, *p->genre && *p->origin ? " · " : "", p->origin);
-    text(a, tx, by - (*detail ? 52 : 26), room, size, 0xffffffff, title, true);
-    text(a, tx, by - 22, room, 14, RGBA(255,255,255,216), detail, false);
+    snprintf(detail, sizeof detail, "%s%s%s", p->genre, *p->genre && *p->origin ? "  ·  " : "", p->origin);
+    int headroom = height - 82 - (*detail ? 27 : 0);
+    home_title(a, left, y + 34 + headroom / 2, width, headroom * 3 / 2 + 52, a->catalog_title);
+    if (*detail) text(a, left, by - 19, width, 15, GRAY, detail, false);
+    int next = left;
     if (l->n) {
-        profile_button(a, tx, by, 91, ICON_PLAY, "Play", ROW, 0, true);
-        profile_button(a, tx + 101, by, 110, ICON_SHUFFLE, "Shuffle", SHUFFLE_PLAY, 0, false);
+        home_button(a, left, by, 96, 40, ICON_PLAY, "Play", ROW, 0);
+        tool(a, left + 124, by + 20, ICON_SHUFFLE, WHITE, SHUFFLE_PLAY, 0);
+        next += 151;
     }
-    if (*a->catalog_artist_id && w >= 365)
-        profile_button(a, tx + (l->n ? 221 : 0), by, 96, ICON_RADIO, "Radio", ARTIST_STATION, 0, false);
-    if (p->favorite_known && *a->catalog_artist_id && w >= 430) {
-        box(a, tx + 327, by, 36, 36, 18, RGBA(0,0,0,92));
-        tool(a, tx + 345, by + 18, ICON_STAR, p->favorite ? LIME : 0xffffffff, ARTIST_STAR, 0);
-    }
-    int edit = PAGE_OP(PA_EDIT, 0);
-    box(a, end - 105, y + 15, 90, 32, 16, RGBA(0,0,0,146));
-    feedback(a, PAGE_ACTION, edit, end - 105, y + 15, 90, 32, 16);
-    text(a, end - 90, y + 36, 69, 12, 0xffffffff, "Edit page", true);
-    reg(a, end - 105, y + 15, 90, 32, PAGE_ACTION, edit);
-    if (a->catalog_albums_n && w >= 520) {
-        box(a, end - 199, y + 15, 85, 32, 16, RGBA(0,0,0,146));
-        feedback(a, OPEN_PANEL, ARTIST_ALBUMS, end - 199, y + 15, 85, 32, 16);
-        text(a, end - 184, y + 36, 60, 12, 0xffffffff, "Albums", true);
-        reg(a, end - 199, y + 15, 85, 32, OPEN_PANEL, ARTIST_ALBUMS);
+    if (*a->catalog_artist_id) {
+        icon(a, next + 13, by + 20, 17, ICON_RADIO, WHITE);
+        text(a, next + 33, by + 25, 61, 14, WHITE, "Radio", true);
+        feedback(a, ARTIST_STATION, 0, next - 2, by, 85, 40, 3);
+        reg(a, next - 2, by, 85, 40, ARTIST_STATION, 0);
+        if (p->favorite_known) tool(a, next + 107, by + 20, ICON_STAR, p->favorite ? LIME : WHITE, ARTIST_STAR, 0);
     }
 }
 
 static int page_flow(struct app *a, int x, int end, int y, bool draw) {
     struct pages *p = a->pages;
     const struct page_layout *l = pages_layout(a);
+    int number = 2;
     bool pair = p->kind == PAGE_ARTIST && l->order[0] == SEC_TOP_SONGS && l->order[1] == SEC_LATEST &&
                 page_layout_shown(l, SEC_TOP_SONGS) && page_layout_shown(l, SEC_LATEST) &&
                 p->has_latest && l->top_songs == 5 && !(p->expanded & (1u << SEC_TOP_SONGS)) &&
@@ -366,20 +342,25 @@ static int page_flow(struct app *a, int x, int end, int y, bool draw) {
         if (!page_layout_shown(l, s) || (p->kind == PAGE_ARTIST && !pages_count(a, s))) continue;
         if (pair && i == 0) {
             int size = clamp((end - x) / 4, 168, a->controls->view.compact ? 186 : 240);
-            int right = page_section_view(a, SEC_TOP_SONGS, x + size + 32, end, y, draw);
+            int right = page_section_view(a, SEC_TOP_SONGS, x + size + 32, end, y, draw, number + 1);
             if (draw && y + size + 100 > BAR) {
                 const struct song *latest = &p->latest;
                 int data = SEC_LATEST << 8;
-                text(a, x, y + 32, size, 20, WHITE, page_section_title(SEC_LATEST), true);
-                art_rounded(a, latest, x, y + 48, size, 10, 0);
+                rule_h(a, x, y, size, RULE_STRONG);
+                accent_bar(a, x, y, 32);
+                int gutter = size >= 204 ? 54 : 0;
+                home_index(a, x, y + 11, gutter, number);
+                text(a, x + gutter, y + 33, size - gutter, 19, WHITE, page_section_title(SEC_LATEST), true);
+                art_rounded(a, latest, x, y + 48, size, 3, 0);
                 text(a, x, y + size + 69, size, 14, WHITE, latest->name, true);
                 text(a, x, y + size + 89, size, 12, GRAY, latest->album, false);
-                feedback(a, PAGE_ITEM, data, x, y + 48, size, size + 48, 10);
+                feedback(a, PAGE_ITEM, data, x, y + 48, size, size + 48, 3);
                 reg(a, x, y + 48, size, size + 48, PAGE_ITEM, data);
             }
             y += right > size + 118 ? right : size + 118;
             i++;
-        } else y += page_section_view(a, s, x, end, y, draw);
+            number += 2;
+        } else y += page_section_view(a, s, x, end, y, draw, number++);
     }
     return y;
 }
@@ -392,7 +373,7 @@ static void page_sections(struct app *a, int x, int end, int bottom, int size) {
         return;
     }
     bool artist = p->kind == PAGE_ARTIST;
-    int height = bottom - BAR, start = artist ? clamp((end - x) * 3 / 10, 208, 312) + 14 : size + 30;
+    int height = bottom - BAR, start = artist ? clamp((end - x) * 3 / 10, 210, clamp(height / 2, 210, 360)) + 46 : size + 30;
     p->viewport = height;
     int total = page_flow(a, x, end, start, false);
     int max = total > height ? total - height : 0;
@@ -401,7 +382,7 @@ static void page_sections(struct app *a, int x, int end, int bottom, int size) {
     a->ui->clip_top = BAR;
     a->ui->clip_bottom = bottom;
     if (offset < start) {
-        if (artist) artist_header(a, x, end, BAR - offset, start - 14);
+        if (artist) artist_header(a, x, end, BAR + 21 - offset, start - 46);
         else collection_header(a, x, end, BAR + 8 - offset, size);
     }
     int y = BAR + start - offset;

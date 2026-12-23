@@ -131,7 +131,7 @@ enum action {
     PAGE_DRAG,   // a section's handle in Edit page, by slot
     REPLAY_ACTION,
     ARTIST_STATION,
-    WIDGET_PLAY, PLAY_AFTER, QUEUE_ROW, QUEUE_END, UNDO_QUEUE
+    WIDGET_PLAY, PLAY_AFTER, QUEUE_ROW, QUEUE_END, UNDO_QUEUE, OPEN_PODCASTS
 };
 // Mouse and touch must capture the same controls until release or cancel.
 static inline bool action_drags(enum action action) {
@@ -183,7 +183,7 @@ struct library_fetch {
 };
 struct library_browser {
     char selected[192], filter[192];
-    int list_end, offset, limit;
+    int list_end, offset, limit, gallery_row;
     bool editing, collapsed, songs, narrow;
     char credit_song[96], artist_id[24];
     bool favorite_known, favorite;

@@ -217,7 +217,7 @@ static void home_view(struct app *a, int left, int end, int height) {
     struct home_layout b = home_layout(width, view, ui_top_player(a));
     int x = left + b.index, w = end - x;
     struct tile_grid grid = tile_grid(w, clamp(width / 74, 12, 24), clamp(view * 2 / 9, 136, 200), 246, EDITORIAL_MAX_ITEMS);
-    int feature = a->controls->view.hide_hero ? -1 : editorial_feature(h);
+    int feature = a->controls->view.hide_hero || a->controls->view.cider_home_layout ? -1 : editorial_feature(h);
     int start = feature >= 0 ? 2 * b.pad + b.size : b.pad;
     const struct list *history = &a->tabs[HISTORY];
     int order[EDITORIAL_MAX_SHELVES + 1], count = 0;

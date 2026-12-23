@@ -144,7 +144,8 @@ enum sheet {
     WIDGET_EDIT,
     BROWSER_OPTIONS,
     CLOUD_EDIT_CONFIRM,
-    CLOUD_POSITION
+    CLOUD_POSITION,
+    MUSIC_INDEX
 };
 struct choice {
     char title[132], detail[128];
@@ -233,6 +234,7 @@ void navigate(struct app *a, enum page page);
 void history_push(struct app *, enum page);
 void history_go(struct app *, int slot);
 void history_forget_library(struct app *);
+void open_destination(struct app *, int);
 void open_menu(struct app *a, enum sheet type);
 void choose(struct app *a, int i);
 void plugin_controls_updated(struct app *a);

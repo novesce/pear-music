@@ -103,7 +103,7 @@ OPTIONS: tuple[CiderOpt, ...] = (
              "components.ImmersiveSolarium.QueueIsDrawer", "Right-hand Playing Next drawer", 0),
     CiderOpt(2, "choice", "cider_home_layout", "PR_CO_HOME_LAYOUT", "ciderHomeLayout",
              "appleMusic.home.layoutMode", "Home layout", 0, 0, 1,
-             ("Editorial", "Bento"), ("classic", "bento")),
+             ("Feature", "Shelves"), ("classic", "bento")),
     CiderOpt(2, "choice", "cider_appearance", "PR_CO_APPEARANCE", "ciderAppearance",
              "visual.appearance", "Appearance mode", 0, 0, 2,
              ("Dark", "Light", "Auto"), ("dark", "light", "auto")),
@@ -139,9 +139,9 @@ OPTIONS: tuple[CiderOpt, ...] = (
              "components.PlayerBarVisualizer.Look", "Player bar visualizer", 0, 0, 3,
              ("Off", "Bars", "Wave", "Glow"), ("off", "bars", "wave", "glow")),
     CiderOpt(2, "bool", "cider_sidebar_wordmark", "PR_CO_WORDMARK", "ciderSidebarWordmark",
-             "components.Sidebar.ShowWordmark", "Show wordmark in sidebar", 0),
+             "components.Sidebar.ShowWordmark", "Show Pear name in the index", 0),
     CiderOpt(2, "bool", "cider_sidebar_profile", "PR_CO_SIDE_PROFILE", "ciderSidebarProfile",
-             "components.SidebarProfile.Enabled", "Show profile footer in sidebar", 1),
+             "components.SidebarProfile.Enabled", "Show account in the index", 1),
     CiderOpt(2, "bool", "cider_quick_actions", "PR_CO_QUICK_ACT", "ciderShowQuickActions",
              "components.MojaveLayouts.ShowQuickActions", "Show player quick actions", 1),
 
@@ -411,7 +411,7 @@ def generate_header() -> str:
     lines.append("static void pref_cider_options(struct app *a, int x, int y, int w) {")
     lines.append("    const struct preferences *p = &a->controls->view;")
     lines.append("    int tab = clamp(p->cider_opt_tab, 0, CIDER_OPT_TABS - 1);")
-    lines.append('    pref_card(a, x, y, w, cider_options_height(a), "Cider v4.1.0 options");')
+    lines.append('    pref_card(a, x, y, w, cider_options_height(a), "Advanced preferences");')
     lines.append("    x += 21; w -= 42;")
     lines.append("    int bar = y + 72;")
     lines.append("    highlight(a, x, bar, w, 36, 3, PAINT(TEXT_INK, 14));")

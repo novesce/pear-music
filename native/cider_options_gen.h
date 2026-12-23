@@ -674,7 +674,7 @@ static void cider_opt_slider(struct app *a, int x, int y, int width, const char 
 static void pref_cider_options(struct app *a, int x, int y, int w) {
     const struct preferences *p = &a->controls->view;
     int tab = clamp(p->cider_opt_tab, 0, CIDER_OPT_TABS - 1);
-    pref_card(a, x, y, w, cider_options_height(a), "Cider v4.1.0 options");
+    pref_card(a, x, y, w, cider_options_height(a), "Advanced preferences");
     x += 21; w -= 42;
     int bar = y + 72;
     highlight(a, x, bar, w, 36, 3, PAINT(TEXT_INK, 14));
@@ -755,7 +755,7 @@ static void pref_cider_options(struct app *a, int x, int y, int w) {
         row += 40;
         pref_switch(a, x, row, w, "Right-hand Playing Next drawer", p->cider_queue_drawer, PR_CO_QUEUE_DRAWER);
         row += 40;
-        { static const char *const ch[] = {"Editorial", "Bento"};
+        { static const char *const ch[] = {"Feature", "Shelves"};
           pref_choice(a, x, row, w, "Home layout", ch, 2, clamp(p->cider_home_layout, 0, 1), PR_CO_HOME_LAYOUT); }
         row += 40;
         { static const char *const ch[] = {"Dark", "Light", "Auto"};
@@ -791,9 +791,9 @@ static void pref_cider_options(struct app *a, int x, int y, int w) {
         { static const char *const ch[] = {"Off", "Bars", "Wave", "Glow"};
           pref_choice(a, x, row, w, "Player bar visualizer", ch, 4, clamp(p->cider_bar_vis, 0, 3), PR_CO_BAR_VIS); }
         row += 40;
-        pref_switch(a, x, row, w, "Show wordmark in sidebar", p->cider_sidebar_wordmark, PR_CO_WORDMARK);
+        pref_switch(a, x, row, w, "Show Pear name in the index", p->cider_sidebar_wordmark, PR_CO_WORDMARK);
         row += 40;
-        pref_switch(a, x, row, w, "Show profile footer in sidebar", p->cider_sidebar_profile, PR_CO_SIDE_PROFILE);
+        pref_switch(a, x, row, w, "Show account in the index", p->cider_sidebar_profile, PR_CO_SIDE_PROFILE);
         row += 40;
         pref_switch(a, x, row, w, "Show player quick actions", p->cider_quick_actions, PR_CO_QUICK_ACT);
         row += 40;

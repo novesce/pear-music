@@ -251,3 +251,73 @@ static bool check_responsive_home(struct app *a) {
     }
     return true;
 }
+
+// Check the real hit map after layout, including compact chrome, a docked
+// queue and auto zoom. Hidden margin rows must stay reachable from Index.
+static bool view_target(struct view *v, enum action op, int data) {
+    struct hit h = page_hit(v->a, op, data);
+    int z = zoom(v->a);
+    if (!h.w || !h.h || h.x < 0 || h.y < 0 || (h.x + h.w) * z > (int)v->w * 100 ||
+        (h.y + h.h) * z > (int)v->h * 100) return false;
+    v->x = (h.x + h.w / 2) * z / 100;
+    v->y = (h.y + h.h / 2) * z / 100;
+    struct hit found = hit_at(v);
+    return found.action == op && found.data == data;
+}
+static bool check_music_index(struct app *a) {
+    struct controls *c = a->controls;
+    struct preferences *p = &c->view;
+    static const char *const labels[] = {
+        "Home", "New", "Radio", "Concerts", "Videos",
+        "Recently Added", "Songs", "Albums", "Artists", "Genres", "Podcasts", "Downloads", "History",
+        "Create New", "All Playlists", "Favourite Songs"
+    };
+    static const int sizes[][3] = {{800,560,1}, {980,632,2}, {1460,856,1}, {2560,1340,1}};
+    a->page = LIBRARY;
+    COPY(a->library_route, "songs");
+    a->have_song = a->mini = p->lyrics = false;
+    a->motion = NULL;
+    a->scroller = NULL;
+    p->auto_scale = true;
+    p->zoom = 100;
+    for (unsigned step = 0; step < LEN(sizes); ++step) {
+        int w = sizes[step][0], h = sizes[step][1], scale = sizes[step][2];
+        struct view v = {.a = a, .w = w, .h = h, .inside = true};
+        a->decorated = step > 1;
+        p->compact_side = step == 3;
+        p->sidebar_collapsed = step < 2 ? 7 : 0;
+        p->hidden_places = step < 2 ? 255 : 0;
+        a->hide_side = !step;
+        p->cider_queue_drawer = step == 1;
+        p->cider_player_layout = step == 2 ? 1 : step == 1 ? 2 : 0;
+        if (!ui_resize(a, w * scale, h * scale, scale)) return false;
+        open_menu(a, HIDDEN);
+        compose(a);
+        if (step >= 2)
+            for (unsigned i = 0; i < LEN(labels); ++i)
+                if (!view_target(&v, SIDE_NAV, i)) return false;
+        if (!view_target(&v, OPEN_PANEL, MUSIC_INDEX)) return false;
+        action(&v, hit_at(&v), 0);
+        compose(a);
+        if (c->sheet != MUSIC_INDEX || c->count < (int)LEN(labels)) return false;
+        for (unsigned i = 0; i < LEN(labels); ++i) {
+            const struct choice *row = &c->items[i];
+            if (row->op != OPEN_DESTINATION || row->argument != (int)i || strcmp(row->title, labels[i]) ||
+                !view_target(&v, MENU_CHOICE, i)) return false;
+        }
+        menu_key(a, XKB_KEY_Right, 0, "");
+        if (c->cursor != CIDER_NAV_RECENTLY_ADDED) return false;
+        menu_key(a, XKB_KEY_Right, 0, "");
+        if (c->cursor != CIDER_NAV_CREATE_PL) return false;
+        menu_key(a, XKB_KEY_Return, 0, "");
+        if (c->sheet != NEW_LIST) return false;
+    }
+    open_menu(a, MUSIC_INDEX);
+    choose(a, CIDER_NAV_PODCASTS);
+    compose(a);
+    if (a->page != LIBRARY || strcmp(a->library_route, "podcasts") || !page_hit(a, OPEN_PODCASTS, 0).w)
+        return false;
+    open_menu(a, MUSIC_INDEX);
+    choose(a, CIDER_NAV_HISTORY);
+    return a->page == HISTORY && c->sheet == HIDDEN;
+}

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define PEAR_CONTROL_TABLE
 #include "controls.h"
+#define PEAR_CIDER_VIEWS_NAV_TABLE
+#include "cider_views_gen.h"
 #include "library_browser.h"
 #include "replay_panel.h"
 #include "library.h"
@@ -405,6 +407,25 @@ static void batch_choices(struct app *a, int count, bool group) {
            "Play all after this list", note, QUEUE_BATCH, -count);
 }
 
+// The permanent index and the compact contents sheet share one set of
+// destinations. Keep route changes on the regular navigation/history path.
+void open_destination(struct app *a, int id) {
+    if ((unsigned)id >= CIDER_NAV_ITEM_COUNT) return;
+    const struct cider_nav_spec *item = &cider_nav_items[id];
+    switch (item->kind) {
+    case CIDER_NAV_TAB: navigate(a, item->target); break;
+    case CIDER_NAV_LIBRARY: catalog_open(a, item->route, item->label); break;
+    case CIDER_NAV_COMMAND: command(a, item->target); break;
+    case CIDER_NAV_QUERY:
+        COPY(a->query, item->route);
+        a->cider_view.search_artist_off = a->cider_view.search_album_off = 0;
+        navigate(a, SEARCH);
+        a->typing = false;
+        refresh(a);
+        break;
+    }
+}
+
 void open_menu(struct app *a, enum sheet type) {
     struct controls *c = a->controls;
     if (type == LYRIC_FIND && c->sheet != LYRIC_FIND) c->lyric_return = c->sheet;
@@ -562,6 +583,18 @@ void open_menu(struct app *a, enum sheet type) {
                 button(a, ICON_DOWNLOAD, "Save a FLAC copy", CONVERT_LOCAL, 0);
             button(a, ICON_SOUND, "Audio details", OPEN, INFO);
         }
+        break;
+    case MUSIC_INDEX:
+        COPY(c->title, "Index");
+        for (int i = 0; i < CIDER_NAV_ITEM_COUNT; ++i) {
+            const struct cider_nav_spec *item = cider_nav_items + i;
+            button(a, item->icon, item->label, OPEN_DESTINATION, item->id);
+        }
+        button(a, ICON_LIST, "Manage playlists", OPEN, PLAYLIST_PICK);
+        button(a, ICON_HEART, "Collections", OPEN, COLLECTIONS);
+        button(a, ICON_COMPASS, "Widgets", GO, WIDGET_BOARD);
+        button(a, ICON_GLOBE, "Region", OPEN, REGIONS);
+        button(a, ICON_SOUND, "Music tools", OPEN, ACTIONS);
         break;
     case COLLECTIONS:
         COPY(c->title, "Apple Library");
@@ -1079,8 +1112,8 @@ void open_menu(struct app *a, enum sheet type) {
         break;
     case SIDEBAR_ITEMS: {
         COPY(c->title, "Sidebar items");
-        COPY(c->hint, "Choose what the sidebar lists. Hidden pages stay in the command palette.");
-        static const char *const places[] = {"Discover",      "Top 50",         "Radio",   "Videos",
+        COPY(c->hint, "Choose what the sidebar lists. All destinations remain in Index.");
+        static const char *const places[] = {"Home",          "New",            "Radio",   "Videos",
                                              "Apple Library", "Pear favorites", "History", "Downloads"};
         for (int i = 0; i < 8; i++)
             option(a, c->view.hidden_places >> i & 1 ? ICON_PLUS : ICON_CHECK, places[i],
@@ -1565,6 +1598,9 @@ void choose(struct app *a, int i) {
     case OPEN:
         open_menu(a, x);
         break;
+    case OPEN_DESTINATION:
+        open_destination(a, x);
+        break;
     case EXEC:
         command(a, x);
         break;
@@ -1959,6 +1995,15 @@ bool menu_key(struct app *a, xkb_keysym_t key, unsigned mods, const char *utf8) 
         if (key == XKB_KEY_Escape) {
             if (c->sheet == CLOUD_CONFIRM) c->cloud_count = 0;
             close_menu(a);
+        } else if (c->sheet == MUSIC_INDEX && (key == XKB_KEY_Left || key == XKB_KEY_Right)) {
+            const int starts[] = {0, CIDER_NAV_RECENTLY_ADDED, CIDER_NAV_CREATE_PL, c->count};
+            int column = c->cursor >= starts[2] ? 2 : c->cursor >= starts[1] ? 1 : 0;
+            int next = column + (key == XKB_KEY_Right ? 1 : -1);
+            if (next >= 0 && next < CIDER_NAV_SECTION_COUNT) {
+                int target = starts[next] + c->cursor - starts[column];
+                if (target >= starts[next + 1]) target = starts[next + 1] - 1;
+                move_choice(a, target - c->cursor);
+            }
         } else if (key == XKB_KEY_Down || key == XKB_KEY_Up)
             move_choice(a, key == XKB_KEY_Down ? 1 : -1);
         else if ((key == XKB_KEY_Left || key == XKB_KEY_Right) && sing_nudge(a, key == XKB_KEY_Right ? 5 : -5))

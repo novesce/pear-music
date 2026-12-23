@@ -1,25 +1,87 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Artists and Genres retain a searchable, independently scrolling index.
+// Albums, artists and genres all use the same shelf and heading rhythm.
+// Keep a single hit per group, using the original row index for playback.
+static void browser_field(struct app *a, int x, int y, int width) {
+    struct library_browser *b = &a->browser;
+    int room = width - (*b->filter ? 62 : 32);
+    rule_h(a, x, y + 18, width, b->editing ? LIME : RULE_STRONG);
+    icon(a, x + 10, y, 15, ICON_SEARCH, GRAY);
+    const char *value = *b->filter || b->editing ? b->filter : "Filter";
+    if (b->editing) {
+        size_t n = strlen(value);
+        while (n && label_width(a, value, 14, false) > room - 3) {
+            size_t skip = text_cluster_next(value, n, 0);
+            value += skip;
+            n -= skip;
+        }
+    }
+    int tw = text(a, x + 25, y + 5, room, 14, *b->filter ? WHITE : GRAY, value, false);
+    if (b->editing) box(a, x + 25 + clamp(tw, 0, room), y - 8, 1, 16, 0, LIME);
+    reg(a, x, y - 18, width, 36, BROWSE_SEARCH, 0);
+    if (*b->filter) tool(a, x + width - 15, y, ICON_CLOSE, GRAY, BROWSE_SEARCH, 1);
+}
+
+static void browser_gallery(struct app *a, int x, int end, int bottom, bool artists) {
+    struct library_browser *b = &a->browser;
+    struct list *l = a->tabs + LIBRARY;
+    int n = a->ui->library.groups, w = end - x;
+    int field = clamp(w / 3, 146, 292), top = BAR + 108;
+    b->list_end = 0;
+    char count[24];
+    snprintf(count, sizeof count, "%d", n);
+    library_heading(a, x, end, artists ? "Artists" : "Genres", n ? count : NULL, field + 62);
+    browser_field(a, end - field - 46, BAR + 49, field);
+    tool(a, end - 16, BAR + 49, ICON_RELOAD, a->getting_library ? LIME : GRAY, REFRESH, 0);
+    struct tile_grid grid = tile_grid(w, 22, artists ? 188 : 220, 246, n);
+    int cols = grid.columns, size = grid.size, stride = size + 66;
+    int height = bottom - top, rows = (n + cols - 1) / cols;
+    int max = clamp(rows * stride - height, 0, LIST_MAX * stride);
+    a->visible = clamp(height / stride, 1, CAP);
+    l->first = clamp(l->first, 0, max ? (max + stride - 1) / stride : 0);
+    int offset = scroll_offset(a, max, stride, stride);
+    b->gallery_row = l->first;
+    if (!n) {
+        const char *msg = a->getting_library ? "Loading your library…" : *b->filter ? "No matches" :
+                          *a->status ? a->status : artists ? "No artists in your library yet" : "No genres yet";
+        text(a, x, top + 22, w, 15, GRAY, msg, false);
+        if (*b->filter) home_link(a, x, top + 56, 154, "Clear filter", BROWSE_SEARCH, 1);
+        return;
+    }
+    a->ui->clip_top = top;
+    a->ui->clip_bottom = bottom;
+    int j = clamp(offset / stride, 0, rows) * cols;
+    for (; j < n; ++j) {
+        int y = top + j / cols * stride - offset;
+        if (y >= bottom) break;
+        int i = l->work[j], left = x + tile_left(grid, j % cols);
+        const struct song *s = l->songs + i;
+        struct browser_label label = browser_filter(a, s);
+        art_rounded(a, s, left, y, size, 3, i);
+        feedback(a, BROWSE_PICK, i, left, y, size, size, 3);
+        text(a, left, y + size + 24, size - 17, 16, WHITE, label.name, true);
+        icon(a, left + size - 7, y + size + 19, 12, ICON_RIGHT, GRAY);
+        if (label.title) text(a, left, y + size + 42, size, 13, GRAY, label.title, false);
+        reg(a, left, y, size, size + 46, BROWSE_PICK, i);
+    }
+    a->ui->clip_top = a->ui->clip_bottom = 0;
+    for (int k = j; k < n && k < j + cols; ++k) prefetch_cover(a, l->songs[l->work[k]].art);
+    page_thumb(a, end, top, height, offset, max);
+}
+
 static void browser_index(struct app *a, int x, int end, int bottom, bool artists) {
     struct library_browser *b = &a->browser;
     const struct list *l = &a->tabs[LIBRARY];
     const int *group = l->work;
     int n = a->ui->library.groups;
-    int w = end - x, cy = BAR + 21, top = BAR + 53, stride = artists ? 56 : 40;
-    int height = bottom - top, field = w - (b->narrow ? 46 : 82);
-    box(a, end, BAR, 1, bottom - BAR, 0, RULE_SOFT);
-    rule_h(a, x, top - 6, w, RULE_SOFT);
-    tool(a, x + 17, cy, ICON_RELOAD, a->getting_library ? LIME : GRAY, REFRESH, 0);
-    box(a, x + 38, cy - 15, field, 30, 8, PAINT(TEXT_INK, 16));
-    ring(a, x + 38, cy - 15, field, 30, 8, 1, b->editing ? LIME : RULE_SOFT);
-    icon(a, x + 52, cy, 13, ICON_SEARCH, GRAY);
-    int space = field - (*b->filter ? 51 : 28);
-    int tw = text(a, x + 64, cy + 5, space, 13, *b->filter ? WHITE : GRAY,
-                  *b->filter ? b->filter : b->editing ? "" : "Search", false);
-    if (b->editing) box(a, x + 64 + clamp(tw, 0, space), cy - 8, 1, 16, 0, LIME);
-    reg(a, x + 38, cy - 15, field, 30, BROWSE_SEARCH, 0);
-    if (*b->filter) tool(a, x + 38 + field - 15, cy, ICON_CLOSE, GRAY, BROWSE_SEARCH, 1);
-    if (!b->narrow) tool(a, end - 22, cy, ICON_LIST, GRAY, BROWSE_LIST, 0);
+    int w = end - x, cy = BAR + 70, top = BAR + 101, stride = artists ? 56 : 40;
+    int height = bottom - top;
+    box(a, end, BAR + 18, 1, bottom - BAR - 18, 0, RULE_SOFT);
+    icon(a, x + 6, BAR + 31, 13, ICON_LEFT, GRAY);
+    text(a, x + 22, BAR + 37, w - 74, 17, WHITE, artists ? "Artists" : "Genres", true);
+    reg(a, x, BAR + 11, w - 50, 40, BROWSE_LIST, 1);
+    tool(a, end - 25, BAR + 31, ICON_LIST, GRAY, BROWSE_LIST, 0);
+    browser_field(a, x, cy, w - 54);
+    tool(a, end - 25, cy, ICON_RELOAD, a->getting_library ? LIME : GRAY, REFRESH, 0);
     b->limit = clamp(n * stride - height, 0, LIST_MAX * stride);
     b->offset = clamp(b->offset, 0, b->limit);
     a->ui->clip_top = top;
@@ -29,11 +91,11 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
         if (y >= bottom) break;
         const struct song *s = l->songs + i;
         bool selected = browser_matches(a, s);
-        if (selected) box(a, x + 1, y, w - 10, stride, 12, (LIME & 0xffffffu) | 66u << 24);
-        feedback(a, BROWSE_PICK, i, x + 1, y, w - 10, stride, 12);
-        if (artists) art_rounded(a, selected && *b->portrait.art ? &b->portrait : s, x + 10, y + 8, 40, 20, i);
-        int tx = x + (artists ? 61 : 10);
-        text(a, tx, y + stride / 2 + 5, end - tx - 18, 14, WHITE, browser_name(a, s), selected);
+        if (selected) box(a, x - 7, y + 8, 2, stride - 16, 0, LIME);
+        feedback(a, BROWSE_PICK, i, x, y, w - 10, stride, 3);
+        if (artists) art_rounded(a, selected && *b->portrait.art ? &b->portrait : s, x + 2, y + 9, 38, 3, i);
+        int tx = x + (artists ? 52 : 6);
+        text(a, tx, y + stride / 2 + 5, end - tx - 16, 14, selected ? WHITE : GRAY, browser_name(a, s), selected);
         reg(a, x, y, w - 5, stride, BROWSE_PICK, i);
     }
     if (!n) {
@@ -49,15 +111,14 @@ static void browser_index(struct app *a, int x, int end, int bottom, bool artist
 }
 
 static void browser_switch(struct app *a, int x, int cy, bool songs) {
-    box(a, x, cy - 20, 204, 40, 20, PAINT(TEXT_INK, 10));
-    ring(a, x, cy - 20, 204, 40, 20, 1, RULE_STRONG);
-    for (int i = 0; i < 2; i++) {
-        int left = x + 5 + i * 98;
-        if (songs == i) box(a, left, cy - 15, 96, 30, 15, (LIME & 0xffffffu) | 70u << 24);
-        feedback(a, BROWSE_MODE, i, left, cy - 15, 96, 30, 15);
-        icon(a, left + 20, cy, 15, i ? ICON_MUSIC : ICON_LIST, WHITE);
-        text(a, left + 34, cy + 5, 60, 13, WHITE, i ? "Songs" : "Albums", songs == i);
-        reg(a, left, cy - 17, 96, 34, BROWSE_MODE, i);
+    for (int i = 0; i < 2; ++i) {
+        const char *label = i ? "Songs" : "Albums";
+        int left = x + i * 84;
+        int width = label_width(a, label, 15, songs == i);
+        text(a, left, cy + 5, 76, 15, songs == i ? WHITE : GRAY, label, songs == i);
+        if (songs == i) accent_bar(a, left, cy + 21, width);
+        feedback(a, BROWSE_MODE, i, left - 5, cy - 18, 76, 36, 3);
+        reg(a, left - 5, cy - 18, 76, 36, BROWSE_MODE, i);
     }
 }
 
@@ -73,61 +134,56 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     }
     bool artists = !strcmp(a->library_route, "artists");
     int bottom = ui_top_player(a) ? h - 12 : h - foot_reserve(a) - 20;
-    int pane = clamp((end - x) * 27 / 100, 178, 246);
-    b->list_end = x + pane;
-    bool narrow = b->narrow = end - x < 530;
-    if ((narrow && !*b->selected) || (!narrow && !b->collapsed)) {
-        if (narrow) b->list_end = end;
-        browser_index(a, x, b->list_end, bottom, artists);
-        if (narrow) return;
-        x += pane + 18;
-    } else {
-        tool(a, x + 16, BAR + 20, ICON_LIST, WHITE, BROWSE_LIST, 0);
-        if (narrow) b->list_end = x;
-    }
-    int w = end - x, mid = x + w / 2;
-    int n = cache->count;
-    if (!n) {
-        const char *msg = a->getting_library && !l->n ? "Loading your library…" :
-            !l->n && *a->status ? a->status : !l->n ? "No songs in your library" :
-            *b->filter && !cache->groups ? "Try a different search" :
-            artists ? "Select an artist" : "Select a genre";
-        int len = clamp(measure(a, msg, msg + strlen(msg), 14), 0, w - 10);
-        text(a, mid - len / 2, (bottom + BAR) / 2 + 5, w - 5, 14, GRAY, msg, false);
-        scroll_offset(a, 0, 1, 1);
+    int n = cache->count, count = cache->albums;
+    bool narrow = b->narrow = end - x < 670;
+    if (!*b->selected || !n) {
+        browser_gallery(a, x, end, bottom, artists);
         return;
     }
-    int count = cache->albums;
-    bool stacked = w < 590;
-    bool short_view = bottom - BAR < 480;
-    int cy = BAR + (short_view && !b->collapsed && !narrow ? 32 :
-                    stacked ? 62 : clamp((bottom - BAR) / 7, 64, 118));
+    bool listed = !narrow && !b->collapsed;
+    int pane = clamp((end - x) / 4, 196, 264);
+    b->list_end = listed ? x + pane : 0;
+    if (listed) {
+        browser_index(a, x, b->list_end, bottom, artists);
+        x += pane + 28;
+    }
+    int w = end - x, cy = BAR + 134;
     bool star = artists && b->favorite_known && *b->artist_id;
-    int space = stacked ? w - (star ? 148 : 118) : w / 2 - 116;
     bool link = artists && song_id(l->songs[songs[0]].id) && !a->offline;
-    int width = text(a, x, cy + 8, space - (link ? 20 : 0), 23, WHITE, b->selected, true);
+    int left = x;
+    if (!listed) {
+        tool(a, x + 13, BAR + 28, narrow ? ICON_LEFT : ICON_LIST, WHITE, BROWSE_LIST, 0);
+        left += 40;
+    }
+    accent_bar(a, left, BAR + 27, 26);
+    home_label(a, left + 38, BAR + 32, w - 100, artists ? "LIBRARY ARTIST" : "GENRE", 11);
+    if (link && w > 510) home_link(a, end - 117, BAR + 28, 115, "Artist page", SONG_ARTIST, songs[0]);
+    int font = a->controls->view.small_titles ? 30 : clamp(w / 16, 31, 57);
+    int title = label_width(a, b->selected, font, true);
+    if (title > w - 30) font = clamp(font * (w - 30) / title, 24, font);
+    int used = text(a, x, BAR + 92, w - 30, font, WHITE, b->selected, true);
     if (link) {
-        icon(a, x + clamp(width + 14, 12, space - 8), cy, 15, ICON_RIGHT, WHITE);
-        feedback(a, SONG_ARTIST, songs[0], x - 3, cy - 19, space, 38, 7);
-        reg(a, x - 3, cy - 19, space, 38, SONG_ARTIST, songs[0]);
+        if (w <= 510) icon(a, x + used + 13, BAR + 82, 16, ICON_RIGHT, GRAY);
+        reg(a, x, BAR + 38, clamp(used + 26, 1, w), 65, SONG_ARTIST, songs[0]);
     }
-    browser_switch(a, mid - 102, cy + (stacked ? 50 : 0), b->songs);
-    for (int i = 0; i < 4; i++) {
-        if (i == 2 && !star) continue;
-        int cx = end - 17 - 35 * (3 - i - (!star && i < 2));
-        box(a, cx - 15, cy - 15, 30, 30, 15, FAINT);
-        enum icon_id id = i == 0 ? ICON_PLAY : i == 1 ? ICON_SHUFFLE : i == 2 ? ICON_STAR : ICON_MORE;
-        tool(a, cx, cy, id, i == 2 && b->favorite ? LIME : WHITE,
-             i == 3 ? OPEN_PANEL : i == 2 ? ARTIST_STAR : BROWSE_PLAY, i == 3 ? BROWSER_OPTIONS : i);
-    }
-    int top = cy + (stacked ? 84 : 54);
-    int height = bottom - 38 - top;
-    if (height < 20) return;
-    int cols = clamp((w + 18) / (stacked ? 174 : 198), 1, count);
-    int size = clamp((w + 18) / cols - 18, 1, 200);
+    char total[80];
+    snprintf(total, sizeof total, "%d %s  ·  %d %s", count, count == 1 ? "album" : "albums",
+             n, n == 1 ? "song" : "songs");
+    if (w > 600) text_tab(a, x + 167, cy + 5, w - 436, 13, GRAY, total, false);
+    rule_h(a, x, cy + 22, w, RULE_STRONG);
+    browser_switch(a, x, cy, b->songs);
+    int play = end - (star ? 210 : 174);
+    home_button(a, play, cy - 19, 86, 34, ICON_PLAY, "Play", BROWSE_PLAY, 0);
+    tool(a, play + 111, cy - 2, ICON_SHUFFLE, WHITE, BROWSE_PLAY, 1);
+    if (star) tool(a, end - 52, cy - 2, ICON_STAR, b->favorite ? LIME : WHITE, ARTIST_STAR, 0);
+    tool(a, end - 16, cy - 2, ICON_MORE, WHITE, OPEN_PANEL, BROWSER_OPTIONS);
+    int top = cy + 39, height = bottom - top;
+    struct tile_grid grid = tile_grid(w, 22, 192, 248, count);
+    bool spread = count == 1 && !b->songs && w >= 630 && height >= 214;
+    int cols = grid.columns, size = spread ? clamp(w / 3, 154, clamp(height - 56, 154, 404)) : grid.size;
     int stride = b->songs ? (a->controls->view.compact ? 48 : 60) : size + 67;
     int rows = b->songs ? n : (count + cols - 1) / cols;
-    int max = clamp(rows * stride - height, 0, LIST_MAX * stride);
+    int max = spread ? 0 : clamp(rows * stride - height, 0, LIST_MAX * stride);
     a->visible = clamp(height / stride, 1, CAP);
     l->first = clamp(l->first, 0, rows - 1);
     int offset = scroll_offset(a, max, stride, stride);
@@ -141,22 +197,44 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
             profile_song(a, x, end, y, stride, songs[j], false);
             continue;
         }
-        int base = mid - (cols * (size + 18) - 18) / 2;
         for (int k = 0; k < cols && j * cols + k < count; k++) {
-            int idx = albums[j * cols + k], left = base + k * (size + 18);
+            int idx = albums[j * cols + k], left = x + tile_left(grid, k);
             const struct song *s = &l->songs[idx];
             enum action open = song_id(s->id) && !a->offline ? SONG_ALBUM : BROWSE_MODE;
             int data = open == SONG_ALBUM ? idx : 1;
-            art_rounded(a, s, left, y, size, 11, idx);
-            text(a, left, y + size + 22, size, 14, WHITE, *s->album ? s->album : s->name, false);
+            if (spread) home_cover(a, left, y, size, s);
+            else art_rounded(a, s, left, y, size, 3, idx);
+            text(a, left, y + size + 22, size, 15, WHITE, *s->album ? s->album : s->name, true);
             char sub[240];
             snprintf(sub, sizeof sub, "%s%s%.4s", s->artist, *s->artist && *s->year ? " · " : "", s->year);
             text(a, left, y + size + 40, size, 12, GRAY, sub, false);
-            feedback(a, open, data, left, y, size, size + 44, 11);
+            feedback(a, open, data, left, y, size, size + 44, 3);
             reg(a, left, y, size, size + 44, open, data);
             if (!artists && song_id(s->id) && !a->offline)
                 reg(a, left, y + size + 26, size, 21, SONG_ARTIST, idx);
         }
+    }
+    if (spread) {
+        int tx = x + size + 34;
+        home_label(a, tx, top + 12, end - tx, "ON THIS RECORD", 11);
+        int pitch = (height - 24) / n >= 46 ? clamp((height - 24) / n, 46, 54) : 52;
+        int shown = height - 24 >= n * pitch ? n : clamp((height - 65) / pitch, 1, n);
+        for (int i = 0; i < shown; ++i) {
+            int y = top + 24 + i * pitch, idx = songs[i];
+            const struct song *s = &l->songs[idx];
+            char rank[20], dur[16] = "";
+            snprintf(rank, sizeof rank, "%02d", i + 1);
+            if (s->duration > 0) stamp(dur, s->duration);
+            rule_h(a, tx, y, end - tx, RULE_SOFT);
+            text_tab(a, tx, y + pitch / 2 + 5, 30, 13, GRAY, rank, false);
+            text(a, tx + 33, y + pitch / 2 + 5, end - tx - 126, 15,
+                 a->have_song && *s->id && !strcmp(s->id, a->current.id) ? LIME : WHITE, s->name, false);
+            text_tab(a, end - 82, y + pitch / 2 + 5, 46, 13, GRAY, dur, false);
+            feedback(a, ROW, idx, tx, y, end - tx - 36, pitch, 3);
+            reg(a, tx, y, end - tx - 36, pitch, ROW, idx);
+            tool(a, end - 16, y + pitch / 2, ICON_MORE, GRAY, TRACK_MENU, idx);
+        }
+        if (shown < n) home_link(a, tx, top + 45 + shown * pitch, 155, "All songs", BROWSE_MODE, 1);
     }
     a->ui->clip_top = a->ui->clip_bottom = 0;
     int ahead = (clamp(offset, 0, max) + height + stride - 1) / stride;
@@ -164,9 +242,4 @@ static void library_browser_view(struct app *a, int x, int end, int h) {
     for (int j = ahead; j < ahead + 5 && j < (b->songs ? n : count); ++j)
         prefetch_cover(a, l->songs[b->songs ? songs[j] : albums[j]].art);
     page_thumb(a, end, top, height, offset, max);
-    char total[80];
-    snprintf(total, sizeof total, "%d %s, %d %s", count, count == 1 ? "ALBUM" : "ALBUMS",
-             n, n == 1 ? "SONG" : "SONGS");
-    int tw = measure(a, total, total + strlen(total), 12);
-    text_tab(a, mid - tw / 2, bottom - 13, w, 12, GRAY, total, true);
 }
