@@ -299,6 +299,9 @@ static bool check_transports(struct app *a) {
             }
             for (int id = 0; id < CIDER_NAV_ITEM_COUNT; ++id)
                 if (!view_target(&v, SIDE_NAV, id)) return false;
+            for (int section = 0; section < CIDER_NAV_SECTION_COUNT; ++section)
+                if (!view_target(&v, SIDE_SECTION, section)) return false;
+            if (!view_target(&v, PLAYLIST_LIST, 0)) return false;
         }
     }
     return true;
@@ -338,6 +341,24 @@ static bool check_music_index(struct app *a) {
         if (step >= 2)
             for (unsigned i = 0; i < LEN(labels); ++i)
                 if (!view_target(&v, SIDE_NAV, i)) return false;
+        if (step == 2) {
+            // The ellipsis opens the menu independently of the chapter heading.
+            struct hit chapter = page_hit(a, SIDE_SECTION, 2);
+            struct hit menu = page_hit(a, PLAYLIST_LIST, 0);
+            if (chapter.x + chapter.w > menu.x || !view_target(&v, SIDE_SECTION, 2)) return false;
+            action(&v, hit_at(&v), 0);
+            compose(a);
+            if (page_hit(a, SIDE_NAV, CIDER_NAV_CREATE_PL).w || !view_target(&v, SIDE_NAV, CIDER_NAV_SONGS) ||
+                !view_target(&v, PLAYLIST_LIST, 0)) return false;
+            action(&v, hit_at(&v), 0);
+            if (c->sheet != PLAYLIST_PICK) return false;
+            open_menu(a, HIDDEN);
+            compose(a);
+            if (!view_target(&v, SIDE_SECTION, 2)) return false;
+            action(&v, hit_at(&v), 0);
+            compose(a);
+            if (!view_target(&v, SIDE_NAV, CIDER_NAV_CREATE_PL)) return false;
+        }
         if (!view_target(&v, OPEN_PANEL, MUSIC_INDEX)) return false;
         action(&v, hit_at(&v), 0);
         compose(a);

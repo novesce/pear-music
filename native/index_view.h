@@ -60,73 +60,100 @@ static void music_index(struct app *a, int w, int h, int dim) {
     }
 }
 
-// Fit all three sections even at the minimum full-page height. Only
-// extra user playlists below the built-in links depend on spare space.
+// The chapter number and the current-page marker share the outside margin.
+// Keep the playlist menu separate from the chapter's expand/collapse target.
+static void index_chapter(struct app *a, int section, int left, int y, int width, int head, int gutter, bool folded) {
+    static const char *const headings[] = {"APPLE MUSIC", "LIBRARY", "PLAYLISTS"};
+    char number[4];
+    snprintf(number, sizeof number, "%02d", section + 1);
+    int size = head < 32 ? 22 : width >= 184 ? 29 : 24;
+    int baseline = y + clamp(head / 2, 13, 20);
+    int menu = section == 2 ? 30 : 0;
+    int right = left + width;
+    feedback(a, SIDE_SECTION, section, left - 4, y, width + 4 - menu, head, 3);
+    text_tab(a, left, y + size * 3 / 4 + 2, gutter, size, PAINT(TEXT_INK, CONTRAST ? 220 : 151), number, false);
+    home_label(a, left + gutter, baseline, width - gutter - menu, headings[section], 11);
+    rule_h(a, left + gutter, baseline + 9, width - gutter, PAINT(TEXT_INK, CONTRAST ? 110 : 53));
+    if (folded) icon(a, right - menu - 8, baseline - 4, 12, ICON_RIGHT, GRAY);
+    reg(a, left, y, width - menu, head, SIDE_SECTION, section);
+    if (menu) {
+        feedback(a, PLAYLIST_LIST, 0, right - menu, y, menu, head, 3);
+        icon(a, right - 9, baseline - 4, 15, ICON_MORE, GRAY);
+        reg(a, right - menu, y, menu, head, PLAYLIST_LIST, 0);
+    }
+}
+
+// Fit every enabled destination above the player. Extra playlists use
+// any remaining space. The narrow, icon-only rail keeps its own spacing.
 static void margin_index(struct app *a, int left, int end, int h) {
-    struct preferences *p = &a->controls->view;
+    const struct preferences *p = &a->controls->view;
     bool compact = end - left == COMPACT_INDEX;
     int width = end - left - (compact ? 32 : 46);
-    int y = BAR + (h < 650 ? 8 : 16), bottom = h - foot_reserve(a) - 4;
+    int y = BAR + (h < 650 ? 8 : compact ? 16 : 18), bottom = h - foot_reserve(a) - 4;
     int rows = 0;
     for (int i = 0; i < CIDER_NAV_ITEM_COUNT; ++i) {
         const struct cider_nav_spec *it = &cider_nav_items[i];
         if (!(p->sidebar_collapsed & (1u << it->section)) && !side_nav_hidden(it, p->hidden_places)) ++rows;
     }
     int room = bottom - y;
-    int head = clamp((room - rows * 24) / CIDER_NAV_SECTION_COUNT, 24, 52);
+    int gap = compact ? 0 : clamp((room - rows * 22) / 14, 7, 24);
+    room -= gap * (CIDER_NAV_SECTION_COUNT - 1);
+    int head = compact ? clamp((room - rows * 24) / CIDER_NAV_SECTION_COUNT, 24, 52)
+                       : clamp((room - rows * 23) / CIDER_NAV_SECTION_COUNT, 26, 44);
+    // A bottom player at 560 px leaves room for 17 px links if the
+    // chapter headers give up two pixels each.
+    if (!compact && room < rows * 17 + CIDER_NAV_SECTION_COUNT * head) head = 24;
     int step = clamp((room - CIDER_NAV_SECTION_COUNT * head) / (rows ? rows : 1), 16, 39);
-    int font = step < 22 ? 12 : step < 28 ? 13 : step >= 36 ? 16 : 15;
-    int number_size = clamp(head / 2, 14, 26);
-    int indent = head >= 40 ? 38 : 28;
+    int font = step < 25 ? 14 : 16;
+    int gutter = width < 170 ? 34 : 41;
     bool active = false;
-    box(a, end - (compact ? 16 : 23), y, 1, bottom - y, 0, RULE_SOFT);
+    if (compact) box(a, end - 16, y, 1, bottom - y, 0, RULE_SOFT);
     for (int section = 0; section < CIDER_NAV_SECTION_COUNT; ++section) {
         bool folded = p->sidebar_collapsed & (1u << section);
-        bool playlists = section == 2;
-        int mid = y + head / 2;
-        rule_h(a, left, y, width, RULE_SOFT);
-        if (!compact) {
-            char number[4];
-            snprintf(number, sizeof number, "%02d", section + 1);
-            text_tab(a, left, mid + number_size / 3, indent, number_size,
-                     PAINT(TEXT_INK, CONTRAST ? 220 : 118), number, false);
-            text(a, left + indent, mid + 5, width - indent - (playlists ? 48 : 20),
-                 font, WHITE, index_titles[section], true);
-        }
-        icon(a, left + width - (compact ? 18 : 8), mid, 12, folded ? ICON_RIGHT : ICON_DOWN, GRAY);
-        reg(a, left, y, width, head, SIDE_SECTION, section);
-        if (!compact && playlists) {
-            int cx = left + width - 36;
-            feedback(a, PLAYLIST_LIST, 0, cx - 15, y, 30, head, 4);
-            icon(a, cx, mid, 15, ICON_MORE, GRAY);
-            reg(a, cx - 15, y, 30, head, PLAYLIST_LIST, 0);
+        if (section) y += gap;
+        if (compact) {
+            rule_h(a, left, y, width, RULE_SOFT);
+            icon(a, left + 18, y + head / 2, 12, folded ? ICON_RIGHT : ICON_DOWN, GRAY);
+            reg(a, left, y, width, head, SIDE_SECTION, section);
+        } else {
+            index_chapter(a, section, left, y, width, head, gutter, folded);
         }
         y += head;
-        if (!folded) {
-            for (int i = 0; i < CIDER_NAV_ITEM_COUNT; ++i) {
-                const struct cider_nav_spec *it = &cider_nav_items[i];
-                if (it->section != section || side_nav_hidden(it, p->hidden_places)) continue;
-                bool selected = side_nav_active(a, it);
-                if (selected) {
-                    int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, y)) : y;
-                    box(a, left - 7, at + 5, 2, step - 10, 0, LIME);
-                    active = true;
+        if (folded) continue;
+        for (int i = 0; i < CIDER_NAV_ITEM_COUNT; ++i) {
+            const struct cider_nav_spec *it = &cider_nav_items[i];
+            if (it->section != section || side_nav_hidden(it, p->hidden_places)) continue;
+            bool selected = side_nav_active(a, it);
+            int mid = y + step / 2;
+            feedback(a, SIDE_NAV, i, left - 4, y, width + 4, step, 3);
+            if (selected) {
+                int at = a->motion ? (int)lroundf(motion_glide(a->motion, &a->motion->side, mid)) : mid;
+                if (compact) {
+                    box(a, left - 7, at - step / 2 + 5, 2, step - 10, 0, LIME);
+                } else {
+                    box(a, left, at - 1, gutter - 11, 2, 0, LIME);
+                    box(a, left, at - 4, 2, 8, 0, LIME);
                 }
-                feedback(a, SIDE_NAV, i, left - 4, y, width + 4, step, 3);
-                icon(a, left + (compact ? 18 : (indent - 8) / 2), y + step / 2, font + 1, it->icon,
-                     selected ? LIME : CONTRAST ? GRAY : PAINT(TEXT_INK, 164));
-                if (!compact)
-                    text(a, left + indent, y + step / 2 + 5, width - indent, font, selected ? WHITE : GRAY, it->label, selected);
-                reg(a, left - 4, y, width + 4, step, SIDE_NAV, i);
-                y += step;
+                active = true;
             }
+            if (compact) {
+                int size = step < 22 ? 13 : step < 28 ? 14 : step >= 36 ? 17 : 16;
+                icon(a, left + 18, mid, size, it->icon, selected ? LIME : CONTRAST ? GRAY : PAINT(TEXT_INK, 164));
+            } else {
+                int used = text(a, left + gutter, mid + font / 3, width - gutter, font,
+                                selected || CONTRAST ? WHITE : PAINT(TEXT_INK, 225), it->label, selected);
+                if (it->id == CIDER_NAV_CREATE_PL && used + 24 < width - gutter)
+                    icon(a, left + width - 9, mid, 14, ICON_PLUS, GRAY);
+            }
+            reg(a, left - 4, y, width + 4, step, SIDE_NAV, i);
+            y += step;
         }
     }
     if (!(p->sidebar_collapsed & 4)) {
         for (int i = 0; i < playlist_count(a) && y + step <= bottom; ++i, y += step) {
             bool selected = a->page == PLAYLISTS && playlist_active(a) == i;
-            playlist_mark(a, i, left + (compact ? 18 : (indent - 8) / 2), y + step / 2, 19, selected);
-            if (!compact) text(a, left + indent, y + step / 2 + 5, width - indent, font,
+            playlist_mark(a, i, left + (compact ? 18 : gutter / 2), y + step / 2, 19, selected);
+            if (!compact) text(a, left + gutter, y + step / 2 + font / 3, width - gutter, font,
                                selected ? WHITE : GRAY, playlist_name(a, i), selected);
             feedback(a, SHOW_PLAYLIST, i, left, y, width, step, 3);
             reg(a, left, y, width, step, SHOW_PLAYLIST, i);
