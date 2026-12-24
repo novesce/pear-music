@@ -2,6 +2,15 @@
 #pragma once
 #include "pear.h"
 
+// A small amount of headroom keeps the same mapping during interactive
+// resize. Release it on a large shrink. Do not move guarded allocations
+// or Vulkan mappings with mremap.
+enum { GLASS_SLACK = 2u << 20 };
+static inline size_t glass_capacity(size_t bytes) {
+    size_t block = bytes < 4 * GLASS_SLACK ? 64u << 10 : GLASS_SLACK;
+    return (bytes + block - 1) & ~(block - 1);
+}
+
 struct glass_optics {
     float refraction;  // optical bend multiplier (1.0 = Apple 26A434 baseline)
     float dispersion;  // spectral aberration (<0 = preset default, >=0 = 0..1)

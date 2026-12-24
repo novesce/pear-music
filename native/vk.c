@@ -5,12 +5,14 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR 1
 #include "raster.h"
 #include <vulkan/vulkan.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include "vk.h"
+#include "gpu_policy.h"
 #include "shaders.h"
 #include "linux-dmabuf-client-protocol.h"
 #include <sys/ioctl.h>
@@ -26,7 +28,12 @@
 // Heap slots past N_IMAGES hold storage descriptors for swapchain images.
 enum { BG, OLD_LIGHT, HALF, QUARTER, EIGHTH, SOFT, OUT, DMA_COUNT = 3, N_IMAGES = OUT + DMA_COUNT, MAX_SWAP = 16,
        HEAP_IMAGES = N_IMAGES + MAX_SWAP, MAX_LENSES = 256 };
-enum { MAX_EDGE = 16384, LENS_GROUP = 8, MASKED_LENSES = 32 };
+enum { MAX_EDGE = 16384, LENS_GROUP = 8, MASKED_LENSES = 32, MAX_PIXELS = 33554432 };
+// The last reconstruction pass is the most expensive. Keep the half-size
+// texture and fill its full-size destination lazily in 64 x 64 tiles.
+enum { TILE = 64, TILE_GROUPS = TILE / LENS_GROUP };
+enum { MISSING, REQUESTED, READY };
+enum { MAX_TILES = MAX_PIXELS / (TILE * TILE) + 2 * (MAX_EDGE / TILE) + 1 };
 _Static_assert(MAX_LENSES * sizeof(struct lens) == 8192, "glass shader mask offset");
 static const VkFormat rgba = VK_FORMAT_R8G8B8A8_UNORM;
 static const VkImageSubresourceRange color = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -83,7 +90,12 @@ struct pear_gpu {
     struct buffer resources, samplers, staging;
     VkBindHeapInfoEXT res_bind, samp_bind;
     struct image textures[N_IMAGES];
-    size_t plane, lens_offset, light_offset;
+    size_t overlay_offset, lens_offset, light_offset, staging_size;
+    unsigned staged;
+    struct lens panes[MASKED_LENSES];
+    struct glass_optics staged_optics;
+    struct glass_material staged_material;
+    unsigned char soft[MAX_TILES];
     float fade;
     bool light_ready;
     bool valid, recreate, painted, blurred;
@@ -206,12 +218,11 @@ static bool storable(VkPhysicalDevice p, VkSurfaceKHR surface)
     return false;
 }
 
-static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name, bool integrated)
+static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name)
 {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(p, &props);
-    if (props.apiVersion < VK_MAKE_API_VERSION(0, 1, 4, 340) ||
-        (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) != integrated) return false;
+    if (props.apiVersion < VK_MAKE_API_VERSION(0, 1, 4, 340)) return false;
 
     VkExtensionProperties all[1024];
     uint32_t n = LEN(all);
@@ -241,8 +252,9 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
 
     bool placed = supports(all,n,VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME);
     VkPhysicalDeviceMapMemoryPlacedPropertiesEXT mp = { INIT(PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT) };
-    VkPhysicalDeviceDrmPropertiesEXT drm = { INIT(PHYSICAL_DEVICE_DRM_PROPERTIES_EXT),
+    VkPhysicalDeviceDriverProperties driver = { INIT(PHYSICAL_DEVICE_DRIVER_PROPERTIES),
         .pNext = placed ? &mp : NULL };
+    VkPhysicalDeviceDrmPropertiesEXT drm = { INIT(PHYSICAL_DEVICE_DRM_PROPERTIES_EXT), .pNext = &driver };
     g->limits = (VkPhysicalDeviceDescriptorHeapPropertiesEXT) {
         INIT(PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT), .pNext = &drm };
     VkPhysicalDeviceProperties2 info = { INIT(PHYSICAL_DEVICE_PROPERTIES_2), .pNext = &g->limits };
@@ -309,10 +321,14 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
     g->physical = p;
     g->family = q;
     snprintf(g->device_name, sizeof g->device_name, "%s", props.deviceName);
-    snprintf(g->driver_text, sizeof g->driver_text, "%u.%u.%u",
-             VK_API_VERSION_MAJOR(props.driverVersion),
-             VK_API_VERSION_MINOR(props.driverVersion),
-             VK_API_VERSION_PATCH(props.driverVersion));
+    // Proprietary driver versions can use a vendor-specific bit layout.
+    if (driver.driverInfo[0])
+        snprintf(g->driver_text, sizeof g->driver_text, "%.*s", (int)sizeof g->driver_text-1, driver.driverInfo);
+    else
+        snprintf(g->driver_text, sizeof g->driver_text, "%u.%u.%u",
+                 VK_API_VERSION_MAJOR(props.driverVersion),
+                 VK_API_VERSION_MINOR(props.driverVersion),
+                 VK_API_VERSION_PATCH(props.driverVersion));
     g->descriptor_heap_ok = true;
     g->map_align = placed ? mp.minPlacedMemoryMapAlignment : 0;
     vkGetPhysicalDeviceMemoryProperties(p, &g->memory);
@@ -322,18 +338,6 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
         (unsigned long long)g->limits.imageDescriptorSize,(unsigned long long)g->limits.bufferDescriptorSize,
         (unsigned long long)g->limits.samplerDescriptorSize);
     return true;
-}
-
-static bool select_device(struct pear_gpu *g,const char *device)
-{
-    VkPhysicalDevice found[32];
-    uint32_t n=LEN(found);
-    CHECK(vkEnumeratePhysicalDevices(g->instance,&n,found));
-    for (int pass=0;pass<2;pass++)
-        for (uint32_t i=0;i<n;i++)
-            if (device_open(g,found[i],device,pass==0)) return true;
-    fprintf(stderr,"Pear needs Vulkan 1.4.340, descriptor heaps, untyped pointers and sync_file export\n");
-    return false;
 }
 
 static bool allocate(struct pear_gpu *g, const VkMemoryRequirements *r, VkMemoryPropertyFlags flags,
@@ -652,7 +656,8 @@ static bool pipeline(struct pear_gpu *g, const void *code, size_t len, VkPipelin
         .codeSize=len, .pCode=code };
     CHECK(vkCreateShaderModule(g->dev,&shader,NULL,&module));
     VkPipelineCreateFlags2CreateInfo flags = { INIT(PIPELINE_CREATE_FLAGS_2_CREATE_INFO),
-        .flags=VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT };
+        .flags=VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT |
+               (out==&g->blur ? VK_PIPELINE_CREATE_2_DISPATCH_BASE_BIT : 0) };
     VkComputePipelineCreateInfo compute = { INIT(COMPUTE_PIPELINE_CREATE_INFO), .pNext=&flags,
         .stage={ INIT(PIPELINE_SHADER_STAGE_CREATE_INFO), .stage=VK_SHADER_STAGE_COMPUTE_BIT,
             .module=module, .pName="main" } };
@@ -697,7 +702,64 @@ static bool initialize(struct pear_gpu *g)
         pipeline(g,glass_spv,sizeof glass_spv,&g->glass);
 }
 
-struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,const char *device)
+// Read Linux power state once at renderer startup, without a polling
+// thread or waking the discrete GPU to query its power state.
+static struct gpu_power power_source(void)
+{
+    struct gpu_power power={0};
+    DIR *dir=opendir("/sys/class/power_supply");
+    if (!dir) return power;
+    struct dirent *entry;
+    while ((entry=readdir(dir))) {
+        if (entry->d_name[0]=='.') continue;
+        char path[320], supply[4096];
+        snprintf(path,sizeof path,"/sys/class/power_supply/%s/uevent",entry->d_name);
+        FILE *f=fopen(path,"re");
+        if (!f) continue;
+        size_t len=fread(supply,1,sizeof supply-1,f);
+        fclose(f);
+        supply[len]=0;
+        gpu_supply(&power,supply);
+    }
+    closedir(dir);
+    return power;
+}
+
+static void drop_device(struct pear_gpu *g);
+
+static bool select_device(struct pear_gpu *g,const char *device,unsigned w,unsigned h)
+{
+    VkPhysicalDevice found[32];
+    unsigned rank[LEN(found)];
+    uint32_t n=LEN(found);
+    CHECK(vkEnumeratePhysicalDevices(g->instance,&n,found));
+    bool automatic=!device || !*device;
+    struct gpu_power power=automatic && n>1 ? power_source() : (struct gpu_power){0};
+    for (uint32_t i=0;i<n;i++) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(found[i],&props);
+        rank[i]=automatic ? gpu_rank(props.deviceType,props.vendorID,power) : 1;
+    }
+    // Keep the instance, Wayland surface and defaults across attempts. A
+    // device can pass feature checks but still fail to build pipelines or present.
+    const struct pear_gpu initial=*g;
+    for (;;) {
+        uint32_t best=n;
+        for (uint32_t i=0;i<n;i++)
+            if (rank[i] && (best==n || rank[i]>rank[best])) best=i;
+        if (best==n) break;
+        rank[best]=0;
+        if (!device_open(g,found[best],device)) continue;
+        if (initialize(g) && gpu_resize(g,w,h)) return true;
+        drop_device(g);
+        *g=initial;
+    }
+    fprintf(stderr,"Pear needs Vulkan 1.4.340, descriptor heaps, untyped pointers and sync_file export\n");
+    return false;
+}
+
+struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,const char *device,
+                          unsigned w,unsigned h)
 {
     if ((display==NULL) != (surface==NULL)) return NULL;
     struct pear_gpu *g = mmap(NULL,sizeof *g,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -722,7 +784,7 @@ struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,
         }
         g->direct=surface;
     }
-    if (!instance_open(g,display,surface) || !select_device(g,device) || !initialize(g)) {
+    if (!instance_open(g,display,surface) || !select_device(g,device,w,h)) {
         gpu_close(g);
         return NULL;
     }
@@ -753,7 +815,7 @@ static void drop_size(struct pear_gpu *g)
         vkFreeMemory(g->dev,t->memory,NULL);
         *t=(struct image){0};
     }
-    drop_buffer(g,&g->staging);
+    g->staged=0;
 }
 
 void gpu_info_summary(const struct pear_gpu *g, char *out, size_t cap) {
@@ -768,21 +830,26 @@ void gpu_info_summary(const struct pear_gpu *g, char *out, size_t cap) {
              g->descriptor_heap_ok ? "enabled" : "unavailable",
              g->blits ? "graphics" : "async compute");
 }
+
+static void drop_device(struct pear_gpu *g)
+{
+    vkDeviceWaitIdle(g->dev);
+    vkDestroyCommandPool(g->dev,g->pool,NULL);
+    drop_size(g);
+    drop_buffer(g,&g->staging);
+    vkDestroyPipeline(g->dev,g->glass,NULL);
+    vkDestroyPipeline(g->dev,g->blur,NULL);
+    vkDestroySemaphore(g->dev,g->timeline,NULL);
+    vkDestroyFence(g->dev,g->fence,NULL);
+    drop_buffer(g,&g->resources);
+    drop_buffer(g,&g->samplers);
+    vkDestroyDevice(g->dev,NULL);
+}
+
 void gpu_close(struct pear_gpu *g)
 {
     if (!g) return;
-    if (g->dev) {
-        vkDeviceWaitIdle(g->dev);
-        vkDestroyCommandPool(g->dev,g->pool,NULL);
-        drop_size(g);
-        vkDestroyPipeline(g->dev,g->glass,NULL);
-        vkDestroyPipeline(g->dev,g->blur,NULL);
-        vkDestroySemaphore(g->dev,g->timeline,NULL);
-        vkDestroyFence(g->dev,g->fence,NULL);
-        drop_buffer(g,&g->resources);
-        drop_buffer(g,&g->samplers);
-        vkDestroyDevice(g->dev,NULL);
-    }
+    if (g->dev) drop_device(g);
     if (g->surface) vkDestroySurfaceKHR(g->instance,g->surface,NULL);
     if (g->instance) vkDestroyInstance(g->instance,NULL);
     munmap(g,sizeof *g);
@@ -797,7 +864,10 @@ void gpu_glass(struct pear_gpu *g,unsigned look,unsigned diffusion,unsigned inte
 {
     if (!g) return;
     struct glass_material m=glass_material(look,diffusion,intensity,scale);
-    if (m.spread!=g->material.spread) g->blurred=false;
+    if (m.spread!=g->material.spread) {
+        g->blurred=false;
+        g->staged=0;
+    }
     g->material=m;
 }
 
@@ -895,7 +965,7 @@ static unsigned groups(unsigned pixels) { return (pixels+LENS_GROUP-1)/LENS_GROU
 
 bool gpu_resize(struct pear_gpu *g,unsigned w,unsigned h)
 {
-    if (!g || !w || !h || w>MAX_EDGE || h>MAX_EDGE || (uint64_t)w*h > 33554432) return false;
+    if (!g || !w || !h || w>MAX_EDGE || h>MAX_EDGE || (uint64_t)w*h > MAX_PIXELS) return false;
     VkExtent3D previous=g->textures[BG].extent;
     if (g->valid && previous.width==w && previous.height==h && !g->recreate) return true;
     // Synchronous teardown is restricted to resize and shutdown.
@@ -904,18 +974,27 @@ bool gpu_resize(struct pear_gpu *g,unsigned w,unsigned h)
     drop_size(g);
     if (g->direct && !choose_modifier(g,w,h)) return false;
     if (g->surface && !make_chain(g,w,h)) return false;
-    g->plane = align_up((uint64_t)w*h*4,64);
-    g->lens_offset = g->plane*2;
+    // Keep the overlay after the lens address. A backwards offset encoded
+    // as an unsigned index can be zero-extended to an invalid device address.
+    g->lens_offset = align_up((uint64_t)w*h*4,64);
     size_t masks=(groups(w)+groups(h))*sizeof(uint32_t);
     g->light_ready=false;
     g->light_offset=align_up(g->lens_offset + MAX_LENSES*sizeof(struct lens) + sizeof(struct glass_optics) + masks,64);
     // Prefer cached host memory: the overlay is then drawn straight into the
     // upload plane and never copied. The GPU snoops it on integrated parts.
-    if (!new_buffer(g,&g->staging,
-        g->light_offset + FADE_SIDE*FADE_SIDE*4,
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        true)
-        || (g->staging.address & 15)) return false;
+    // The device is idle and a full upload is required after resize.
+    // Retain the host mapping only when the spare space is bounded.
+    g->overlay_offset=g->light_offset + FADE_SIDE*FADE_SIDE*4;
+    size_t needed=g->overlay_offset+g->lens_offset;
+    if (g->staging_size < needed || g->staging_size - needed > GLASS_SLACK) {
+        drop_buffer(g,&g->staging);
+        g->staging_size=0;
+        size_t capacity=glass_capacity(needed);
+        if (!new_buffer(g,&g->staging,capacity,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            true) || (g->staging.address & 15)) return false;
+        g->staging_size=capacity;
+    }
     // Writing swapchain images directly leaves no use for an offscreen output.
     g->textures[OUT].extent = (VkExtent3D){w,h,1};
     for (unsigned i=0;i<(g->direct ? N_IMAGES : g->storage ? OUT : OUT+1);i++) {
@@ -948,7 +1027,7 @@ static void transition(struct pear_gpu *g,VkImage image,VkImageLayout before,VkI
 // bounds are close to INT32_MIN or INT32_MAX.
 static void stage_ui(struct pear_gpu *g, const uint32_t *overlay, const int32_t region[4])
 {
-    uint32_t *plane = (uint32_t *)((unsigned char *)g->staging.mapped + g->plane);
+    uint32_t *plane = (uint32_t *)((unsigned char *)g->staging.mapped + g->overlay_offset);
     if (overlay == plane) return;
     VkExtent3D size = g->textures[OUT].extent;
     size_t x0=0, y0=0, w=size.width, h=size.height;
@@ -979,24 +1058,69 @@ static void mask_span(uint32_t *mask,unsigned size,float center,float half,float
     for (unsigned j=first;j<end;j++) mask[j]|=bit;
 }
 
-static void stage_lenses(unsigned char *dst,VkExtent3D size,const struct lens *lenses,unsigned count,
-                         const struct glass_optics *optics,float scale)
+static unsigned tiles(unsigned pixels) { return (pixels+TILE-1)/TILE; }
+
+// Only the color bleed samples SOFT away from the current pixel. The
+// shader caps its displacement at half the smaller half-extent, scaled
+// by .65. Also cover the antialiased edge and the bilinear neighbour.
+static bool request_soft(struct pear_gpu *g,VkExtent3D size,const struct lens *s)
 {
+    float softness=s->hw>2.f*s->hh ? g->material.dock_softness : g->material.softness;
+    if (softness<=.00001f) return false;
+    float half=s->hw<s->hh ? s->hw : s->hh;
+    float halo=.325f*half+2.f;
+    float l=s->cx-s->hw-halo, r=s->cx+s->hw+halo;
+    float t=s->cy-s->hh-halo, b=s->cy+s->hh+halo;
+    if (!(l<size.width && t<size.height && r>0 && b>0)) return false;
+    unsigned cols=tiles(size.width), x0=l>0 ? (unsigned)l/TILE : 0, y0=t>0 ? (unsigned)t/TILE : 0;
+    unsigned end=r<size.width ? (unsigned)r/TILE+1 : cols;
+    unsigned bottom=b<size.height ? (unsigned)b/TILE+1 : tiles(size.height);
+    bool pending=false;
+    for (unsigned y=y0;y<bottom;y++)
+        for (unsigned x=x0;x<end;x++) {
+            unsigned char *cell=g->soft+y*cols+x;
+            if (*cell==MISSING) {
+                *cell=REQUESTED;
+                pending=true;
+            }
+        }
+    return pending;
+}
+
+static bool stage_lenses(struct pear_gpu *g,const struct lens *lenses,unsigned count)
+{
+    VkExtent3D size=g->textures[OUT].extent;
+    unsigned char *dst=(unsigned char *)g->staging.mapped+g->lens_offset;
+    // Never read back the possibly write-combined mapping to compare it.
+    if (g->staged==count &&
+        !memcmp(g->panes,lenses,count*sizeof *lenses) &&
+        !memcmp(&g->staged_material,&g->material,sizeof g->material) &&
+        !memcmp(&g->staged_optics,&g->optics,sizeof g->optics)) return false;
+    g->staged=count<=MASKED_LENSES ? count : 0;
+    memcpy(g->panes,lenses,g->staged*sizeof *lenses);
+    g->staged_material=g->material;
+    g->staged_optics=g->optics;
+    if (!g->blurred) memset(g->soft,MISSING,tiles(size.width)*tiles(size.height));
     uint32_t mask[2*MAX_EDGE/LENS_GROUP];
     unsigned cols=groups(size.width);
     size_t bytes=(cols+groups(size.height))*sizeof *mask;
     memset(mask,0,bytes);
-    float pad = optics->shadow > 0.0001f ? 16.f * scale * optics->shadow + 1.f : 0.f;
-    for (unsigned i=0;i<count && i<MASKED_LENSES;i++) {
+    float pad = g->optics.shadow > .0001f ? 16.f * g->material.scale * g->optics.shadow + 1.f : 0.f;
+    bool pending=false;
+    for (unsigned i=0;i<count;i++) {
         const struct lens *s=lenses+i;
-        if (s->opacity<=0.f) continue;
-        mask_span(mask,size.width,s->cx,s->hw,pad,1u<<i);
-        mask_span(mask+cols,size.height,s->cy,s->hh,pad,1u<<i);
+        // Slots past the bitset are visited unconditionally by the shader.
+        if (i<MASKED_LENSES) {
+            if (s->opacity<=0.f) continue;
+            mask_span(mask,size.width,s->cx,s->hw,pad,1u<<i);
+            mask_span(mask+cols,size.height,s->cy,s->hh,pad,1u<<i);
+        }
+        pending|=request_soft(g,size,s);
     }
-    // Do read-modify-write work in cache, then write staging memory once.
     memcpy(dst,lenses,count*sizeof *lenses);
-    memcpy(dst+MAX_LENSES*sizeof *lenses,optics,sizeof *optics);
-    memcpy(dst+MAX_LENSES*sizeof *lenses+sizeof *optics,mask,bytes);
+    memcpy(dst+MAX_LENSES*sizeof *lenses,&g->optics,sizeof g->optics);
+    memcpy(dst+MAX_LENSES*sizeof *lenses+sizeof g->optics,mask,bytes);
+    return pending;
 }
 
 static void upload(struct pear_gpu *g,bool changed,bool blur)
@@ -1022,14 +1146,33 @@ static void upload(struct pear_gpu *g,bool changed,bool blur)
     }
 }
 
+// Combine adjacent requested tiles into disjoint rectangles. DispatchBase
+// preserves global invocation coordinates and the full-size sampling grid.
+static void reconstruct(struct pear_gpu *g,VkExtent3D size)
+{
+    unsigned cols=tiles(size.width),rows=tiles(size.height);
+    for (unsigned y=0;y<rows;y++) {
+        unsigned char *line=g->soft+y*cols;
+        for (unsigned x=0;x<cols;) {
+            if (line[x]!=REQUESTED) { ++x; continue; }
+            unsigned start=x++;
+            while (x<cols && line[x]==REQUESTED) ++x;
+            unsigned end=y+1;
+            while (end<rows && !memcmp(line+start,g->soft+end*cols+start,x-start)) ++end;
+            for (unsigned j=y;j<end;j++) memset(g->soft+j*cols+start,READY,x-start);
+            vkCmdDispatchBase(g->cmd,start*TILE_GROUPS,y*TILE_GROUPS,0,
+                              (x-start)*TILE_GROUPS,(end-y)*TILE_GROUPS,1);
+        }
+    }
+}
+
 static void dispatch(struct pear_gpu *g,unsigned src,unsigned dst,unsigned mode,unsigned count)
 {
     // Output slots past OUT (exported or swapchain images) share its size.
     VkExtent3D in=g->textures[src].extent, out=g->textures[dst<OUT ? dst : OUT].extent;
-    // The overlay word is the byte distance from the overlay back to the
-    // lens records: both live in the upload buffer.
+    // The overlay word is the byte offset from the lens records.
     struct push args = {
-        .src=2*src, .dst=2*dst+1, .overlay=(uint32_t)(g->lens_offset-g->plane), .sampler_index=0,
+        .src=2*src, .dst=2*dst+1, .overlay=(uint32_t)(g->overlay_offset-g->lens_offset), .sampler_index=0,
         .width=out.width, .height=out.height, .mode=mode, .count=count,
         .dx=1.f/(float)in.width,.dy=1.f/(float)in.height,.radius=mode ? g->material.spread : 1.f,
         .lenses=g->staging.address + g->lens_offset };
@@ -1049,7 +1192,8 @@ static void dispatch(struct pear_gpu *g,unsigned src,unsigned dst,unsigned mode,
     pear_pack_push(&packet,&args);
     VkPushDataInfoEXT push = { INIT(PUSH_DATA_INFO_EXT),.data={&packet,sizeof packet} };
     g->push(g->cmd,&push);
-    vkCmdDispatch(g->cmd,groups(out.width),groups(out.height),1);
+    if (dst==SOFT) reconstruct(g,out);
+    else vkCmdDispatch(g->cmd,groups(out.width),groups(out.height),1);
     if (dst<OUT) {
         // The up path reuses level storage after all previous reads.
         VkMemoryBarrier bar = { INIT(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
@@ -1095,7 +1239,7 @@ static void finish(struct pear_gpu *g, unsigned index)
         VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0);
 }
 
-static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed)
+static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed,bool pending)
 {
     CHECK(vkResetCommandBuffer(g->cmd,0));
     VkCommandBufferBeginInfo begin = { INIT(COMMAND_BUFFER_BEGIN_INFO),
@@ -1103,17 +1247,18 @@ static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed
     CHECK(vkBeginCommandBuffer(g->cmd,&begin));
     // Playback progress, hover and text changes update only the overlay.
     // Keep the background and pyramid entirely device-resident.
-    bool blur=count && (changed || !g->blurred);
-    upload(g,changed,blur);
+    upload(g,changed,pending && !g->blurred);
     g->bind_resources(g->cmd,&g->res_bind);
     g->bind_samplers(g->cmd,&g->samp_bind);
-    if (blur) {
+    if (pending) {
         vkCmdBindPipeline(g->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,g->blur);
-        dispatch(g,BG,HALF,0,0);
-        dispatch(g,HALF,QUARTER,0,0);
-        dispatch(g,QUARTER,EIGHTH,0,0);
-        dispatch(g,EIGHTH,QUARTER,1,0);
-        dispatch(g,QUARTER,HALF,1,0);
+        if (!g->blurred) {
+            dispatch(g,BG,HALF,0,0);
+            dispatch(g,HALF,QUARTER,0,0);
+            dispatch(g,QUARTER,EIGHTH,0,0);
+            dispatch(g,EIGHTH,QUARTER,1,0);
+            dispatch(g,QUARTER,HALF,1,0);
+        }
         dispatch(g,HALF,SOFT,1,0);
     }
     vkCmdBindPipeline(g->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,g->glass);
@@ -1124,7 +1269,7 @@ static bool record(struct pear_gpu *g,unsigned index,unsigned count,bool changed
         transition(g,g->swap[index],VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     unsigned out=g->direct ? OUT+index : g->storage ? N_IMAGES+index : OUT;
-    dispatch(g,count ? SOFT : BG,out,0,count);
+    dispatch(g,pending || g->blurred ? SOFT : BG,out,0,count);
     if (g->direct) ownership(g,index,false);
     else finish(g,index);
     CHECK(vkEndCommandBuffer(g->cmd));
@@ -1193,16 +1338,18 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
     VkExtent3D size=g->textures[OUT].extent;
     size_t bytes=(size_t)size.width*size.height*4;
     if (background) {
+        g->blurred=false;
+        g->staged=0;
         raster_copy(dst,background,bytes);
         g->light_ready=fade!=NULL;
         if (fade) memcpy(dst+g->light_offset,fade->field,sizeof fade->field);
     }
     g->fade=fade && g->light_ready ? fade->previous : 0;
     stage_ui(g,overlay,background ? NULL : region);
-    if (count) stage_lenses(dst+g->lens_offset,size,lenses,count,&g->optics,g->material.scale);
+    bool pending=count && stage_lenses(g,lenses,count);
 
-    if (!record(g,index,count,background!=NULL) || !submit(g,index)) return -2;
-    if (background || count) g->blurred=count!=0;
+    if (!record(g,index,count,background!=NULL,pending) || !submit(g,index)) return -2;
+    if (pending) g->blurred=true;
     // SYNC_FD exports consume the fence payload. Reuse after completion is
     // safe without resetting the fence or waiting on the queue here.
     VkFenceGetFdInfoKHR fd_info = { INIT(FENCE_GET_FD_INFO_KHR),.fence=g->fence,
@@ -1215,7 +1362,7 @@ int gpu_draw_region(struct pear_gpu *g,const uint32_t *background,const uint32_t
 uint32_t *gpu_ui_memory(struct pear_gpu *g)
 {
     if (!g || !g->valid || !g->staging.mapped || !g->staging.cached) return NULL;
-    return (uint32_t *)((unsigned char *)g->staging.mapped + g->plane);
+    return (uint32_t *)((unsigned char *)g->staging.mapped + g->overlay_offset);
 }
 
 bool gpu_readback(struct pear_gpu *g,uint32_t *dst)

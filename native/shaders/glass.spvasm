@@ -96,8 +96,8 @@ OpMemberDecorate %Params 4 Offset 56
 %LensPtr = OpTypePointer PhysicalStorageBuffer %Lens
 %Vec4Ptr = OpTypePointer PhysicalStorageBuffer %f4
 %MaskPtr = OpTypePointer PhysicalStorageBuffer %u
-; Push words 0..3 = blurred source, output, bytes from the overlay to the
-; lens records, sampler.
+; Push words 0..3 = blurred source, output, bytes from the lens records to
+; the overlay, sampler.
 ; Words 4..7 = output width, height, previous light weight (float bits) and lens count.
 ; Words 8..11 = face diffusion, dock diffusion, amount, native look.
 ; Words 12..13 = lens pointer. Words 14..15 = window alpha, pixel scale.
@@ -208,33 +208,6 @@ OpMemberDecorate %Params 4 Offset 56
 %quadMix = OpConstant %f 0.35
 %headroomMix = OpConstant %f 0.65
 
-; Apple 26A434/26B123 CASDFKeyFillHighlightEffect defaults & exact sRGB transfer constants (recipe.rs:426-444).
-%keyLightX = OpConstant %f 0.0
-%keyLightY = OpConstant %f -1.0
-%defaultOpt0 = OpConstantComposite %f4 %one %negOne %one %one
-%defaultOpt1 = OpConstantComposite %f4 %keyLightX %keyLightY %one %negOne
-%defaultOpt2 = OpConstantComposite %f4 %zero %zero %one %zero
-; Default Regular KeyFillHighlight YCC+DodgeFill matrix & lobes
-%defM0x = OpConstant %f 0.97120714
-%defM0y = OpConstant %f -0.16421387
-%defM0z = OpConstant %f -0.016494242
-%defM0w = OpConstant %f 0.12749985
-%defM1x = OpConstant %f -0.048786223
-%defM1y = OpConstant %f 0.85587746
-%defM1z = OpConstant %f -0.016592238
-%defM2x = OpConstant %f -0.048844453
-%defM2y = OpConstant %f -0.1640854
-%defM2z = OpConstant %f 1.0034289
-%defKfM0 = OpConstantComposite %f4 %defM0x %defM0y %defM0z %defM0w
-%defKfM1 = OpConstantComposite %f4 %defM1x %defM1y %defM1z %defM0w
-%defKfM2 = OpConstantComposite %f4 %defM2x %defM2y %defM2z %defM0w
-%sharpCos = OpConstant %f 0.17364818       ; cos(80 deg)
-%diffCos = OpConstant %f 0.6156615         ; cos(52 deg)
-%curvature = OpConstant %f 0.75
-%diffHeightDef = OpConstant %f 8.0
-%diffAmtDef = OpConstant %f 11.333333
-%defKfLobe0 = OpConstantComposite %f4 %one %sharpCos %zero %curvature
-%defKfLobe1 = OpConstantComposite %f4 %diffHeightDef %diffCos %diffAmtDef %zero
 ; Exact recipe.rs:426-444 sRGB <-> linear transfer constants (IEEE-754 bit-exact)
 %srgbDecThresh = OpConstant %f 0.040449936     ; 0x3d25aee6
 %srgbDecLin = OpConstant %f 0.0773993805       ; 0x3d9e8391 (1/12.92)
@@ -342,8 +315,8 @@ OpBranch %backgroundReady
 %fgPitch = OpCompositeExtract %u %size 0
 %fgRow = OpIMul %u %fgY %fgPitch
 %fgTexel = OpIAdd %u %fgRow %fgX
-%fgBack = OpShiftRightLogical %u %overlay %uint2
-%fgElement = OpISub %u %fgTexel %fgBack
+%fgOffset = OpShiftRightLogical %u %overlay %uint2
+%fgElement = OpIAdd %u %fgTexel %fgOffset
 %fgBase = OpBitcast %MaskPtr %lenses
 %fgPtr = OpPtrAccessChain %MaskPtr %fgBase %fgElement
 %fgPacked = OpLoad %u %fgPtr Aligned 4
@@ -352,26 +325,10 @@ OpBranch %backgroundReady
 %opaque = OpFOrdEqual %bool %mask %one
 %count = OpSelect %u %opaque %uint0 %submitted
 %hasGlass = OpINotEqual %bool %count %uint0
-OpSelectionMerge %setup None
-OpBranchConditional %hasGlass %lookup %setup
+OpSelectionMerge %coverageReady None
+OpBranchConditional %hasGlass %lookup %coverageReady
 
 %lookup = OpLabel
-%opt0Ptr = OpAccessChain %Vec4Ptr %lenses %uint1
-%opt1Ptr = OpAccessChain %Vec4Ptr %lenses %uint2
-%opt2Ptr = OpAccessChain %Vec4Ptr %lenses %uint3
-%kfM0Ptr = OpAccessChain %Vec4Ptr %lenses %uint4
-%kfM1Ptr = OpAccessChain %Vec4Ptr %lenses %uint5
-%kfM2Ptr = OpAccessChain %Vec4Ptr %lenses %uint6
-%kfL0Ptr = OpAccessChain %Vec4Ptr %lenses %uint7
-%kfL1Ptr = OpAccessChain %Vec4Ptr %lenses %uint8
-%opt0Load = OpLoad %f4 %opt0Ptr Aligned 16
-%opt1Load = OpLoad %f4 %opt1Ptr Aligned 16
-%opt2Load = OpLoad %f4 %opt2Ptr Aligned 16
-%kfM0Load = OpLoad %f4 %kfM0Ptr Aligned 16
-%kfM1Load = OpLoad %f4 %kfM1Ptr Aligned 16
-%kfM2Load = OpLoad %f4 %kfM2Ptr Aligned 16
-%kfL0Load = OpLoad %f4 %kfL0Ptr Aligned 16
-%kfL1Load = OpLoad %f4 %kfL1Ptr Aligned 16
 %width = OpCompositeExtract %u %size 0
 %ceilWidth = OpIAdd %u %width %uint7
 %cols = OpShiftRightLogical %u %ceilWidth %uint3
@@ -383,18 +340,35 @@ OpBranchConditional %hasGlass %lookup %setup
 %colBits = OpLoad %u %colPtr Aligned 4
 %rowBits = OpLoad %u %rowPtr Aligned 4
 %candidates = OpBitwiseAnd %u %colBits %rowBits
-OpBranch %setup
+OpBranch %coverageReady
 
-%setup = OpLabel
+; Most of the screen does not touch glass. Reject entire 8x8 groups
+; before loading 128 bytes of optics or computing the highlight lobes.
+; Lenses beyond bit 31 still have to run the unmasked loop.
+%coverageReady = OpLabel
 %initial = OpPhi %u %uint0 %backgroundReady %candidates %lookup
-%opt0 = OpPhi %f4 %defaultOpt0 %backgroundReady %opt0Load %lookup
-%opt1 = OpPhi %f4 %defaultOpt1 %backgroundReady %opt1Load %lookup
-%opt2 = OpPhi %f4 %defaultOpt2 %backgroundReady %opt2Load %lookup
-%kfM0 = OpPhi %f4 %defKfM0 %backgroundReady %kfM0Load %lookup
-%kfM1 = OpPhi %f4 %defKfM1 %backgroundReady %kfM1Load %lookup
-%kfM2 = OpPhi %f4 %defKfM2 %backgroundReady %kfM2Load %lookup
-%kfL0 = OpPhi %f4 %defKfLobe0 %backgroundReady %kfL0Load %lookup
-%kfL1 = OpPhi %f4 %defKfLobe1 %backgroundReady %kfL1Load %lookup
+%masked = OpINotEqual %bool %initial %uint0
+%unmasked = OpUGreaterThan %bool %count %uint32
+%needsLight = OpLogicalOr %bool %masked %unmasked
+OpSelectionMerge %compose None
+OpBranchConditional %needsLight %setup %compose
+%setup = OpLabel
+%opt0Ptr = OpAccessChain %Vec4Ptr %lenses %uint1
+%opt1Ptr = OpAccessChain %Vec4Ptr %lenses %uint2
+%opt2Ptr = OpAccessChain %Vec4Ptr %lenses %uint3
+%kfM0Ptr = OpAccessChain %Vec4Ptr %lenses %uint4
+%kfM1Ptr = OpAccessChain %Vec4Ptr %lenses %uint5
+%kfM2Ptr = OpAccessChain %Vec4Ptr %lenses %uint6
+%kfL0Ptr = OpAccessChain %Vec4Ptr %lenses %uint7
+%kfL1Ptr = OpAccessChain %Vec4Ptr %lenses %uint8
+%opt0 = OpLoad %f4 %opt0Ptr Aligned 16
+%opt1 = OpLoad %f4 %opt1Ptr Aligned 16
+%opt2 = OpLoad %f4 %opt2Ptr Aligned 16
+%kfM0 = OpLoad %f4 %kfM0Ptr Aligned 16
+%kfM1 = OpLoad %f4 %kfM1Ptr Aligned 16
+%kfM2 = OpLoad %f4 %kfM2Ptr Aligned 16
+%kfL0 = OpLoad %f4 %kfL0Ptr Aligned 16
+%kfL1 = OpLoad %f4 %kfL1Ptr Aligned 16
 %optRefract = OpCompositeExtract %f %opt0 0
 %optDisp = OpCompositeExtract %f %opt0 1
 %optSpec = OpCompositeExtract %f %opt0 2
@@ -1036,8 +1010,12 @@ OpBranch %advance
 OpBranch %loop
 
 %finish = OpLabel
+OpBranch %compose
+
+%compose = OpLabel
+%lighting = OpPhi %f4 %base %coverageReady %under %finish
 %inv = OpFSub %f %one %mask
-%boundedRGB = OpExtInst %f4 %gl FClamp %under %black %white
+%boundedRGB = OpExtInst %f4 %gl FClamp %lighting %black %white
 %backing = OpCompositeInsert %f4 %one %boundedRGB 3
 %backAlpha = OpFMul %f %inv %fill
 %back = OpVectorTimesScalar %f4 %backing %backAlpha

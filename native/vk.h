@@ -8,7 +8,10 @@ struct pear_gpu;
 
 // NULL display and surface enable readback instead of presentation.
 // device can be a device name substring or an exact /dev/dri/{card,renderD}N.
-struct pear_gpu *gpu_open(struct wl_display *, struct wl_surface *, const char *device);
+// Include the initial buffer allocation in adapter selection so another
+// GPU can take over if presentation or image creation fails.
+struct pear_gpu *gpu_open(struct wl_display *, struct wl_surface *, const char *device,
+                          unsigned width, unsigned height);
 bool gpu_resize(struct pear_gpu *, unsigned width, unsigned height);
 // Use native look indices (0 off, 1 soft, then Regular through Crystal).
 // Amounts are percentages, scale is the Wayland buffer scale. The backdrop

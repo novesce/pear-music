@@ -112,7 +112,7 @@ $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lm
 SUITES := text blend raster shm frame_clock scroll style_import smart keys gecko prepare cast airplay2 continuous studio sing ring queue local folder library lyrics spicy_lyrics discord mix level download output plugins room fm community scrobble cider apple_api catalog deeplink rpc a11y popover theme updater glass_math cider_options cider_views songinfo page_layout pages http mcp_bridge remote
-SUITES += software_glass touch player_screen widget_board
+SUITES += gpu_policy software_glass touch player_screen widget_board
 SUITES += replay replay_panel covers playlist_panel visible queue_drawer lyric_find translate
 TESTS := $(addprefix $(BUILD)/,$(addsuffix -test,$(SUITES)))
 .PHONY: binaries check check-cpu
@@ -212,7 +212,7 @@ $(BUILD)/touch-test: tests/touch.c $(BUILD)/touch.o
 $(BUILD)/player_screen-test: tests/player_screen.c
 $(BUILD)/widget_board-test: tests/widget_board.c
 $(BUILD)/playlist_panel-test: tests/playlist_panel.c $(BUILD)/panels.o $(BASE_TEST)
-$(filter-out $(BUILD)/shm-test $(BUILD)/blend-test $(BUILD)/level-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test,$(TESTS)):
+$(filter-out $(BUILD)/shm-test $(BUILD)/blend-test $(BUILD)/level-test $(BUILD)/scroll-test $(BUILD)/frame_clock-test $(BUILD)/style_import-test $(BUILD)/prepare-test $(BUILD)/ring-test $(BUILD)/queue-test $(BUILD)/local-test $(BUILD)/folder-test $(BUILD)/glass_math-test $(BUILD)/cider_options-test $(BUILD)/cider_views-test $(BUILD)/gpu_policy-test,$(TESTS)):
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 pgo-generate:
 	rm -rf $(BUILD)/pgo
@@ -225,7 +225,11 @@ pgo-use:
 clean:
 	rm -rf $(BUILD)
 -include $(OBJ:.o=.d) $(BUILD)/studio_dsp.d $(BUILD)/sing.d
-$(BUILD)/gpu-test: tests/gpu.c $(BUILD)/runtime.o $(BUILD)/software_glass.o $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
+$(BUILD)/gpu_policy-test: tests/gpu_policy.c gpu_policy.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
+$(BUILD)/gpu-test: tests/gpu.c
+$(BUILD)/bench-optics: tools/bench-optics.c
+$(BUILD)/gpu-test $(BUILD)/bench-optics: $(BUILD)/runtime.o $(BUILD)/software_glass.o $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lvulkan -lwayland-client -lm
 $(BUILD)/local-test: tests/local.c $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -ljansson -lm

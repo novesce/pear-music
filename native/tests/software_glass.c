@@ -85,7 +85,17 @@ int main(void) {
     compare(W, H, 2, 3, m);
     compare(W, H, 2, 3, glass_material(3, 0, 94, 1));
     compare(W, H, 2, 3, glass_material(4, 85, 95, 1));
+    // Change only the spread, then grow and shrink on the same backing
+    // map. Stale tile flags must never expose the previous layout.
+    compare(W, H, 2, 3, m);
+    struct glass_material wide = m;
+    wide.spread = 2.f;
+    compare(W, H, 2, 3, wide);
     compare(W - 5, H - 13, 2, 2, m);
+    compare(W, H, 2, 3, wide);
+    compare(W - 1, H - 1, 2, 3, m);
+    wide.spread = 2.01f;
+    assert(!glass_prepare(&live, bg, W, H, 2, &wide, &optics, lenses, 3));
     assert(!glass_prepare(&live, bg, W, H, 2, &m, &optics, lenses, 0));
     m.strength = 0;
     assert(!glass_prepare(&live, bg, W, H, 2, &m, &optics, lenses, 3));

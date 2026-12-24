@@ -178,9 +178,12 @@ static bool match_software(struct pear_gpu *g,struct glass_optics opt)
         }
         // Different texture units can round a bilinear tap differently.
         // Check both local errors and systematic drift across the field.
-        if (peak>3 || total>W*H*3/20)
+        // The GeForce reference rounds up to 5.9% of channels by one
+        // level. Allow 1/16 only for single-level differences.
+        unsigned limit=W*H*3/(peak==1 ? 16 : 20);
+        if (peak>3 || total>limit)
             fprintf(stderr,"Glass %d, max %u, total %u\n",look,peak,total);
-        REQUIRE(peak<=3 && total<=W*H*3/20);
+        REQUIRE(peak<=3 && total<=limit);
     }
     glass_free(cache);
     return true;
@@ -326,13 +329,42 @@ static bool surfaces(struct pear_gpu *g)
     return true;
 }
 
+// Reconstruct a few tiles, move into unprepared tiles, then compare
+// against the same scene after forcing a complete reconstruction.
+static bool sparse(struct pear_gpu *g)
+{
+    struct lens small={-1,5,29,20,9,12,.7f,1};
+    struct lens panes[]={{342,231,35,25,9,12,.8f,1},
+                         {280,191,71,22,12,12,.85f,.6f},
+                         {191.5f,64.25f,30,30,15,16,.8f,.8f}};
+    struct lens full={175,119,176,120,20,12,.75f,1};
+    REQUIRE(gpu_resize(g,MAX_W,MAX_H));
+    for (unsigned step=0;step<4;step++) {
+        for (unsigned i=0;i<PIXELS;i++)
+            bg[i]=0xff000000u | ((i*0x31ca5u+step*0x72164u)&0xffffffu);
+        gpu_glass(g,step==0 ? 3 : 2,step<2 ? 0 : 93,97,2);
+        REQUIRE(frame(g,true,NULL,0));
+        REQUIRE(frame(g,false,&small,1));
+        REQUIRE(frame(g,false,panes,3));
+        memcpy(reference,out,sizeof reference);
+        REQUIRE(frame(g,false,panes,3));
+        REQUIRE(!memcmp(reference,out,sizeof reference));
+        REQUIRE(frame(g,true,&full,1));
+        REQUIRE(frame(g,false,panes,3));
+        REQUIRE(!memcmp(reference,out,sizeof reference));
+        panes[1].cx-=57;
+        panes[2].opacity=step==1 ? 0 : .7f;
+    }
+    return true;
+}
+
 int main(int argc,char **argv)
 {
     if (argc>2) return 2;
-    struct pear_gpu *g=gpu_open(NULL,NULL,argc==2 ? argv[1] : NULL);
+    struct pear_gpu *g=gpu_open(NULL,NULL,argc==2 ? argv[1] : NULL,MAX_W,MAX_H);
     if (!g) return 1;
     bool ok=!gpu_resize(g,0,0) && exercise(g,MAX_W,MAX_H) &&
-            exercise(g,264,196) && exercise(g,257,199) && materials(g) && surfaces(g);
+            exercise(g,264,196) && exercise(g,257,199) && materials(g) && surfaces(g) && sparse(g);
     gpu_close(g);
     if (!ok) return 1;
     printf("GPU readback passed: software glass comparison, glass styles, 12 overlapping surfaces, diffusion, premultiplied alpha, checkerboard, cache, dirty rectangles%s, resize and lens bounds.\n",

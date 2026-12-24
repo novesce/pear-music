@@ -418,6 +418,7 @@ void catalog_autoplay(struct app *); // queue more of the artist when the music 
 bool player_seekable(const struct app *);
 bool ui_open(struct app *);
 void ui_close(struct app *);
+void ui_trim_glass(struct app *);
 void ui_forget_image(struct app *, const uint32_t *pixels);
 bool ui_rim_at(const struct app *, int x, int y);
 const struct backdrop_fade *ui_backdrop_fade(const struct app *);

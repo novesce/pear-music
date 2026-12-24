@@ -242,6 +242,7 @@ static void action(struct view *v, struct hit h, uint32_t serial) {
             xdg_toplevel_set_maximized(v->top);
         break;
     case MINIMIZE:
+        ui_trim_glass(a);
         if (v->x11) x11_visible(v->x11, false);
         else if (v->top) xdg_toplevel_set_minimized(v->top);
         break;
@@ -1504,6 +1505,7 @@ void pear_window_hide(struct app *a) {
     (void)a;
     if (!active_view || (!active_view->top && !active_view->x11)) return;
     active_view->hidden = true;
+    ui_trim_glass(active_view->a);
     if (active_view->x11) x11_visible(active_view->x11, false);
     else xdg_toplevel_set_minimized(active_view->top);
 }
@@ -1655,8 +1657,12 @@ static bool present(struct view *v) {
         if (v->direct) gpu_direct(true);
         bool workers = ring_pin_worker(a->ring) == 0;
         // Legacy mode, or no usable Vulkan: the CPU draws whole frames.
-        a->legacy |= a->controls->view.legacy;
-        if (!a->legacy) v->gpu = gpu_open(v->display, v->surface, v->device);
+        a->legacy |= !v->device && a->controls->view.legacy;
+        if (!a->legacy) {
+            unsigned sc = player_scale(v->w, v->h, v->scale);
+            if (!sc) return false;
+            v->gpu = gpu_open(v->display, v->surface, v->device, v->w * sc, v->h * sc);
+        }
         gpu_info_summary(v->gpu, a->gpu_summary, sizeof a->gpu_summary);
         if (!v->gpu) {
             if (!a->legacy) fprintf(stderr, "Pear: Vulkan unavailable, drawing in legacy mode\n");
@@ -2656,8 +2662,8 @@ static bool offscreen(struct view *v, bool picture) {
     }
     unsigned w = picture ? 1240 * v->scale : 929, h = picture ? 860 * v->scale : 667;
     if (!a->legacy) {
-        v->gpu = gpu_open(NULL, NULL, v->device);
-        if (!v->gpu || !gpu_resize(v->gpu, w, h)) return false;
+        v->gpu = gpu_open(NULL, NULL, v->device, w, h);
+        if (!v->gpu) return false;
     }
     if (!ui_resize(a, w, h, picture ? v->scale : 1)) return false;
     const char *fixture = picture ? getenv("PEAR_SNAPSHOT_PAGE") : NULL;

@@ -24,6 +24,7 @@
 #include "pages.h"
 #include "library_browser.h"
 #include "download.h"
+#include <sys/mman.h>
 #include <stdatomic.h>
 #include <ctype.h>
 #include <time.h>
@@ -1437,6 +1438,19 @@ static void refract_rows(void *ctx, int from, int to) {
         }
     }
 }
+// The transient refraction workspace also holds a copy of the menu
+// background. Retire that copy before allowing Linux to reclaim pages.
+// Never apply this hint to the live overlay or a driver-owned mapping.
+void ui_trim_glass(struct app *a) {
+    struct graphics *g = a->ui;
+    if (!g || !g->glass_scratch.base) return;
+    g->menu = (struct menu_plate){0};
+    g->menu_reused = false;
+    g->painted[0].dst = g->painted[1].dst = NULL;
+    if (madvise(g->glass_scratch.base, g->glass_scratch.size, MADV_FREE))
+        madvise(g->glass_scratch.base, g->glass_scratch.size, MADV_DONTNEED);
+}
+
 // Reuse the largest scratch allocation across frames. area_new hints
 // for transparent huge pages when the kernel supports them.
 static uint32_t *glass_scratch_get(struct graphics *g, size_t pixels_needed) {
@@ -1445,7 +1459,7 @@ static uint32_t *glass_scratch_get(struct graphics *g, size_t pixels_needed) {
     if (bytes < 4 * MIB) bytes = 4 * MIB; // triggers MADV_HUGEPAGE in area_new()
     if (!g->glass_scratch.base || g->glass_scratch.size < bytes) {
         area_free(&g->glass_scratch);
-        g->glass_scratch = area_new(bytes, false);
+        g->glass_scratch = area_new(glass_capacity(bytes), false);
     }
     return g->glass_scratch.base;
 }

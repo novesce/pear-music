@@ -745,8 +745,22 @@ training step uses synthetic data and exercises rendering without signing in.
 | `PEAR_TEST_SCROLL=1 build/pear-native --smoke` | Scroll Preferences by three notches in the isolated window. Check for intermediate frames, the exact stopping position and idle animation state. |
 | `build/pear-native --snapshot >chart.png` | Fetch a public chart and render the actual native UI offscreen. No private library is read. |
 
+On Wayland, Pear checks Linux power supplies when opening the renderer.
+Its [adapter ranking](gpu_policy.h) follows [Avernella](https://github.com/novesce/avernella/blob/1e617e818ade3ab83c41c367deab565e105f4866/src/render/vk_adapter.h)
+on AC power or when power information is unavailable. It tries discrete
+NVIDIA GPUs first, then other discrete and integrated graphics. Like
+[NAP](https://github.com/novesce/nap/blob/dd4fd594ebdeaab7f37547632c3c45b0f6fcf1fa/ZLUDA.md#automatic-gpu-switching),
+Pear favors integrated graphics when the laptop battery is discharging.
+The choice lasts until restart. Pear tries the next compatible device if
+pipeline creation or initial window allocation fails, then falls back to
+software rendering.
+
 To select a device, pass `--gpu Radeon`, `--gpu NVIDIA` or a DRM node such as
-`--gpu /dev/dri/renderD128`. For synchronization checks on a host with
+`--gpu /dev/dri/renderD128`. This overrides the saved renderer preference.
+An explicit `--legacy` or `--x11` still selects CPU rendering. You can
+check the active device under **Diagnostics & GPU Info**.
+
+For synchronization checks on a host with
 the Khronos validation layer, set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
 and `VK_LAYER_VALIDATE_SYNC=1` before running the GPU and Wayland tests.
 
@@ -891,6 +905,19 @@ The harness reports luma SSIM over 8 × 8 windows, RGB PSNR, RMS error and
 peak channel difference. A perfect match gives SSIM 1 and zero RGB error.
 Check the rim and small lettering visually too.
 
+To time the compositors with fixed synthetic artwork, run the following
+from `native`. The first run uses one CPU thread. The GPU runs include
+submission, offscreen readback and waiting for a sync file. Each case
+reports the median and p95 over 31 samples after warmup, minor page
+faults and a final frame hash. Compare hashes on the same device.
+
+```sh
+make build/bench-optics
+build/bench-optics
+build/bench-optics Radeon
+build/bench-optics NVIDIA
+```
+
 ## Implementation
 
 - **Frame loop.** [main.c](main.c) integrates Wayland read preparation,
@@ -920,6 +947,14 @@ Check the rim and small lettering visually too.
   caches a dual-Kawase backdrop. [glass.spvasm](shaders/glass.spvasm)
   computes the rounded distance field, edge refraction, dispersion,
   rim lighting and foreground composite at output resolution.
+  Only requested 64 × 64 tiles need full-size blur reconstruction. Moving
+  a pane adds missing tiles without rebuilding the smaller levels.
+  [Software glass](software_glass.c) reuses horizontal filter samples across
+  16 rows, with SSE2 and AArch64 NEON conversions adapted from
+  [GlassyAss](https://github.com/novesce/GlassyAss). Both renderers reuse
+  mappings across small resizes with at most 2 MiB of spare capacity.
+  On a minimize or hide request Pear lets Linux reclaim the temporary menu
+  and refraction workspace with `MADV_FREE`.
 - **Presentation.** Default presentation uses Wayland WSI. The optional
   `--dmabuf` path negotiates DRM modifiers, exports buffers, transfers
   foreign queue ownership and bridges sync files with DMA-BUF reservation

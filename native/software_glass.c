@@ -7,6 +7,11 @@
 #include "blend.h"
 #include "raster.h"
 #include <math.h>
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,18 +58,39 @@ static inline float luma(color c) {
     return .2125999927520752f * c[0] + .7152000069618225f * c[1] + .0722000002861023f * c[2];
 }
 static inline float square(float x) { return x * x; }
+// GCC scalarizes the four-byte convertvector on ARM64. Widen once per
+// sample and use a single four-lane conversion. No overread on the last
+// texel of a page. ARMv7 keeps the portable path (NEON is optional there).
 static inline color unpack(uint32_t p) {
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+    uint16x8_t pairs = vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(p)));
+    return vcvtq_f32_u32(vmovl_u16(vget_low_u16(pairs))) * (1.f / 255.f);
+#elif defined(__SSE2__)
+    __m128i zero = _mm_setzero_si128();
+    __m128i pairs = _mm_unpacklo_epi8(_mm_cvtsi32_si128((int)p), zero);
+    return _mm_cvtepi32_ps(_mm_unpacklo_epi16(pairs, zero)) * (1.f / 255.f);
+#else
     bytes4 v;
     memcpy(&v, &p, sizeof v);
     return __builtin_convertvector(v, color) * (1.f / 255.f);
+#endif
 }
 static inline uint32_t pack(color c) {
+#if defined(__aarch64__) && defined(__AARCH64EL__)
+    uint16x4_t halves = vmovn_u32(vcvtq_u32_f32(c * 255.f + .5f));
+    return vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(halves, halves))), 0);
+#elif defined(__SSE2__)
+    __m128i v = _mm_cvttps_epi32(c * 255.f + .5f);
+    __m128i halves = _mm_packs_epi32(v, v);
+    return (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(halves, halves));
+#else
     // Vulkan stores the intermediate levels in UNORM8, including rounding
     // at each level. All filter weights are nonnegative and sum to one.
     bytes4 v = __builtin_convertvector(c * 255.f + .5f, bytes4);
     uint32_t p;
     memcpy(&p, &v, sizeof p);
     return p;
+#endif
 }
 struct coord {
     int a, b;
@@ -120,37 +146,74 @@ static inline void taps(struct coord c[5], int x, int n, int src, float step, bo
         c[4] = coord(uv + 2 * step, src);
     }
 }
+// A column of 16 outputs would independently unpack 832 RGBA values.
+// Cache the five horizontal interpolants per source row in L1. Keep the
+// vertical arithmetic, rounding and addition tree identical to bilinear().
+static inline color vertical(color stripe[][5], int k, struct coord y) {
+    return blend(stripe[y.a][k], stripe[y.b][k], y.frac);
+}
+static void reconstruct(const struct image *src, struct image *dst, float step,
+                        int x0, int end, int y0, int bottom) {
+    struct coord rows[TH][5];
+    int count = bottom - y0;
+    if (count <= 0) return;
+    for (int j = 0; j < count; j++)
+        taps(rows[j], y0 + j, dst->h, src->h, (1.f / src->h) * step, true);
+    int base = rows[0][0].a, span = rows[count - 1][4].b - base + 1;
+    for (int j = 0; j < count; j++)
+        for (int k = 0; k < 5; k++) {
+            rows[j][k].a -= base;
+            rows[j][k].b -= base;
+        }
+    // src is at most as tall as dst. Allow four extra rows on either
+    // side, the bilinear neighbour and one row for coordinate rounding.
+    color stripe[TH + 10][5];
+    for (int x = x0; x < end; x++) {
+        struct coord u[5];
+        taps(u, x, dst->w, src->w, (1.f / src->w) * step, true);
+        for (int r = 0; r < span; r++) {
+            const uint32_t *p = src->pixels + (base + r) * src->w;
+            for (int k = 0; k < 5; k++)
+                stripe[r][k] = blend(unpack(p[u[k].a]), unpack(p[u[k].b]), u[k].frac);
+        }
+        for (int j = 0; j < count; j++) {
+            const struct coord *v = rows[j];
+            color diag = (vertical(stripe, 3, v[3]) + vertical(stripe, 1, v[1])) +
+                         (vertical(stripe, 3, v[1]) + vertical(stripe, 1, v[3]));
+            color axial = (vertical(stripe, 3, v[2]) + vertical(stripe, 1, v[2])) +
+                          (vertical(stripe, 2, v[3]) + vertical(stripe, 2, v[1]));
+            color far = (vertical(stripe, 4, v[2]) + vertical(stripe, 0, v[2])) +
+                        (vertical(stripe, 2, v[4]) + vertical(stripe, 2, v[0]));
+            color sum = vertical(stripe, 2, v[2]) * .10546875f + diag * .07708740234375f;
+            sum += axial * .0902099609375f;
+            sum += far * .05633544921875f;
+            dst->pixels[(y0 + j) * dst->w + x] = pack(sum);
+        }
+    }
+}
 static void filter_tiles(void *ctx, int first, int last) {
     const struct blur_pass *pass = ctx;
     struct image *src = pass->src, *dst = pass->dst;
-    bool up = pass->up;
-    float step = up ? pass->spread : .5f;
     for (int by = first; by < last; by++)
         for (int bx = 0; bx < dst->cols; bx++) {
             unsigned char *state = dst->tiles + by * dst->cols + bx;
             if (*state != NEEDED) continue;
             int x0 = bx * TW, end = min_i(x0 + TW, dst->w), bottom = min_i((by + 1) * TH, dst->h);
-            struct coord columns[TW][5];
-            for (int x = x0; x < end; x++)
-                taps(columns[x - x0], x, dst->w, src->w, (1.f / src->w) * step, up);
-            for (int y = by * TH; y < bottom; y++) {
-                struct coord v[5];
-                taps(v, y, dst->h, src->h, (1.f / src->h) * step, up);
-                for (int x = x0; x < end; x++) {
-                    const struct coord *u = columns[x - x0];
-                    color diag = (bilinear(src, u[3], v[3]) + bilinear(src, u[1], v[1])) +
-                                 (bilinear(src, u[3], v[1]) + bilinear(src, u[1], v[3]));
-                    color sum = diag * .25f;
-                    if (up) {
-                        color axial = (bilinear(src, u[3], v[2]) + bilinear(src, u[1], v[2])) +
-                                      (bilinear(src, u[2], v[3]) + bilinear(src, u[2], v[1]));
-                        color far = (bilinear(src, u[4], v[2]) + bilinear(src, u[0], v[2])) +
-                                    (bilinear(src, u[2], v[4]) + bilinear(src, u[2], v[0]));
-                        sum = bilinear(src, u[2], v[2]) * .10546875f + diag * .07708740234375f;
-                        sum += axial * .0902099609375f;
-                        sum += far * .05633544921875f;
+            if (pass->up) {
+                reconstruct(src, dst, pass->spread, x0, end, by * TH, bottom);
+            } else {
+                struct coord columns[TW][5];
+                for (int x = x0; x < end; x++)
+                    taps(columns[x - x0], x, dst->w, src->w, .5f / src->w, false);
+                for (int y = by * TH; y < bottom; y++) {
+                    struct coord v[5];
+                    taps(v, y, dst->h, src->h, .5f / src->h, false);
+                    for (int x = x0; x < end; x++) {
+                        const struct coord *u = columns[x - x0];
+                        color diag = (bilinear(src, u[3], v[3]) + bilinear(src, u[1], v[1])) +
+                                     (bilinear(src, u[3], v[1]) + bilinear(src, u[1], v[3]));
+                        dst->pixels[y * dst->w + x] = pack(diag * .25f);
                     }
-                    dst->pixels[y * dst->w + x] = pack(sum);
                 }
             }
             *state = READY;
@@ -197,6 +260,13 @@ static inline float distance_to_edge(const struct pane *p, float x, float y) {
     float inv = 1.f / hi(p->scaled, .0001f);
     float u = hi((x + p->scaled) * inv, 0), v = hi((y + p->scaled) * inv, 0);
     float len = sqrtf(u * u + v * v);
+    // On a straight edge t is zero, so the polynomial's denominator
+    // is one. For v > u only blend_x survives. On the other axis keep
+    // both blends unless disabled: mix(a, b, 1) can round differently.
+    if (p->blend_x == 0 && ((u == 0 && v > 0) || (v == 0 && p->blend_y == 0))) {
+        float curve = (len + 1) - 1;
+        return lo(side + p->reach, 0) + p->scaled * (curve - 1);
+    }
     float t = hi(u, v) > .00001f ? lo(u, v) / hi(hi(u, v), .0001f) : 0;
     float k = fmaf(-.9260540008544922f, t, 3.1560099124908447f);
     k = fmaf(k, t, -3.6412200927734375f);
@@ -223,13 +293,38 @@ static inline float shadow(float x) {
     p = fmaf(p, x * x, -.560546875f);
     return sat(fmaf(p, x, .5f));
 }
+static inline color sample_line(const uint32_t *line, int stride, int n, float uv) {
+    struct coord c = coord(uv, n);
+    return blend(unpack(line[c.a * stride]), unpack(line[c.b * stride]), c.frac);
+}
 static inline color fringe(const struct image *im, float u, float v, float du, float dv) {
-    color mid = sample(im, u, v);
+    struct coord x = coord(u, im->w), y = coord(v, im->h);
+    color mid = bilinear(im, x, y);
     if (du == 0 && dv == 0) return mid;
     const float a = 1.f / 3.f, b = 2.f / 3.f;
-    color p1 = sample(im, u + du * a, v + dv * a), m1 = sample(im, u - du * a, v - dv * a);
-    color p2 = sample(im, u + du * b, v + dv * b), m2 = sample(im, u - du * b, v - dv * b);
-    color p3 = sample(im, u + du, v + dv), m3 = sample(im, u - du, v - dv);
+    color p1, m1, p2, m2, p3, m3;
+    // Along a straight rim all six neighbours can share one texel
+    // row or column. Only skip a zero-weight interpolation, never a
+    // fraction rounded up to one or shifted off-grid by magnification.
+    bool column = du == 0 && x.frac == 0;
+    if (column || (dv == 0 && y.frac == 0)) {
+        const uint32_t *line = im->pixels + (column ? x.a : y.a * im->w);
+        int stride = column ? im->w : 1, n = column ? im->h : im->w;
+        float t = column ? v : u, d = column ? dv : du;
+        p1 = sample_line(line, stride, n, t + d * a);
+        m1 = sample_line(line, stride, n, t - d * a);
+        p2 = sample_line(line, stride, n, t + d * b);
+        m2 = sample_line(line, stride, n, t - d * b);
+        p3 = sample_line(line, stride, n, t + d);
+        m3 = sample_line(line, stride, n, t - d);
+    } else {
+        p1 = sample(im, u + du * a, v + dv * a);
+        m1 = sample(im, u - du * a, v - dv * a);
+        p2 = sample(im, u + du * b, v + dv * b);
+        m2 = sample(im, u - du * b, v - dv * b);
+        p3 = sample(im, u + du, v + dv);
+        m3 = sample(im, u - du, v - dv);
+    }
     return (color){.5f * fmaf(p1[0], a, fmaf(p2[0], b, p3[0])),
                    a * fmaf(p2[1] + m2[1], a, fmaf(p1[1] + m1[1], b, mid[1])),
                    .5f * fmaf(m1[2], a, fmaf(m2[2], b, m3[2])), 1};
@@ -443,9 +538,12 @@ void glass_free(struct software_glass *g) {
     if (g) area_free(&g->memory);
     free(g);
 }
-static struct software_glass *allocate(int w, int h) {
+static struct software_glass *allocate(struct software_glass *old, int w, int h) {
     struct software_glass *g = calloc(1, sizeof *g);
-    if (!g) return NULL;
+    if (!g) {
+        glass_free(old);
+        return NULL;
+    }
     size_t size = 3 * ((size_t)w * h * sizeof(float) + 64);
     for (int n = 0; n < LEVELS; n++) {
         int div = 1 << min_i(n, LEVELS - 1 - n);
@@ -457,7 +555,15 @@ static struct software_glass *allocate(int w, int h) {
         size += (size_t)im->cols * im->rows * (n ? 1 : sizeof(struct tile)) + 128;
         if (n) size += (size_t)im->w * im->h * sizeof(uint32_t);
     }
-    g->memory = area_new(size, false);
+    // Keep the guarded Linux mapping across small window resizes. Only
+    // metadata must be clear: tile state guards every read of old pixels.
+    if (old && old->memory.size >= size && old->memory.size - size <= GLASS_SLACK) {
+        g->memory = old->memory;
+        g->memory.used = 0;
+        old->memory = (struct area){0};
+    }
+    glass_free(old);
+    if (!g->memory.base) g->memory = area_new(glass_capacity(size), false);
     if (!g->memory.base) {
         free(g);
         return NULL;
@@ -465,6 +571,7 @@ static struct software_glass *allocate(int w, int h) {
     for (int c = 0; c < 3; c++)
         g->light[c] = take(&g->memory, (size_t)w * h * sizeof(float));
     g->tiles = take(&g->memory, (size_t)g->level->cols * g->level->rows * sizeof(struct tile));
+    memset(g->tiles, 0, (size_t)g->level->cols * g->level->rows * sizeof(struct tile));
     for (int n = 1; n < LEVELS; n++) {
         struct image *im = g->level + n;
         im->pixels = take(&g->memory, (size_t)im->w * im->h * sizeof(uint32_t));
@@ -477,17 +584,18 @@ struct software_glass *glass_prepare(struct software_glass **cache, const uint32
                                      unsigned h, uint64_t generation, const struct glass_material *m,
                                      const struct glass_optics *o, const struct lens *lenses,
                                      unsigned count) {
-    if (!count || !lenses || !background || count > MAX_PANES || !m->strength || !w || !h || w > 8192 ||
+    if (!count || !lenses || !background || count > MAX_PANES || !m->strength ||
+        !(m->spread >= 0 && m->spread <= 2) || !w || !h || w > 8192 ||
         h > 8192 || (size_t)w * h > 33554432)
         return NULL;
     struct software_glass *g = *cache;
     if (!g || g->level->w != (int)w || g->level->h != (int)h) {
-        glass_free(g);
-        *cache = g = allocate(w, h);
+        *cache = g = allocate(g, w, h);
         if (!g) return NULL;
     }
     struct image *bg = g->level;
-    bool clear = bg->pixels != background || generation != g->generation || m->spread != g->m.spread;
+    bool artwork = bg->pixels != background || generation != g->generation;
+    bool clear = artwork || m->spread != g->m.spread;
     bool reset = clear || memcmp(m, &g->m, sizeof *m) || memcmp(o, &g->o, sizeof *o);
     uint32_t changed = reset ? UINT32_MAX : 0;
     if (!reset) {
@@ -504,8 +612,9 @@ struct software_glass *glass_prepare(struct software_glass **cache, const uint32
     g->shadow_span = 16 * m->scale * o->shadow;
     g->dispersion = o->dispersion >= 0 ? o->dispersion : m->look == 6 ? .34f : .1f;
     g->specular = o->specular > .00001f && (m->look != 6 || o->specular > 1);
+    // Diffusion changes the reconstruction taps, never the reduction.
     if (clear)
-        for (int n = 1; n < LEVELS; n++) {
+        for (int n = artwork ? 1 : 4; n < LEVELS; n++) {
             struct image *im = g->level + n;
             memset(im->tiles, EMPTY, (size_t)im->cols * im->rows);
         }
