@@ -471,6 +471,8 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     // Wayland may allocate new buffers at the same addresses even when
     // the surface size is unchanged.
     a->ui->pref_overlay = NULL;
+    a->ui->menu = (struct menu_plate){0};
+    a->ui->menu_reused = false;
     for (unsigned i = 0; i < LEN(a->ui->painted); ++i) a->ui->painted[i].dst = NULL;
     size_t n = (size_t)w * h * 4;
     if (w == a->width && h == a->height && scale == a->scale) return true;
@@ -495,7 +497,6 @@ bool ui_resize(struct app *a, unsigned w, unsigned h, unsigned scale) {
     a->width = w;
     a->height = h;
     a->scale = scale;
-    a->ui->menu = (struct menu_plate){0};
     a->ui->spot.height = 0;
     return true;
 }

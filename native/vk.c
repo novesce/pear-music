@@ -5,7 +5,6 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR 1
 #include "raster.h"
 #include <vulkan/vulkan.h>
-#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,7 +102,7 @@ struct pear_gpu {
     bool storage; // the glass pass writes swapchain images itself, no blit
     bool blits;   // the queue is a graphics queue, so the blit fallback works
     char device_name[128], driver_text[32];
-    bool descriptor_heap_ok;
+    bool descriptor_heap_ok, hybrid, integrated;
     float fill;
     struct glass_material material;
     struct glass_optics optics;
@@ -317,7 +316,10 @@ static bool device_open(struct pear_gpu *g, VkPhysicalDevice p, const char *name
     VkDeviceCreateInfo create = { INIT(DEVICE_CREATE_INFO), .pNext = &v12,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue, .enabledExtensionCount = used,
         .ppEnabledExtensionNames = ext };
-    CHECK(vkCreateDevice(p,&create,NULL,&g->dev));
+    VkDevice device;
+    CHECK(vkCreateDevice(p,&create,NULL,&device));
+    g->dev=device;
+    g->integrated=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     g->physical = p;
     g->family = q;
     snprintf(g->device_name, sizeof g->device_name, "%s", props.deviceName);
@@ -702,64 +704,51 @@ static bool initialize(struct pear_gpu *g)
         pipeline(g,glass_spv,sizeof glass_spv,&g->glass);
 }
 
-// Read Linux power state once at renderer startup, without a polling
-// thread or waking the discrete GPU to query its power state.
-static struct gpu_power power_source(void)
-{
-    struct gpu_power power={0};
-    DIR *dir=opendir("/sys/class/power_supply");
-    if (!dir) return power;
-    struct dirent *entry;
-    while ((entry=readdir(dir))) {
-        if (entry->d_name[0]=='.') continue;
-        char path[320], supply[4096];
-        snprintf(path,sizeof path,"/sys/class/power_supply/%s/uevent",entry->d_name);
-        FILE *f=fopen(path,"re");
-        if (!f) continue;
-        size_t len=fread(supply,1,sizeof supply-1,f);
-        fclose(f);
-        supply[len]=0;
-        gpu_supply(&power,supply);
-    }
-    closedir(dir);
-    return power;
-}
-
 static void drop_device(struct pear_gpu *g);
 
-static bool select_device(struct pear_gpu *g,const char *device,unsigned w,unsigned h)
+// Adapt the retry loop from Avernella's src/render/vk_ctx.c. Only startup
+// tries every class. During a switch the working device is the fallback.
+static bool select_device(struct pear_gpu *g,const char *device,unsigned w,unsigned h,
+                          enum gpu_source target)
 {
     VkPhysicalDevice found[32];
-    unsigned rank[LEN(found)];
+    struct gpu_adapter adapters[LEN(found)];
     uint32_t n=LEN(found);
     CHECK(vkEnumeratePhysicalDevices(g->instance,&n,found));
-    bool automatic=!device || !*device;
-    struct gpu_power power=automatic && n>1 ? power_source() : (struct gpu_power){0};
+    bool pinned=device && *device, integrated=false, discrete=false;
     for (uint32_t i=0;i<n;i++) {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(found[i],&props);
-        rank[i]=automatic ? gpu_rank(props.deviceType,props.vendorID,power) : 1;
+        bool igpu=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        bool dgpu=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        integrated|=igpu;
+        discrete|=dgpu;
+        adapters[i]=(struct gpu_adapter){found[i],props.deviceType,props.vendorID};
+        if ((target==GPU_BATTERY && !igpu) || (target==GPU_MAINS && !dgpu))
+            adapters[i].gpu=VK_NULL_HANDLE;
     }
-    // Keep the instance, Wayland surface and defaults across attempts. A
-    // device can pass feature checks but still fail to build pipelines or present.
+    g->hybrid=!pinned && integrated && discrete;
+    enum gpu_source source=target;
+    if (g->hybrid && source==GPU_UNKNOWN) source=gpu_power_read();
     const struct pear_gpu initial=*g;
-    for (;;) {
-        uint32_t best=n;
-        for (uint32_t i=0;i<n;i++)
-            if (rank[i] && (best==n || rank[i]>rank[best])) best=i;
-        if (best==n) break;
-        rank[best]=0;
-        if (!device_open(g,found[best],device)) continue;
-        if (initialize(g) && gpu_resize(g,w,h)) return true;
-        drop_device(g);
+    struct gpu_adapter *adapter;
+    while ((adapter=gpu_preferred_adapter(adapters,n,source,pinned))) {
+        if (device_open(g,adapter->gpu,device)) {
+            // Prepare a replacement without claiming the window. Its current
+            // renderer can keep presenting until both pipelines are ready.
+            if (initialize(g) && (target!=GPU_UNKNOWN || gpu_resize(g,w,h))) return true;
+            drop_device(g);
+        }
         *g=initial;
+        adapter->gpu=VK_NULL_HANDLE;
     }
-    fprintf(stderr,"Pear needs Vulkan 1.4.340, descriptor heaps, untyped pointers and sync_file export\n");
+    if (target==GPU_UNKNOWN)
+        fprintf(stderr,"Pear needs Vulkan 1.4.340, descriptor heaps, untyped pointers and sync_file export\n");
     return false;
 }
 
-struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,const char *device,
-                          unsigned w,unsigned h)
+static struct pear_gpu *open_renderer(struct wl_display *display,struct wl_surface *surface,
+                                      const char *device,unsigned w,unsigned h,enum gpu_source target)
 {
     if ((display==NULL) != (surface==NULL)) return NULL;
     struct pear_gpu *g = mmap(NULL,sizeof *g,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
@@ -777,18 +766,58 @@ struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,
     gpu_glass(g,2,100,100,1);
     for (unsigned i=0;i<DMA_COUNT;i++) g->slots[i].fd=-1;
     if (request_direct && display) {
-        if (!manager || !format_count) {
+        if (target==GPU_UNKNOWN && (!manager || !format_count)) {
             fprintf(stderr,"Pear: no explicit ABGR8888 compositor modifiers available\n");
             gpu_close(g);
             return NULL;
         }
         g->direct=surface;
     }
-    if (!instance_open(g,display,surface) || !select_device(g,device,w,h)) {
+    if (!instance_open(g,display,surface) || !select_device(g,device,w,h,target)) {
         gpu_close(g);
         return NULL;
     }
     return g;
+}
+
+struct pear_gpu *gpu_open(struct wl_display *display,struct wl_surface *surface,const char *device,
+                          unsigned w,unsigned h)
+{
+    return open_renderer(display,surface,device,w,h,GPU_UNKNOWN);
+}
+
+bool gpu_hybrid(const struct pear_gpu *g)
+{
+    return g && g->hybrid;
+}
+
+bool gpu_integrated(const struct pear_gpu *g)
+{
+    return g && g->integrated;
+}
+
+struct pear_gpu *gpu_prepare_switch(struct wl_display *display,struct wl_surface *surface,bool battery)
+{
+    return open_renderer(display,surface,NULL,0,0,battery ? GPU_BATTERY : GPU_MAINS);
+}
+
+// Like Avernella's ui_gpu_suspend/resume, retain the native window while
+// replacing the renderer. Vulkan permits only one live swapchain per
+// window. Keep the original device until the new one can present, so a
+// failed allocation can rebuild the old chain via the normal resize path.
+bool gpu_switch(struct pear_gpu **current,struct pear_gpu *next,unsigned w,unsigned h)
+{
+    struct pear_gpu *old=*current;
+    if (old->chain) {
+        CHECK(vkDeviceWaitIdle(old->dev));
+        vkDestroySwapchainKHR(old->dev,old->chain,NULL);
+        old->chain=VK_NULL_HANDLE;
+        old->recreate=true;
+    }
+    if (!gpu_resize(next,w,h)) return false;
+    *current=next;
+    gpu_close(old);
+    return true;
 }
 
 static void drop_size(struct pear_gpu *g)
@@ -948,7 +977,9 @@ static bool make_chain(struct pear_gpu *g,unsigned w,unsigned h)
         .compositeAlpha=g->premultiplied ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR :
             caps.supportedCompositeAlpha & (0u-caps.supportedCompositeAlpha),
         .presentMode=mode,.clipped=VK_TRUE };
-    CHECK(vkCreateSwapchainKHR(g->dev,&sc,NULL,&g->chain));
+    VkSwapchainKHR chain;
+    CHECK(vkCreateSwapchainKHR(g->dev,&sc,NULL,&chain));
+    g->chain=chain;
     g->views=MAX_SWAP;
     CHECK(vkGetSwapchainImagesKHR(g->dev,g->chain,&g->views,g->swap));
     for (i=0;g->storage && i<g->views;i++)

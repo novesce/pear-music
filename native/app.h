@@ -33,6 +33,9 @@ enum event {
     ART_RETRY,
     TIP_TIMER,
     FPS_TIMER, // the frame rate limit lets the next lyric frame through
+    POWER_CHANGE,
+    POWER_SETTLE,
+    GPU_WORK_DONE,
     NET_TIMER = 100,
     NET_START = 110,
     NET_END = 210,

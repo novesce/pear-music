@@ -12,6 +12,12 @@ struct pear_gpu;
 // GPU can take over if presentation or image creation fails.
 struct pear_gpu *gpu_open(struct wl_display *, struct wl_surface *, const char *device,
                           unsigned width, unsigned height);
+bool gpu_hybrid(const struct pear_gpu *);
+bool gpu_integrated(const struct pear_gpu *);
+// Prepare while drawing, then switch with exclusive ownership between frames.
+// On failure close the candidate and resize the original before drawing.
+struct pear_gpu *gpu_prepare_switch(struct wl_display *, struct wl_surface *, bool battery);
+bool gpu_switch(struct pear_gpu **current, struct pear_gpu *next, unsigned width, unsigned height);
 bool gpu_resize(struct pear_gpu *, unsigned width, unsigned height);
 // Use native look indices (0 off, 1 soft, then Regular through Crystal).
 // Amounts are percentages, scale is the Wayland buffer scale. The backdrop

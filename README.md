@@ -30,10 +30,10 @@ yet. See [what is not available](native/README.md#not-yet-available).
 
 Pear needs Linux with io_uring. On Wayland, a compatible Vulkan driver
 with `VK_EXT_descriptor_heap` accelerates Liquid Glass. On hybrid laptops
-Pear prefers a discrete GPU on AC power and integrated graphics when it
-starts on battery. Use `pear-music --gpu NVIDIA` or `pear-music --gpu Radeon`
-to choose a GPU. Pear renders glass on the CPU when Vulkan is unavailable
-or when running on X11.
+Pear switches to integrated graphics on battery and back to the discrete
+GPU when you plug in. You can keep listening in the same window.
+Use `pear-music --gpu NVIDIA` or `pear-music --gpu Radeon` to stay on one GPU.
+Pear renders glass on the CPU when Vulkan is unavailable or when running on X11.
 Use `pear-music --legacy` to force software drawing on Wayland or
 `pear-music --x11` to select the X11 window explicitly.
 

@@ -29,7 +29,7 @@ LDLIBS += $(shell pkg-config --libs $(filter-out libjpeg,$(DEPS))) $(JPEG_LIBS) 
 SRC = text.c spicy_lyrics.c preferences.c smart.c keys.c theme.c gecko.c panels.c studio.c cast.c cast_wire.c airplay2.c cider_runtime.c apple_api.c cider.c controls.c scrobble.c plugins.c room.c fm.c community.c output.c library.c lyrics.c mix.c discord.c download.c folder.c main.c ui.c runtime.c local.c player.c queue.c catalog.c editorial.c net.c firefox.c portable.c ring.c topology.c raster.c shm.c deeplink.c rpc.c tray.c desktop.c popover.c a11y.c motion_cover.c updater.c $(wildcard vk*.c) lyric_timeline.c songinfo.c page_layout.c pages.c http.c remote.c mcp_bridge.c remote_tls.c
 # Invented complex-script titles and lyrics for PEAR_SNAPSHOT_SCRIPTS.
 SRC += script_sample.c
-SRC += page_cache.c cover_cache.c translate.c
+SRC += power.c page_cache.c cover_cache.c translate.c
 SRC += touch.c player_screen.c x11.c software_glass.c
 $(BUILD)/player_screen.o: $(BUILD)/xdg-shell-client-protocol.h
 SRC += replay.c replay_panel.c
@@ -107,6 +107,16 @@ note-mask:
 $(BUILD)/assets.o: tools/icons.png ../assets/plugins/rehearsal.json ../assets/plugins/liner-notes.json ../assets/pear-music.png ../assets/pear-music-note.png ../assets/fonts/GoogleSans.ttf $(wildcard ../src/Apple/*.js) favorite.js
 $(BUILD)/pear-native: $(OBJ)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+# Optional integration test on a Wayland laptop with two supported GPUs.
+$(BUILD)/pear-switch-test: tests/charger.c $(filter-out $(BUILD)/power.o,$(OBJ))
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+.PHONY: check-gpu-switch
+check-gpu-switch: $(BUILD)/pear-switch-test
+	PEAR_BENCH_SCROLL=1 PEAR_SMOKE_MS=5200 $(RUN) $< --smoke 2>$(BUILD)/gpu-switch.log
+	cat $(BUILD)/gpu-switch.log
+	grep -q 'Pear GPU switched on battery' $(BUILD)/gpu-switch.log
+	grep -q 'Pear GPU switched on AC' $(BUILD)/gpu-switch.log
+	! grep -E 'GPU (preparation|switch) failed|using software rendering' $(BUILD)/gpu-switch.log
 $(BUILD)/ring-test: tests/ring.c ring.c topology.c ring.h sys.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/ring.c ring.c topology.c
 $(BUILD)/queue-test: tests/queue.c $(BUILD)/queue.o $(BUILD)/runtime.o
@@ -229,7 +239,7 @@ $(BUILD)/gpu_policy-test: tests/gpu_policy.c gpu_policy.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@
 $(BUILD)/gpu-test: tests/gpu.c
 $(BUILD)/bench-optics: tools/bench-optics.c
-$(BUILD)/gpu-test $(BUILD)/bench-optics: $(BUILD)/runtime.o $(BUILD)/software_glass.o $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
+$(BUILD)/gpu-test $(BUILD)/bench-optics: $(BUILD)/power.o $(BUILD)/runtime.o $(BUILD)/software_glass.o $(BUILD)/vk.o $(BUILD)/vk-dmabuf.o $(BUILD)/pack.o $(BUILD)/portable.o $(BUILD)/raster.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -lvulkan -lwayland-client -lm
 $(BUILD)/local-test: tests/local.c $(BUILD)/local.o $(BUILD)/mix.o $(BUILD)/output.o $(BUILD)/ring.o $(BUILD)/topology.o $(BUILD)/runtime.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $^ -o $@ -ljansson -lm

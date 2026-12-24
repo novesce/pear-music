@@ -56,6 +56,9 @@
 #include "media.h"
 #endif
 #include "vk.h"
+#include "gpu_policy.h"
+#include <pthread.h>
+#include <sys/eventfd.h>
 #include "firefox.h"
 #include "folder.h"
 #include "xdg-shell-client-protocol.h"
@@ -93,6 +96,14 @@ struct scroll_input {
     struct queue_drawer *drawer; // owner of fractional input and the eventual finger lift
     struct scroll_history history; // recent finger motion, for the fling on lift
     bool holding, scrolled;        // fingers rest on the touchpad; they moved since
+};
+struct gpu_monitor {
+    int fd, done;
+    bool timer, switching;
+    unsigned width, height;
+    enum gpu_source last, target;
+    pthread_t thread;
+    struct pear_gpu *ready, *previous;
 };
 struct view {
     struct app *a;
@@ -143,6 +154,7 @@ struct view {
     struct xkb_context *keys;
     struct xkb_state *state;
     struct pear_gpu *gpu;
+    struct gpu_monitor power;
     struct x11 *x11;
     bool exposed;
     bool force_x11, renderer_ready;
@@ -1621,7 +1633,172 @@ static void ready(void *d, struct wl_callback *cb, uint32_t id) {
     wl_surface_commit(v->surface);
     v->resize = true;
 }
+// Listen only on hybrid, automatically selected Wayland renderers. The
+// io_uring watch sleeps until Linux announces a power supply change.
+static void power_timer(struct view *v, unsigned ms) {
+    if (!v->power.timer)
+        v->power.timer = ring_timeout(v->a->ring, ms, POWER_SETTLE, false);
+}
+
+static void power_open(struct view *v) {
+    if (!gpu_hybrid(v->gpu)) return;
+    struct gpu_monitor *m = &v->power;
+    m->fd = gpu_power_listen();
+    if (m->fd >= 0 && !ring_watch(v->a->ring, m->fd, POLLIN, POWER_CHANGE, true)) {
+        close(m->fd);
+        m->fd = -1;
+    }
+    // Close the race between initial device selection and subscribing.
+    power_timer(v, 300);
+}
+
+// Preparation can overlap drawing. Only after the last frame fence has
+// signalled does the worker take ownership of both devices and the window
+// buffers. Wayland input and playback events continue on the main thread.
+static struct pear_gpu *replace_renderer(struct gpu_monitor *m) {
+    struct pear_gpu *gpu = m->previous;
+    if (gpu_switch(&gpu, m->ready, m->width, m->height)) return gpu;
+    gpu_close(m->ready);
+    return NULL;
+}
+
+static void *gpu_worker(void *arg) {
+    struct view *v = arg;
+    struct gpu_monitor *m = &v->power;
+    pthread_setname_np(pthread_self(), "pear:gpu");
+    ring_pin_worker(v->a->ring);
+    struct pear_gpu *result = m->switching ? replace_renderer(m) :
+        gpu_prepare_switch(v->display, v->surface, m->target == GPU_BATTERY);
+    while (eventfd_write(m->done, 1) && errno == EINTR) {}
+    return result;
+}
+
+static void power_switched(struct view *v, struct pear_gpu *result) {
+    struct gpu_monitor *m = &v->power;
+    struct app *a = v->a;
+    v->gpu = result ? result : m->previous;
+    m->previous = m->ready = NULL;
+    m->switching = false;
+    v->uploaded = false;
+    v->resize = a->dirty = true;
+    if (!result) {
+        fprintf(stderr, "Pear: GPU switch failed, restoring previous renderer\n");
+        return;
+    }
+    gpu_info_summary(v->gpu, a->gpu_summary, sizeof a->gpu_summary);
+    fprintf(stderr, "Pear GPU switched on %s: %s\n", m->target == GPU_BATTERY ? "battery" : "AC", a->gpu_summary);
+}
+
+static void power_finish(struct view *v) {
+    struct gpu_monitor *m = &v->power;
+    void *result = NULL;
+    pthread_join(m->thread, &result);
+    close(m->done);
+    m->done = -1;
+    if (m->switching) power_switched(v, result);
+    else {
+        m->ready = result;
+        if (!result) fprintf(stderr, "Pear: GPU preparation failed, keeping current renderer\n");
+    }
+}
+
+static void power_work(struct view *v) {
+    struct gpu_monitor *m = &v->power;
+    // Direct presentation owns wl_buffer callbacks on the main queue.
+    if (m->switching && v->direct) {
+        power_switched(v, replace_renderer(m));
+        return;
+    }
+    m->done = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (m->done < 0 || pthread_create(&m->thread, NULL, gpu_worker, v)) {
+        if (m->done >= 0) close(m->done);
+        m->done = -1;
+        if (m->switching) power_switched(v, replace_renderer(m));
+        else {
+            m->last = GPU_UNKNOWN;
+            power_timer(v, 5000);
+        }
+        return;
+    }
+    if (!ring_watch(v->a->ring, m->done, POLLIN, GPU_WORK_DONE, false)) power_finish(v);
+}
+
+static void power_close(struct view *v) {
+    struct gpu_monitor *m = &v->power;
+    if (m->fd >= 0) {
+        ring_unwatch(v->a->ring, POWER_CHANGE);
+        close(m->fd);
+        m->fd = -1;
+    }
+    if (m->timer) {
+        ring_unwatch(v->a->ring, POWER_SETTLE);
+        m->timer = false;
+    }
+    if (m->done >= 0) {
+        ring_unwatch(v->a->ring, GPU_WORK_DONE);
+        power_finish(v);
+    }
+    gpu_close(m->ready);
+    m->ready = NULL;
+}
+
+static void power_event(struct view *v, uint64_t tag, int res, bool more) {
+    struct gpu_monitor *m = &v->power;
+    struct ring *ring = v->a->ring;
+    if (!v->gpu && !m->switching) return;
+    if (tag == GPU_WORK_DONE) {
+        if (m->done < 0) return;
+        power_finish(v);
+        // Recheck a power event that settled while the worker was busy.
+        if (!m->ready) power_timer(v, 300);
+        return;
+    }
+    if (tag == POWER_CHANGE) {
+        int changed = res < 0 || (res & POLLHUP) ? -1 : gpu_power_drain(m->fd);
+        if (changed < 0 || (!more && !ring_watch(ring, m->fd, POLLIN, POWER_CHANGE, true))) {
+            if (more) ring_unwatch(ring, POWER_CHANGE);
+            close(m->fd);
+            m->fd = -1;
+        }
+        if (changed || m->fd < 0) power_timer(v, 300);
+        return;
+    }
+    m->timer = false;
+    // Some sandboxes block the kernel event socket. Only those machines
+    // need a low-frequency timer while running on hybrid hardware.
+    if (m->fd < 0) power_timer(v, 5000);
+    enum gpu_source source = gpu_power_read();
+    if (source == GPU_UNKNOWN || source == m->last || m->done >= 0 || m->ready) return;
+    m->last = source;
+    if ((source == GPU_BATTERY) == gpu_integrated(v->gpu)) return;
+    m->target = source;
+    power_work(v);
+}
+
+static void power_commit(struct view *v) {
+    struct gpu_monitor *m = &v->power;
+    // A second plug/unplug can arrive while the driver compiles shaders.
+    enum gpu_source source = gpu_power_read();
+    if (source != m->target) {
+        gpu_close(m->ready);
+        m->ready = NULL;
+        m->last = source;
+        if (source == GPU_UNKNOWN) power_timer(v, 1000);
+        return;
+    }
+    // Detach the mapped overlay before the worker can release its memory.
+    v->a->overlay = v->a->frame.base;
+    m->width = v->a->width;
+    m->height = v->a->height;
+    m->previous = v->gpu;
+    v->gpu = NULL;
+    m->switching = true;
+    power_work(v);
+}
+
 static bool present(struct view *v) {
+    if (!v->power.switching && v->power.ready && v->sync_file < 0) power_commit(v);
+    if (v->power.switching) return true;
     struct app *a = v->a;
     // The compositor throttles animation via wl_surface_frame. A visual-only
     // redraw must not publish media state or invalidate the audio timeline.
@@ -1684,6 +1861,7 @@ static bool present(struct view *v) {
         ring_pin_ui(a->ring);
         if (!v->gpu && !v->soft && !v->x11) return false;
         v->renderer_ready = true;
+        power_open(v);
     }
     if (v->mini != a->mini) {
         v->mini = a->mini;
@@ -1714,6 +1892,7 @@ static bool present(struct view *v) {
             // import the swapchain or there is too little memory for it.
             // The old overlay may point into the retiring staging buffer.
             a->overlay = a->frame.base;
+            power_close(v);
             gpu_close(v->gpu);
             v->gpu = NULL;
             v->soft = soft_open(v->shm);
@@ -1856,6 +2035,7 @@ static void dispose(struct view *v) {
     for (unsigned i = 0; i < LEN(v->feedback); i++)
         if (v->feedback[i].object) feedback_done(&v->feedback[i]);
     if (v->presentation) wp_presentation_destroy(v->presentation);
+    power_close(v);
     raster_stop();
     if (v->gpu) gpu_close(v->gpu);
     screen_dispose(v->a);
@@ -2210,7 +2390,9 @@ static bool run(struct view *v) {
             continue;
         }
         if (v->display) wl_display_cancel_read(v->display);
-        if (tag == FINISHED) {
+        if (tag == POWER_CHANGE || tag == POWER_SETTLE || tag == GPU_WORK_DONE) {
+            power_event(v, tag, res, more);
+        } else if (tag == FINISHED) {
             if (v->stats) stats_add(v->stats, STAT_GPU, stats_ns() - v->stats->submitted);
             if (!ring_close_fd(a->ring, v->sync_file)) close(v->sync_file);
             v->sync_file = -1;
@@ -3156,7 +3338,8 @@ int main(int argc, char **argv) {
     a->glass = 2;
     a->page = DISCOVER;
     COPY(a->market, "us");
-    struct view v = {.a = a, .sync_file = -1, .w = 1240, .h = 860, .scale = 1};
+    struct view v = {.a = a, .sync_file = -1, .w = 1240, .h = 860, .scale = 1,
+                     .power = {.fd = -1, .done = -1}};
     bool positional = false, tools = false;
     const char *folder = NULL, *startup_url = NULL;
     for (int i = 1; i < argc; i++) {

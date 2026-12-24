@@ -742,6 +742,7 @@ training step uses synthetic data and exercises rendering without signing in.
 | `make ff-check` | Launch a real Firefox against Apple Music with a temporary signed-out profile. Requires network access. Set PEAR_FIREFOX explicitly when using a private installation. |
 | `bash tests/media.sh` | Test MPRIS in a separate D-Bus session with null output. Requires bash, cc, Python 3, dbus-run-session, busctl, gdbus and mpv. |
 | `build/pear-native --smoke` | Open an offline Wayland window and exit after three seconds. Add `--dmabuf` for direct presentation. |
+| `make check-gpu-switch` | Simulate unplugging and reconnecting while scrolling in one Wayland window. Requires compatible discrete and integrated GPUs. |
 | `PEAR_TEST_SCROLL=1 build/pear-native --smoke` | Scroll Preferences by three notches in the isolated window. Check for intermediate frames, the exact stopping position and idle animation state. |
 | `build/pear-native --snapshot >chart.png` | Fetch a public chart and render the actual native UI offscreen. No private library is read. |
 
@@ -751,12 +752,20 @@ on AC power or when power information is unavailable. It tries discrete
 NVIDIA GPUs first, then other discrete and integrated graphics. Like
 [NAP](https://github.com/novesce/nap/blob/dd4fd594ebdeaab7f37547632c3c45b0f6fcf1fa/ZLUDA.md#automatic-gpu-switching),
 Pear favors integrated graphics when the laptop battery is discharging.
-The choice lasts until restart. Pear tries the next compatible device if
-pipeline creation or initial window allocation fails, then falls back to
-software rendering.
+At startup Pear tries the next compatible device if pipeline creation or
+initial window allocation fails, then falls back to software rendering.
 
-To select a device, pass `--gpu Radeon`, `--gpu NVIDIA` or a DRM node such as
-`--gpu /dev/dri/renderD128`. This overrides the saved renderer preference.
+With automatic selection on a hybrid laptop, Pear listens for Linux
+power supply events through io_uring. It waits 300 ms for charger and
+battery readings to settle. If the kernel event socket is unavailable,
+Pear checks every five seconds. The new device and shaders are prepared
+while the old GPU keeps drawing. As in [Avernella](https://github.com/novesce/avernella/blob/1e617e818ade3ab83c41c367deab565e105f4866/src/ui_gpu.c),
+the window stays open while the renderer changes. You may see a brief
+pause while the driver replaces the window buffers. If that fails,
+Pear tries to restore the previous GPU.
+
+To keep using one device regardless of power source, pass `--gpu Radeon`,
+`--gpu NVIDIA` or a DRM node such as `--gpu /dev/dri/renderD128`. This overrides the saved renderer preference.
 An explicit `--legacy` or `--x11` still selects CPU rendering. You can
 check the active device under **Diagnostics & GPU Info**.
 
