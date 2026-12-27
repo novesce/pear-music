@@ -142,7 +142,9 @@ On x86-64 Pear installs its own Firefox Nightly under
 sign-in. If setup is still running, leave the panel open and sign-in
 will start as soon as Nightly is ready. Closing the panel cancels the
 pending sign-in. The separate `firefox-nightly` profile persists across
-updates. Users switching from a stable Firefox profile may need to sign in once.
+updates. Pear starts Nightly as its own browser instance, with a private
+home for browser-wide configuration and caches. Users switching from a
+stable Pear Firefox profile may need to sign in once.
 
 Pear checks Mozilla's Linux x86-64 Nightly builds on online startup and
 every 30 minutes. It downloads a newer archive only when needed and checks

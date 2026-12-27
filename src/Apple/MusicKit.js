@@ -3,7 +3,7 @@
 (() => {
     if (location.origin !== 'https://music.apple.com' || (typeof window !== 'undefined' && window.top !== window)) return false;
     if (globalThis.pearKit) return true;
-    let pending = null, last = 0, busy = false, phase = 'idle';
+    let pending = null, last = 0, selectionOwner = null, busy = false, phase = 'idle';
     const instance = () => {
         try { return globalThis.MusicKit?.getInstance?.(); }
         catch { return null; }
@@ -76,6 +76,7 @@
                 const {serial, queue, previews} = pending;
                 pending = null;
                 const m = instance();
+                const current = () => m === instance() && (previews || m.isAuthorized);
                 try {
                     if (!m || (!previews && !m.isAuthorized)) {
                         phase = 'guest';
@@ -99,12 +100,9 @@
                         let switched = false;
                         try { switched = await switchSong(m, queue.song, serial); }
                         catch { /* Replace the queue on unsupported players. */ }
-                        if (serial !== last) {
+                        if (serial !== last || !current()) {
                             if (m.isPlaying) await interrupt(m);
-                            continue;
-                        }
-                        if (m !== instance() || !m.isAuthorized) {
-                            phase = 'guest';
+                            if (serial === last) phase = 'guest';
                             continue;
                         }
                         if (switched) {
@@ -114,19 +112,28 @@
                     }
                     if (m.isPlaying) await interrupt(m);
                     if (serial !== last) continue;
+                    // An authorized old player can outlive its replacement.
+                    if (!current()) {
+                        phase = 'guest';
+                        continue;
+                    }
                     live = !!queue.station;
                     if (live) watchRadio(m, queue.station, serial);
                     await m.setQueue(queue);
                     if (serial !== last) continue;
-                    if (!previews && !m.isAuthorized) {
+                    if (!current()) {
                         phase = 'guest';
                         continue;
                     }
                     // Set the requested level before the first video frame.
                     if (queue.musicVideos && videoLevel !== null) m.volume = videoLevel;
                     await m.play();
-                    if (serial === last) phase = 'started';
-                    else await interrupt(m);
+                    if (serial === last && current()) {
+                        phase = 'started';
+                    } else {
+                        await interrupt(m);
+                        if (serial === last) phase = 'guest';
+                    }
                 } catch {
                     if (serial === last)
                         phase = !m?.isAuthorized && !previews ? 'guest' :
@@ -268,12 +275,15 @@
                 unwatchRadio();
             }
             if (!ready) return null;
-            if ((id || stationId || videoId !== '') && serial !== last) {
+            // Retry the active selection when the authorized player changes.
+            if ((id || stationId || videoId !== '') &&
+                (serial !== last || (owner && owner !== selectionOwner))) {
                 const numeric = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value);
                 const song = stationId === '' && videoId === '' && numeric(id);
                 const station = id === '' && videoId === '' && typeof stationId === 'string' && /^ra\.([1-9][0-9]{0,19}|[qu]-[A-Za-z0-9_-]{4,88})$/.test(stationId);
                 const movie = id === '' && stationId === '' && numeric(videoId);
                 last = serial;
+                selectionOwner = owner;
                 unwatchRadio();
                 watch(null);
                 selectedVideo = movie ? videoId : '';

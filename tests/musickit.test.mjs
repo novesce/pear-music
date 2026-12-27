@@ -481,6 +481,33 @@ test('a superseded selection, pause or lost authorization prevents a stale start
     }
 });
 
+test('a replaced MusicKit instance cannot start or keep playing an old selection', async () => {
+    for (const operation of ['setQueue', 'play']) {
+        const { api, kit, calls, page } = fixture();
+        kit.isAuthorized = true;
+        const next = { ...kit };
+        const ready = Promise.withResolvers();
+        const original = kit[operation];
+        kit[operation] = async (...args) => {
+            await ready.promise;
+            return original.apply(kit, args);
+        };
+        api.read(1, '12', false);
+        await setImmediate();
+        page.MusicKit.getInstance = () => next;
+        ready.resolve();
+        await setImmediate();
+        assert.equal(api.read(1, '', false).phase, 'guest');
+        assert.equal(kit.isPlaying, false);
+        assert.deepEqual(calls, operation === 'setQueue' ? ['queue 12'] : ['queue 12', 'play', 'pause']);
+        api.read(1, '12', false);
+        await setImmediate();
+        assert.equal(api.read(1, '', false).phase, 'started');
+        assert.equal(next.isPlaying, true);
+        assert.deepEqual(calls.slice(-2), ['queue 12', 'play']);
+    }
+});
+
 test('failure never falls back to a preview or returns a raw player error', async () => {
     const { api, kit, calls } = fixture();
     kit.isAuthorized = true;

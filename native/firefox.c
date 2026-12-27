@@ -91,7 +91,7 @@ struct firefox {
     struct area storage;
     struct ring *ring;
     struct ff_state state;
-    char data[PATH_MAX], market[3], context[128], song[96];
+    char data[PATH_MAX], profile_path[PATH_MAX], market[3], context[128], song[96];
     bool windowed, video, login, verified, changed_store, station, audio, end, preview, blocked, keyed;
     bool watching, timer, busy, restarting, guest, fresh, submitted, oneshot;
     bool warming, quick, no_spatial, motion_covers;
@@ -383,6 +383,9 @@ static void drop(struct firefox *f, int fd) {
     if (fd >= 0 && !ring_close_fd(f->ring, fd)) close(fd);
 }
 static void reap(struct firefox *f) {
+    // Firefox can relaunch itself and leave a process holding the profile.
+    // The unreaped child still owns the ID of its private process group.
+    kill(-f->child, SIGKILL);
     if (!ring_reap(f->ring, f->child))
         while (waitpid(f->child, NULL, 0) < 0 && errno == EINTR) {
         }
@@ -436,6 +439,28 @@ static void fail(struct firefox *f, const char *why) {
 static bool private_directory(const char *dir) {
     struct stat s;
     return !lstat(dir, &s) && S_ISDIR(s.st_mode) && s.st_uid == getuid() && !(s.st_mode & 0022);
+}
+
+static bool browser_home(const char *profile, char path[PATH_MAX]) {
+    return snprintf(path, PATH_MAX, "%s/.browser", profile) < PATH_MAX &&
+           (!mkdir(path, 0700) || errno == EEXIST) && private_directory(path);
+}
+
+static bool browser_environment(const char *home) {
+    // Restart variables can take precedence over --profile. Start every
+    // child with fresh Firefox state and a private home, including on hosts
+    // where Gecko still stores app-wide files in ~/.mozilla.
+    static const char *const inherited[] = {
+        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+        "XRE_PROFILE_PATH", "XRE_PROFILE_LOCAL_PATH", "XRE_RESTART_TO_PROFILE_MANAGER",
+        "XRE_START_OFFLINE", "XRE_BINARY_PATH", "XUL_APP_FILE", "MOZ_APP_RESTART",
+        "MOZ_SAFE_MODE_RESTART", "MOZ_LAUNCHED_CHILD", "MOZ_HEADLESS"};
+    for (size_t i = 0; i < LEN(inherited); i++)
+        if (unsetenv(inherited[i])) return false;
+    // Firefox's own recovery restart can drop the BiDi command line.
+    return !setenv("HOME", home, 1) && !setenv("MOZ_APP_REMOTINGNAME", "pear-music-browser", 1) &&
+           !setenv("MOZ_NEW_INSTANCE", "1", 1) && !setenv("MOZ_DISABLE_AUTO_SAFE_MODE", "1", 1) &&
+           !setenv("MOZ_CRASHREPORTER_DISABLE", "1", 1) && !setenv("MOZ_DISABLE_GFX_SANITY_TEST", "1", 1);
 }
 
 static bool legacy_or_pear_user_js(const char *path) {
@@ -608,7 +633,7 @@ static bool profile(struct firefox *f, char exe[PATH_MAX], char path[PATH_MAX]) 
 }
 
 static bool spawn(struct firefox *f) {
-    char exe[PATH_MAX], path[PATH_MAX];
+    char exe[PATH_MAX], path[PATH_MAX], home[PATH_MAX];
     int p[2];
     f->state.pending = !f->warming;
     f->state.authorized = false;
@@ -617,6 +642,8 @@ static bool spawn(struct firefox *f) {
     if (f->preparing) return true;
     if (!profile(f, exe, path)) return false;
     if (f->preparing) return true;
+    if (!realpath(path, f->profile_path) || !browser_home(f->profile_path, home)) return false;
+    strcpy(path, f->profile_path);
     if (!f->login && *f->region) strcpy(f->market, f->region);
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, p)) return false;
     // Pin the release behind "current" until this child exits. A later
@@ -643,7 +670,8 @@ static bool spawn(struct firefox *f) {
     if (!child) {
         sigset_t empty;
         sigemptyset(&empty);
-        if (sigprocmask(SIG_SETMASK, &empty, NULL) || prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) ||
+        if (setpgid(0, 0) || sigprocmask(SIG_SETMASK, &empty, NULL) ||
+            prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) ||
             getppid() != parent || chdir("/") || dup2(p[1], 2) < 0 || dup2(p[1], 1) < 0)
             _exit(125);
         ring_pin_worker(ring);
@@ -651,9 +679,7 @@ static bool spawn(struct firefox *f) {
         char *argv[] = {
             exe, "--no-remote", "--new-instance", "--profile", path, "--remote-debugging-port",
             "0", "--headless",  "about:blank",    NULL};
-        if (setenv("MOZ_CRASHREPORTER_DISABLE", "1", 1) ||
-            setenv("MOZ_DISABLE_GFX_SANITY_TEST", "1", 1))
-            _exit(125);
+        if (!browser_environment(home)) _exit(125);
         if (login) {
             argv[7] = "about:blank";
             argv[8] = NULL;
@@ -1505,6 +1531,7 @@ static bool reply(struct firefox *f, json_t *message_in) {
         json_t *headless = json_object_get(caps, "moz:headless");
         if (strcmp(text(caps, "browserName"), "firefox") ||
             json_integer_value(json_object_get(caps, "moz:processID")) != f->child ||
+            !f->profile_path[0] || strcmp(text(caps, "moz:profile"), f->profile_path) ||
             !json_is_boolean(headless) || json_is_true(headless) == f->windowed)
             return false;
         f->verified = true;
