@@ -707,8 +707,7 @@ static void point(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fi
     struct view *v = d;
     if (v->screen.window.pointer) {
         if (!v->screen.window.touching) {
-            v->screen.window.x = wl_fixed_to_int(x);
-            v->screen.window.y = wl_fixed_to_int(y);
+            screen_motion(v->a, wl_fixed_to_int(x), wl_fixed_to_int(y));
         }
         return;
     }
@@ -781,7 +780,7 @@ static void leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surf
     struct view *v = d;
     if (v->screen.window.pointer) {
         v->screen.window.pointer = false;
-        if (!v->screen.window.touching) v->screen.window.pressed = NO_ACTION;
+        if (!v->screen.window.touching) v->screen.window.hot = v->screen.window.pressed = NO_ACTION;
         return;
     }
     if (v->pointer_in_popover || (v->a->popover && s && s == popover_surface(v->a->popover))) {

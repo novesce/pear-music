@@ -11,6 +11,10 @@ static void layout(int w, int h) {
         struct hit b = l.buttons[i];
         assert(b.x >= 0 && b.y >= 0 && b.x + b.w <= w && b.y + b.h <= h);
         assert(player_target(&l, b.x + b.w / 2, b.y + b.h / 2).action == b.action);
+        for (unsigned j = 0; j < i; ++j) {
+            struct hit q = l.buttons[j];
+            assert(b.x + b.w <= q.x || q.x + q.w <= b.x || b.y + b.h <= q.y || q.y + q.h <= b.y);
+        }
         l.zoom = 125;
         assert(player_target(&l, (b.x + b.w / 2) * 5 / 4, (b.y + b.h / 2) * 5 / 4).action == b.action);
         l.zoom = 100;
@@ -18,7 +22,8 @@ static void layout(int w, int h) {
     assert(player_target(&l, -1, -1).action == NO_ACTION);
 }
 int main(void) {
-    layout(320, 280);
+    for (int w = 320; w <= 4096; w += 29)
+        for (int h = 280; h <= 2160; h += 31) layout(w, h);
     layout(820, 632);
     layout(1920, 1080);
     layout(1080, 1920);

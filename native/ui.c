@@ -6046,7 +6046,7 @@ static void sheet(struct app *a, int w, int h, bool reuse) {
     if (c->sheet == SCREEN_HERE) {
         struct player_layout layout = player_layout(w, h);
         a->nhits = a->count = 0;
-        screen_draw(a, &layout, c->view.lyrics);
+        screen_draw(a, &layout, c->view.lyrics, NULL);
         for (unsigned i = 0; i < LEN(layout.buttons); i++) a->hits[a->nhits++] = layout.buttons[i];
         return;
     }

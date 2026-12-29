@@ -45,6 +45,35 @@ static bool check_preference_frames(struct app *a) {
     return same;
 }
 
+// Exercise the detached surface's drag and release handlers without a display.
+static bool check_screen_input(struct app *a, struct player_layout layout) {
+    struct player_screen *saved = a->screen;
+    struct player_screen test = {0};
+    test.window.layout = layout;
+    a->screen = &test;
+    double volume = a->volume;
+    struct hit slider = layout.buttons[PS_VOLUME];
+    screen_motion(a, slider.x, slider.y + slider.h / 2);
+    screen_button(a, true);
+    bool ok = test.window.pressed == VOLUME && a->volume == 0;
+    screen_motion(a, slider.x + slider.w + 1, slider.y - slider.h);
+    screen_button(a, false);
+    ok &= a->volume == 1 && test.window.pressed == NO_ACTION;
+    screen_motion(a, slider.x, slider.y);
+    ok &= a->volume == 1;
+    player_action(a, VOLUME, volume);
+    struct hit repeat = layout.buttons[PS_REPEAT];
+    enum repeat_mode initial = a->repeat;
+    screen_motion(a, repeat.x + repeat.w / 2, repeat.y + repeat.h / 2);
+    screen_button(a, true);
+    screen_button(a, false);
+    ok &= a->repeat != initial;
+    screen_key(a, XKB_KEY_r);
+    screen_key(a, XKB_KEY_R);
+    a->screen = saved;
+    return ok && a->repeat == initial;
+}
+
 // Exercise both views using --test's private app and real renderer.
 static bool check_views(struct app *a, uint32_t *pixels) {
     struct controls *c = a->controls;
@@ -53,17 +82,18 @@ static bool check_views(struct app *a, uint32_t *pixels) {
     choose(a, 0);
     if (c->sheet != SCREEN_HERE) return false;
     compose(a);
-    if (a->nhits != 5) return false;
+    if (a->nhits != PS_TARGETS) return false;
     struct player_layout layout;
     uint32_t *main_overlay = a->overlay;
     int w = a->width, h = a->height;
     screen_render(a, &layout, pixels, w, h, 1);
-    if (a->overlay != main_overlay || a->nhits != 5 || memcmp(a->hits, layout.buttons, sizeof layout.buttons))
+    if (a->overlay != main_overlay || a->nhits != PS_TARGETS || memcmp(a->hits, layout.buttons, sizeof layout.buttons))
         return false;
     for (int i = 0; i < w * h; i++) {
         uint32_t v = main_overlay[i];
         if (pixels[i] != ((v & 0xff00ff00u) | (v & 255) << 16 | (v >> 16 & 255))) return false;
     }
+    if (!check_screen_input(a, layout)) return false;
     menu_key(a, XKB_KEY_Escape, 0, "");
     if (c->sheet != HIDDEN) return false;
     navigate(a, WIDGET_BOARD);

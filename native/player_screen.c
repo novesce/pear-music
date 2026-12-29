@@ -86,7 +86,7 @@ void screen_menu(struct app *a) {
     struct controls *c = a->controls;
     struct player_screen *s = a->screen;
     COPY(c->title, "Player window");
-    COPY(c->hint, "L for lyrics, F for full screen, Esc to close. Choose a display for full screen.");
+    COPY(c->hint, "S for shuffle, R for repeat, L for lyrics, F for full screen, Esc to close.");
     if (s && s->shm) {
         if (s->window.surface) button(a, ICON_CLOSE, "Close player window", PICK_SCREEN, -1);
         button(a, ICON_VIDEO, "Open in a separate window", PICK_SCREEN, SCREEN_WINDOW);
@@ -203,7 +203,14 @@ void screen_present(struct app *a) {
     const uint32_t *image = art ? art->pixels : NULL;
     int lines = p->lyrics && a->have_song ? lyrics_count(a) : 0;
     int cue = lines ? lyrics_current(a) : -1;
-    if (!p->resize && p->cue == cue && p->lines == lines && p->second == second && p->duration == duration && p->playing == a->playing &&
+    int volume = (int)lround(a->volume * 1000);
+    const struct preferences *view = &a->controls->view;
+    if (!p->resize && p->accent == a->accent && p->contrast == view->contrast &&
+        p->ink == a->controls->theme.value[TEXT_INK] && p->diffusion == a->diffusion &&
+        p->zoom == view->zoom && p->auto_scale == view->auto_scale &&
+        p->glass == a->glass && p->intensity == a->intensity && p->volume == volume && p->shuffle == a->shuffle && p->repeat == a->repeat &&
+        p->light == a->controls->theme.light && p->drawn_hot == p->hot && p->drawn_press == p->pressed &&
+        p->cue == cue && p->lines == lines && p->second == second && p->duration == duration && p->playing == a->playing &&
         p->have_song == a->have_song && p->image == image && !memcmp(&p->song, &a->current, sizeof p->song))
         return;
     uint32_t *pixels = soft_next(p->soft);
@@ -216,16 +223,47 @@ void screen_present(struct app *a) {
     p->playing = a->playing;
     p->have_song = a->have_song;
     p->image = image;
+    p->accent = a->accent;
+    p->contrast = view->contrast;
+    p->ink = a->controls->theme.value[TEXT_INK];
+    p->diffusion = a->diffusion;
+    p->zoom = view->zoom;
+    p->auto_scale = view->auto_scale;
+    p->glass = a->glass;
+    p->intensity = a->intensity;
+    p->volume = volume;
+    p->shuffle = a->shuffle;
+    p->repeat = a->repeat;
+    p->light = a->controls->theme.light;
+    p->drawn_hot = p->hot;
+    p->drawn_press = p->pressed;
     p->song = a->current;
     screen_render(a, &p->layout, pixels, p->w, p->h, scale);
     soft_present(p->soft, p->surface);
 }
+static void screen_volume(struct app *a, const struct screen_window *p) {
+    struct hit b = p->layout.buttons[PS_VOLUME];
+    if (!b.w || !p->layout.zoom) return;
+    double level = seekbar_fraction(p->x * 100 / p->layout.zoom, b.x, b.w);
+    if (level != a->volume) player_action(a, VOLUME, level);
+}
+
+void screen_motion(struct app *a, int x, int y) {
+    struct screen_window *p = &a->screen->window;
+    p->x = x;
+    p->y = y;
+    p->hot = player_target(&p->layout, x, y).action;
+    if (p->pressed == VOLUME) screen_volume(a, p);
+}
+
 void screen_button(struct app *a, bool down) {
     struct screen_window *p = &a->screen->window;
     struct hit hit = player_target(&p->layout, p->x, p->y);
     enum action pressed = p->pressed;
     p->pressed = down ? hit.action : NO_ACTION;
-    if (down || !pressed || pressed != hit.action) return;
+    p->hot = p->pointer ? hit.action : NO_ACTION;
+    if (down && hit.action == VOLUME) screen_volume(a, p);
+    if (down || !pressed || pressed == VOLUME || pressed != hit.action) return;
     if (pressed == DISMISS) close_window(a);
     else if (pressed == SEEK) {
         if (!(a->duration > 0) || !player_seekable(a)) return;
@@ -258,6 +296,10 @@ void screen_key(struct app *a, uint32_t sym) {
         }
         break;
     }
+    case XKB_KEY_s:
+    case XKB_KEY_S: player_action(a, SHUFFLE, 0); break;
+    case XKB_KEY_r:
+    case XKB_KEY_R: player_action(a, REPEAT, 0); break;
     case XKB_KEY_space: player_action(a, PLAY, 0); break;
     case XKB_KEY_Left: player_action(a, PREV, 0); break;
     case XKB_KEY_Right: player_action(a, NEXT, 0); break;

@@ -91,8 +91,7 @@ static void touch_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id,
     struct touch_gesture *g = &ts->gesture;
     struct screen_window *p = &v->screen.window;
     if (p->touching && id == p->finger) {
-        p->x = wl_fixed_to_int(x);
-        p->y = wl_fixed_to_int(y);
+        screen_motion(a, wl_fixed_to_int(x), wl_fixed_to_int(y));
         return;
     }
     if (ts->popover == id + 1) {
@@ -182,7 +181,7 @@ static void touch_cancelled(void *d, struct wl_touch *t) {
     struct touch_seat *ts = &v->touch;
     if (v->screen.window.touching) {
         v->screen.window.touching = false;
-        v->screen.window.pressed = NO_ACTION;
+        v->screen.window.pressed = v->screen.window.hot = NO_ACTION;
     }
     if (ts->popover) {
         ts->popover = 0;
